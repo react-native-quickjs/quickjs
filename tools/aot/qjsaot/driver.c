@@ -4292,6 +4292,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.array_iter_kind_value, lay.off_cfunc_cproto, lay.cfunc_cproto_iterator_next,
           lay.cfunc_cproto_generic_magic);
       fprintf(lf, "#define QJS_AOT_OFF_SHAPE_YSITE %uu\n", lay.off_shape_ysite);
+      fprintf(lf, "#define QJS_AOT_OFF_RT_PUT_EPOCH %uu\n", lay.off_rt_put_epoch);
       /* Arrays that may hold int32 or double elements: every inline access of an array's elements
          refuses one whose kind byte is not zero. A holey array is the case the element path meets
          most often, so its byte is tested first and the kind byte only when that byte is clear:
@@ -7306,7 +7307,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (obj[QJS_AOT_OFF_JSOBJECT_FLAGS_BYTE] & QJS_AOT_JSOBJECT_IS_PROTOTYPE_MASK) return 0;\n"
         "  if (*(const uint16_t *)(e + QJS_AOT_OFF_JSREGPIC_MISSES) !=\n"
         "      (uint16_t)*(const uint32_t *)(*(const unsigned char *const *)((const unsigned char *)ctx +\n"
-        "          QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_IC_EPOCH)) return 0;\n"
+        "          QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PUT_EPOCH)) return 0;\n"
         "  nsh = (unsigned char *)holders[ns + (uint32_t)site];\n"
         "  if (Q2_ENTERS_LAYOUT(osh)) return 0;\n"
         "  npsz = *(const int *)(nsh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
