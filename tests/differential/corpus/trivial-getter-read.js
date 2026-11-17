@@ -38,5 +38,18 @@ class Q extends P { #x = 9; get qx() { return this.#x; } }
 for (var i = 0; i < 100; i++) new Q().x;
 t(() => new Q().x + "," + new Q().qx);
 class PS { static #s = 1; get s() { return PS.#s; } } t(() => new PS().s);
+// non-trivial getters through one, two and three prototype levels, then the chain changes
+class G0 { get v() { var q = this.k; return q + 1; } }
+class G1 extends G0 { k = 1; } class G2 extends G1 {} class G3 extends G2 {}
+var gs = [new G1(), new G2(), new G3()];
+for (var i = 0; i < 100; i++) gs.forEach(function (g) { g.v; });
+t(() => gs.map(function (g) { return g.v; }).join());
+Object.defineProperty(G1.prototype, "v", { get() { return "mid"; }, configurable: true });
+t(() => gs.map(function (g) { return g.v; }).join());
+delete G1.prototype.v; t(() => gs.map(function (g) { return g.v; }).join());
+Object.setPrototypeOf(G2.prototype, { get v() { return "swapped"; } });
+t(() => gs.map(function (g) { return g.v; }).join());
+Object.defineProperty(G0.prototype, "v", { get() { return "redef"; }, configurable: true });
+t(() => gs[0].v);
 var pr = typeof print === "function" ? print : console.log;
 pr(out.join("|"));
