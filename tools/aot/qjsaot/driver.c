@@ -1474,6 +1474,39 @@ static unsigned long long prof_lookup(
   return 0;
 }
 
+/* The register instructions that combine several stack opcodes' effects and that the analyses here do not model: a field-template apply, a run
+   of stores to one receiver, an undefined/null store and a cell or binding check folded into its access. An input that has one was not
+   compiled for a unit (qjsc --aot-input), and a store the field and flow analyses cannot see would make their facts unsound. */
+static int fused_input_op(int op) {
+  switch (op) {
+    case ROP_init_fields: case ROP_put_field_cn: case ROP_put_field2: case ROP_put_field3:
+    case ROP_get_var_ref_check: case ROP_put_var_ref_check: case ROP_get_local_check: case ROP_put_local_check:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+static int check_unfused_input(const JSAotGenFunc *funcs, int nfuncs) {
+  int i, bad = 0;
+  for (i = 0; i < nfuncs; i++) {
+    const JSAotGenFunc *g = &funcs[i];
+    int off = 0;
+    while (off < g->len) {
+      int op, sz = js_aot_gen_insn_size(g->code, g->len, off, &op);
+      if (sz < 0) break;
+      if (fused_input_op(op)) {
+        fprintf(stderr, "qjsaot: %s has a fused register instruction (rop %d at pc %d); compile the input with qjsc --aot-input\n",
+                g->name ? g->name : "?", op, off);
+        if (++bad >= 4) return bad;
+        break;
+      }
+      off += sz;
+    }
+  }
+  return bad;
+}
+
 /* Count register instructions in an eligible program. */
 static long long count_insns(const uint8_t *code, int len) {
   long long n = 0;
@@ -3489,6 +3522,13 @@ int qjsaot_driver_main(int argc, char **argv) {
   for (i = 0; i < nkeep; i++) JS_FreeValue(ctx, keep[i]);
   free(keep);
   qsort(funcs, (size_t)nfuncs, sizeof(*funcs), digest_cmp);
+
+  if (check_unfused_input(funcs, nfuncs) != 0) {
+    js_aot_gen_free(rt, funcs, nfuncs);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return 2;
+  }
 
   if (g_dump_ir) {
     dump_ir(funcs, nfuncs);
