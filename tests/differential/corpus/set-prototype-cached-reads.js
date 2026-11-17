@@ -25,4 +25,4 @@ class P { get g() { return "P.g"; } } class Q extends P {} var qi = new Q();
 for (var i = 0; i < 50; i++) qi.g;
 Object.setPrototypeOf(Q.prototype, { get g() { return "other.g"; } });
 out.push(qi.g);
-print(out.join("|"));
+(typeof print === "function" ? print : console.log)(out.join("|"));
