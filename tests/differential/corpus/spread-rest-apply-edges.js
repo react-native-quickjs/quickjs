@@ -45,3 +45,16 @@ var ex = [1, 2]; ex.length = 5; t(() => f(...ex)); t(() => f.apply(null, ex));
   var m = { k: "M", f(...q) { return this.k + q.length; } }; o2.push(m.f(...src), m.f.apply(m, src));
   (typeof print === "function" ? print : console.log)(o2.join("|"));
 })();
+// rest parameter: counts around the declared arity and the inline-array limit
+(function () {
+  var o3 = [];
+  function r0(...a) { return a.length + "[" + a.join() + "]"; }
+  function r1(x, ...a) { return a.length + "[" + a.join() + "]"; }
+  function r3(x, y, z, ...a) { a.push("p"); return a.length + "[" + a.join() + "]" + arguments.length; }
+  var big = []; for (var i = 0; i < 40; i++) big.push(i);
+  o3.push(r0(), r0(1), r0(1, 2, 3), r1(), r1(1), r1(1, 2), r3(1), r3(1, 2, 3), r3(1, 2, 3, 4, 5), r0(...big), r1(...big), r3(...big));
+  var af = (...a) => a.length; o3.push(af(), af(1, 2), af(...big));
+  function ru(a, ...r) { a = "m"; return arguments[0] + r.length; } o3.push(ru(1, 2, 3));
+  var arrs = []; function keep(...r) { arrs.push(r); return r; } keep(1, 2); keep(1, 2); o3.push(arrs[0] !== arrs[1], Array.isArray(arrs[0]));
+  (typeof print === "function" ? print : console.log)(o3.join("|"));
+})();
