@@ -9,6 +9,7 @@
 #   t1  t0 + corpora + box2d + deopt kernels + the sweep + diff-suite (~1-3 min)
 #   t2  t1 + test262 with the unit + ASan + empty/wrong profiles    (long)
 #   t3  t2 + acceptance.sh + unit size report (+ Octane rows with OCTANE=1)
+#   one only the given files: build, run interpreter against unit, compare (no golden, no kernels)
 #
 # CACHING. The engines and the generator are built once under $WORK, keyed by a
 # hash of their sources, so a rerun with nothing changed compiles nothing. A
@@ -61,7 +62,7 @@ die()  { printf 'check: %s\n' "$*" >&2; exit 2; }
 # `--` so a compile flag in the list is hashed as data, not read as an option.
 hash_of() { sha256sum -- "$@" 2>/dev/null | sha256sum | cut -c1-16; }
 
-ENG_HASH=$(hash_of $S/quickjs.c $S/libregexp.c $S/libunicode.c $S/dtoa.c $S/*.h)
+ENG_HASH=$(hash_of $S/quickjs.c $S/libregexp.c $S/libunicode.c $S/dtoa.c $S/*.h $S/*.inc)
 select_gen() {
   GEN_SRC=(tools/aot/qjsaot/*.c)
   GEN_HASH=$(hash_of "${GEN_SRC[@]}" tools/benchmark/qjs-bench.c "$S/quickjs.h" tools/aot/check.sh)
@@ -113,13 +114,13 @@ build_rt() {
 # The generator, the interpreter and every unit load qjsc bytecode, as an app
 # does: bcof prints each script's .bc, compiled once by the qjsc linked with the
 # runtime engine (tools/bytecode/bccache, under $WORK/bc).
-bcof() { tools/bytecode/bccache --qjsc "$WORK/eng/$ENG_HASH/rt/qjsc" --dir "$WORK/bc" "$@"; }
+bcof() { tools/bytecode/bccache --qjsc "$WORK/eng/$ENG_HASH/rt/qjsc" --dir "$WORK/bc" --flag --aot-input "$@"; }
 
 # ---- one kernel ------------------------------------------------------------
-# unit_key <js> [flags...]: kernel content + generator + flags.
+# unit_key <js> [flags...]: kernel content + generator + runtime engine + flags (a unit is linked with the engine objects).
 unit_key() {
   local js=$1; shift
-  { cat "$(bcof "$js")"; sha256sum "$BIN"; printf '%s\n' "$*"; } | sha256sum | cut -c1-24
+  { cat "$(bcof "$js")"; sha256sum "$BIN"; printf '%s\n' "$ENG_HASH" "$*"; } | sha256sum | cut -c1-24
 }
 
 # build_unit <key> <js> [flags...] -> $WORK/units/<key>.bin (cached)
@@ -443,6 +444,8 @@ t3() {
 }
 
 case "$TIER" in
+  one) build_gen || die "cannot build $GEN"; build_rt || die "cannot build the runtime engine"
+       for k in "${EXTRA_KERNELS[@]}"; do run_pair "$(basename "$k" .js)" "$k" $UNIT_ARGS; done ;;
   t0) t0 ;;
   t1) t1 ;;
   t2) t2 ;;
