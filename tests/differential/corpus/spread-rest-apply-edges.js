@@ -30,3 +30,18 @@ function ar() { return f.apply(null, arguments); } t(() => ar(1, 2, 3));
 function ar2(a) { a = 9; return f.apply(null, arguments); } t(() => ar2(1, 2));
 var ex = [1, 2]; ex.length = 5; t(() => f(...ex)); t(() => f.apply(null, ex));
 (typeof print === "function" ? print : console.log)(out.join("|"));
+// spread/apply calls whose callee runs in the dispatch loop
+(function () {
+  var o2 = [];
+  function cal(a, b, c) { return [a, b, c, arguments.length, this === undefined || this === globalThis ? "g" : this.k].join(","); }
+  function mut(a) { arguments[0] = 7; return a + ":" + arguments.length; }
+  function grow(...v) { src.push(99); return v.length + ":" + src.length; }
+  var src = [1, 2, 3, 4];
+  o2.push(cal(...src), cal.apply({k: "K"}, src), cal.apply(null, [1]), cal.apply(null, []));
+  o2.push(mut.apply(null, [1, 2]), grow.apply(null, src), src.join());
+  function thrower() { throw new Error("x"); } try { thrower.apply(null, src); } catch (e) { o2.push(e.message); }
+  function deep(n, ...a) { return n ? deep(n - 1, ...a, n) : a.length; } o2.push(deep(30));
+  class K { constructor(...z) { this.z = z; } } o2.push(new K(...src).z.length, Reflect.construct(K, src).z.length);
+  var m = { k: "M", f(...q) { return this.k + q.length; } }; o2.push(m.f(...src), m.f.apply(m, src));
+  (typeof print === "function" ? print : console.log)(o2.join("|"));
+})();
