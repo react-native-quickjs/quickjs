@@ -849,6 +849,10 @@ void e_roles_check(void) {
   for (r = 1; r < ROP_COUNT; r++) {
     const ERole *role = e_roles[r];
 
+    /* the instructions of a fused input have no entry: the generator refuses such an input at load */
+    if (role == NULL && (r == ROP_init_fields || r == ROP_put_field_cn || r == ROP_put_field2 || r == ROP_put_field3 ||
+                         r == ROP_get_var_ref_check || r == ROP_put_var_ref_check || r == ROP_get_local_check || r == ROP_put_local_check))
+      continue;
     if (role == NULL) {
       fprintf(stderr, "e_roles: no entry for ROP %d\n", r);
       missing++;
