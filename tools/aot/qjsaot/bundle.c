@@ -1998,7 +1998,49 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (in->win_n > 0 && in->win_val != NULL)
         for (k = 0; k < in->win_n; k++) if (dst2 >= 0) nd_flow(dst2, vnode(I, in->win_val[k]));
       if (bn_atom(in, NULL, nm, sizeof(nm), 0) && dst >= 0) nd_flow(gnode(bn_name(nm)), dst);
-      R->unmodeled[ROP_define_class]++;
+      /* A class without `extends` and with a literal name: the constructor is the function template loaded into the second window slot, and the
+         class defines a function site with its prototype site as a closure does; the results are that function and that prototype. A heritage, a
+         computed key or a template the bundle does not hold stays unknown. */
+      if (in->rop == ROP_define_class && in->narg >= 3 && in->arg[2].kind == 'b' && (in->arg[2].val & 1) == 0 &&
+          in->win_n == 2 && in->win_val != NULL && in->nredef == 2) {
+        const Q2Func *q_ = &F->q;
+        int vv_ = (int)in->win_val[1], hop_, cfn = -1, rc = -1, rp = -1;
+        for (hop_ = 0; hop_ < 4 && vv_ >= 0 && vv_ < q_->nvalues && q_->values[vv_].insn >= 0; hop_++) {
+          const Q2Insn *d_ = &q_->insns[q_->values[vv_].insn];
+          if (d_->rop == ROP_load_const) {
+            int a_;
+            for (a_ = 0; a_ < d_->narg; a_++) if (d_->arg[a_].kind == 'c') { cfn = fn_of_closure(F->g, (int)d_->arg[a_].val); break; }
+            break;
+          }
+          if ((d_->rop == ROP_move || d_->rop == ROP_move_xfer || d_->rop == ROP_move_s) && d_->nuse > 0) vv_ = (int)d_->use[0]; else break;
+        }
+        for (k = 0; k < in->nredef; k++) {
+          if (in->redef_reg[k] == in->win_reg) rc = vnode(I, in->redef_val[k]);
+          else if (in->redef_reg[k] == in->win_reg + 1) rp = vnode(I, in->redef_val[k]);
+        }
+        if (cfn >= 0 && rc >= 0 && rp >= 0) {
+          char lb[80];
+          int fs, ps;
+          snprintf(lb, sizeof(lb), "class %s@%s:%d", fn_name(cfn), fn_name(I->fn), in->pc);
+          fs = st_new(SK_FUNC, cfn, I->fn, in->pc, I->ctx, lb);
+          if (R->st[fs].label[0] == 0) snprintf(R->st[fs].label, sizeof(R->st[fs].label), "%s", lb);
+          ps = st_new(SK_PROTO, -1, I->fn, in->pc, I->ctx, "");
+          if (R->st[ps].label[0] == 0) snprintf(R->st[ps].label, sizeof(R->st[ps].label), "%s.prototype", fn_name(cfn));
+          if (R->st[ps].owner != fs) {
+            R->st[ps].owner = fs;
+            if (ps != 0 && fs != ps) {
+              if (R->st[fs].own_tail) R->st[R->st[fs].own_tail - 1].own_next = ps + 1; else R->st[fs].own_head = ps + 1;
+              R->st[fs].own_tail = ps + 1;
+            }
+          }
+          nd_site(rc, fs);
+          nd_site(rp, ps);
+          nd_site(fnode(ps, bn_name("constructor"), 1), fs);
+          if (bn_atom(in, NULL, nm, sizeof(nm), 0)) nd_flow(gnode(bn_name(nm)), rc);
+          if (R->collect) WF->alloc++;
+          break;
+        }
+      }
       for (k = 0; k < in->nredef; k++) { nd_cls(vnode(I, in->redef_val[k]), K_UNK); nd_site(vnode(I, in->redef_val[k]), 0); }
       break;
     }
@@ -2152,6 +2194,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       }
       break;
     }
+    case ROP_close_local: break;   /* detaches a captured local's cell: no register changes, the redefined registers carry their values on */
     case ROP_with_get_ref_undef: if (R->collect) R->with_ops++; handled = 0; break;
     case ROP_delete: if (R->collect) R->delete_ops++; handled = 0; break;
     case ROP_copy_props: if (R->collect) R->copyprops_ops++; handled = 0; break;
@@ -2160,7 +2203,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   if (handled) {
     /* a store to a global binding changes no register, but the IR gives the registers live after it new versions (see build.c): each is the value the register held before, so the
        flow continues through it. (Left empty, every later use of `this` or a local was an empty set: calls through them went unresolved and their targets looked unreachable.) */
-    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func)) {
+    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local)) {
       for (k = 0; k < in->nredef; k++) {
         Q2ValueId pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
         if (pv != Q2_NO_VALUE) nd_flow(vnode(I, in->redef_val[k]), vnode(I, pv));
