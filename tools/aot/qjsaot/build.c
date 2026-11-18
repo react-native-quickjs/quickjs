@@ -1363,6 +1363,19 @@ static void q2_decode_roles(const JSAotGenFunc *g, Q2Insn *in) {
       in->use[in->nuse++] = (Q2ValueId)q2_ri((int)in->arg[idx].val);
   }
   if (in->ndef == 0 && ri->ndef != 0) in->op = Q2_OP_FALLBACK;
+  /* An instruction the profile never executed runs through the step engine, with the roles it has: its inline code would be
+     most of a large function and none of it is reached. */
+  if (in->op != Q2_OP_FALLBACK && getenv("QJS_AOT_NOCOLDFB") == NULL && in->pc >= 0 && qjs_aot_prof_unexecuted(g->digest, in->pc)) {
+    switch (in->rop) {
+      case ROP_get_field: case ROP_get_field2: case ROP_get_field_own: case ROP_get_field2_own:
+      case ROP_get_field_chain: case ROP_get_field_chain_own: case ROP_get_this_field: case ROP_get_this_field2:
+      case ROP_put_field: case ROP_get_element: case ROP_put_element: case ROP_get_length:
+        in->op = Q2_OP_FALLBACK;
+        in->cold_fb = 1;
+        break;
+      default: break;
+    }
+  }
   /* special_object ARG_COUNT ("rb": destination, kind 8) is `arguments.length` of an elided arguments object: it reads only the
      call's argument count, so its destination is a definition like any other and nothing else is read or redefined. */
   argc_special = in->rop == ROP_special_object && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].val == 8;

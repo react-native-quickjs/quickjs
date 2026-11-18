@@ -222,7 +222,7 @@ int q2_verify(const Q2Func *f, char *msg, size_t msg_len) {
 
       /* A natively lowered operation must be classified, and a classified one
          must not need the step for its operands. */
-      if (q2_lowered(in->rop) && in->op == Q2_OP_FALLBACK)
+      if (q2_lowered(in->rop) && in->op == Q2_OP_FALLBACK && !in->cold_fb)
         Q2_VERIFY_FAIL(
             "block %d pc %d: rop %u is lowered but classified as a fallback", b,
             in->pc, in->rop);

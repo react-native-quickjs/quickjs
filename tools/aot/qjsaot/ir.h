@@ -195,6 +195,7 @@ typedef struct Q2Insn {
      guard is the instruction with `inlg` == k+1. */
   uint8_t own, inlg;
   int16_t thru_cc; /* a guard of a `X.call(...)` copy: 1 + the register holding the builtin `call` (the guard's callee operand is X) */
+  uint8_t cold_fb; /* a natively lowered instruction the profile never executed, run through the step engine to keep the function small */
   uint8_t cold;   /* a run of a copied callee's instructions the profile never executed, standing as one throw: the copy leaves there */
   uint8_t inlret; /* the branch that ends a copied callee's return: its stores are final here */
   /* In a copy: 1 for a call to a function that is not copied (the stores of the nest are final at it),
