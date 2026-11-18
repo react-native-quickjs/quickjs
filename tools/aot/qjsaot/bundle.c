@@ -204,6 +204,7 @@ static int g_dbg_events;
 static void cls_str_fwd(unsigned c, char *out, size_t n);
 static void set_str_fwd(const BRun *r, const BSet *set, char *out, size_t n, int maxn);
 static uint8_t g_gdef[BN_NAMES];
+static uint8_t g_gread[BN_NAMES];   /* global names some bundle function reads */
 static uint8_t *g_made; /* per function: some make_closure in the bundle creates it */
 static const char *fn_name(int fn);
 
@@ -583,7 +584,7 @@ static void esc_add(const BSet *src) {
       s = w * 64 + __builtin_ctzll(nw);
       bs_add(&R->esc, s);
       R->changed = 1;
-      if (getenv("QJS_AOT_BUNDLE_ESCALL") != NULL) fprintf(stderr, "escape-all: %s <- %s (fn %d pc %d%s%s) pts=%d phase %d\n", R->st[s].label, g_cur_why, g_cur_fn, g_cur_pc, g_cur_fn == -1 && g_cur_pc >= 0 && g_cur_pc < R->nst ? " from site " : "", g_cur_fn == -1 && g_cur_pc >= 0 && g_cur_pc < R->nst ? R->st[g_cur_pc].label : "", R->pts, R->phase);
+      if (getenv("QJS_AOT_BUNDLE_ESCALL") != NULL) { char rn_[40]; e_rop_name((uint16_t)g_cur_rop, rn_, sizeof(rn_)); fprintf(stderr, "escape-all: %s <- %s (fn %d %s pc %d rop %s%s%s) pts=%d phase %d\n", R->st[s].label, g_cur_why, g_cur_fn, fn_name(g_cur_fn), g_cur_pc, rn_, g_cur_fn == -1 && g_cur_pc >= 0 && g_cur_pc < R->nst ? " from site " : "", g_cur_fn == -1 && g_cur_pc >= 0 && g_cur_pc < R->nst ? R->st[g_cur_pc].label : "", R->pts, R->phase); }
       if (R->st[s].esc_fn == 0 && R->st[s].esc_pc == 0 && R->st[s].esc_why == NULL) {
         R->st[s].esc_fn = g_cur_fn + 1;
         R->st[s].esc_pc = g_cur_pc;
@@ -1261,6 +1262,24 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
       }
     }
   }
+  if (kind == 2 && in->nuse >= 1) {
+    /* `super(...)`: the construct of the constructor `get_super` read runs on the object being constructed (the caller's `this`), not on a new one; the result is that object. A parent
+       the bundle does not hold may return another object, so the object being constructed then escapes. */
+    const Q2Insn *cd = bn_def(I, in->use[0]);
+    if (cd != NULL && cd->rop == ROP_get_super) {
+      int bad = bs_count(&callee_set) == 0;
+      BS_FOR(s, &callee_set) {
+        const BSite *S = &R->st[s];
+        if (S->kind == SK_FUNC && S->fn >= 0 && g_bfn[S->fn].ok && !site_is_ext(s)) {
+          nknown++;
+          link_target(I, in, s, 1, I->thisn, 0, dst, inloop, cs);
+        } else bad = 1;
+      }
+      if (dst >= 0) nd_flow(dst, I->thisn);
+      if (bad) { g_cur_why = "the object a super call may replace"; escape_node(I->thisn); unknown_call(I, in, dst, -1, 0); }
+      return;
+    }
+  }
   BS_FOR(s, &callee_set) {
     BSite *S = &R->st[s];
     if (S->kind == SK_FUNC && S->fn >= 0 && g_bfn[S->fn].ok) {
@@ -1331,6 +1350,11 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
       if (recv_node >= 0) set_str_fwd(R, &R->nd[recv_node].pts, rl, sizeof(rl), 6);
       fprintf(stderr, "bundle: EVENT empty callee at %s:%d %s receivers [%s] disp=%d nknown=%d\n", fn_name(I->fn), in->pc, cname, rl, disp, nknown);
     }
+  }
+  if (!unknown && nknown == 0 && builtins == 0 && bs_count(&callee_set) == 0 && R->nd[callee_node].cls == K_UNDEF) {
+    /* a callee that can only be undefined (the field-initialiser slot of a class without fields): the call throws, no function runs and nothing reaches other code */
+    if (dst >= 0) nd_cls(dst, K_UNDEF);
+    return;
   }
   if (unknown || (R->phase == 1 && nknown == 0 && builtins == 0)) {
     if (kind == 2) {
@@ -1655,6 +1679,12 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   char nm[64];
   int k, handled = 1;
   BFn *WF = &g_bfn[I->fn];
+  int rdst = -1;   /* the register a defless fallback instruction writes: the redefined register that held no value before it */
+  if (in->ndef == 0 && in->rop == ROP_special_object) {
+    for (k = 0; k < in->nredef; k++)
+      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)in->arg[0].val) rdst = vnode(I, in->redef_val[k]);
+  }
+  if (rdst >= 0) dst = rdst;
   g_cur_fn = I->fn;
   g_cur_pc = in->pc;
   g_cur_rop = in->rop;
@@ -1900,12 +1930,14 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     case ROP_get_local_field_3: {
       int slot = in->rop == ROP_get_local_field ? (int)in->arg[1].val : in->rop - ROP_get_local_field_0;
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
+      if (dst2 >= 0) { int fv_ = local_fwd(I, in, slot); nd_flow(dst2, fv_ >= 0 ? vnode(I, (Q2ValueId)fv_) : locnode(I, slot)); }   /* the object copy a method call takes as its `this` */
       read_field(dst, locnode(I, slot), bn_name(nm), I->fn, in->pc);
       mark_flags(locnode(I, slot), SF_RECV);
       break;
     }
     case ROP_get_arg_field: {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
+      if (dst2 >= 0) nd_flow(dst2, argnode(I, (int)in->arg[1].val));
       read_field(dst, argnode(I, (int)in->arg[1].val), bn_name(nm), I->fn, in->pc);
       break;
     }
@@ -2001,8 +2033,8 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       /* A class without `extends` and with a literal name: the constructor is the function template loaded into the second window slot, and the
          class defines a function site with its prototype site as a closure does; the results are that function and that prototype. A heritage, a
          computed key or a template the bundle does not hold stays unknown. */
-      if (in->rop == ROP_define_class && in->narg >= 3 && in->arg[2].kind == 'b' && (in->arg[2].val & 1) == 0 &&
-          in->win_n == 2 && in->win_val != NULL && in->nredef == 2) {
+      if (in->rop == ROP_define_class && in->narg >= 3 && in->arg[2].kind == 'b' &&
+          in->win_n == 2 && in->win_val != NULL && in->nredef >= 2) {
         const Q2Func *q_ = &F->q;
         int vv_ = (int)in->win_val[1], hop_, cfn = -1, rc = -1, rp = -1;
         for (hop_ = 0; hop_ < 4 && vv_ >= 0 && vv_ < q_->nvalues && q_->values[vv_].insn >= 0; hop_++) {
@@ -2035,8 +2067,32 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
           }
           nd_site(rc, fs);
           nd_site(rp, ps);
+          for (k = 0; k < in->nredef; k++) {   /* the live registers the instruction does not write keep their values */
+            Q2ValueId pv;
+            if (in->redef_reg[k] == in->win_reg || in->redef_reg[k] == in->win_reg + 1) continue;
+            pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
+            if (pv != Q2_NO_VALUE) nd_flow(vnode(I, in->redef_val[k]), vnode(I, pv));
+            else { int n_ = vnode(I, in->redef_val[k]); nd_cls(n_, K_UNK); nd_site(n_, 0); }
+          }
           nd_site(fnode(ps, bn_name("constructor"), 1), fs);
-          if (bn_atom(in, NULL, nm, sizeof(nm), 0)) nd_flow(gnode(bn_name(nm)), rc);
+          nd_site(fnode(fs, bn_name("prototype"), 1), ps);
+          if (in->arg[2].val & 1) {
+            /* a class with `extends`: the constructor's prototype is the heritage constructor and the prototype's prototype is the heritage's prototype. A heritage that is
+               not entirely functions of the bundle (external, escaped, null, a non-constructor) leaves the class unknown. */
+            int hn = vnode(I, in->win_val[0]), h, hp, hbad = bs_count(&R->nd[hn].pts) == 0 || (R->nd[hn].cls & K_UNK) != 0;
+            BS_FOR(h, &R->nd[hn].pts) {
+              if (site_is_ext(h) || bs_has(&R->esc, h) || R->st[h].kind != SK_FUNC) { hbad = 1; continue; }
+              if (bs_add(&R->st[fs].proto, h)) R->changed = 1;
+              for (hp = R->st[h].own_head - 1; hp >= 0; hp = R->st[hp].own_next - 1)
+                if (R->st[hp].kind == SK_PROTO && R->st[hp].owner == h && bs_add(&R->st[ps].proto, hp)) R->changed = 1;
+            }
+            if (hbad) { nd_cls(rc, K_UNK); nd_site(rc, 0); nd_cls(rp, K_UNK); nd_site(rp, 0); }
+          }
+          if (bn_atom(in, NULL, nm, sizeof(nm), 0)) {
+            nd_flow(gnode(bn_name(nm)), rc);
+            /* a class no bundle function names is run by the host (the benchmark entry): it reaches unknown code */
+            if (!g_gread[bn_name(nm)]) { g_cur_why = "a class nothing in the bundle names"; escape_node(rc); }
+          }
           if (R->collect) WF->alloc++;
           break;
         }
@@ -2105,7 +2161,8 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (getenv("QJS_AOT_BUNDLE_DIAG_NOTHROWESC") == NULL)   /* DIAGNOSTIC ONLY (unsound): a thrown value does not escape */
       escape_node(in->nuse >= 1 ? vnode(I, in->use[0]) : -1);
       break;
-    case ROP_check_ctor_return: case ROP_init_ctor:
+    case ROP_init_ctor: g_cur_why = "an implicit derived constructor forwards its arguments to the parent"; escape_node(I->thisn); if (dst >= 0) nd_flow(dst, I->thisn); break;
+    case ROP_check_ctor_return:
       if (dst >= 0 && in->nuse >= 1) nd_flow(dst, vnode(I, in->use[0]));
       else if (dst >= 0) nd_flow(dst, I->thisn);
       break;
@@ -2127,6 +2184,15 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         for (q_ = 0; q_ < 17; q_++) nd_flow(fnode(ns, bn_name("[]"), 1), I->parn[q_]);
         nd_cls(fnode(ns, bn_name("[]"), 1), K_UNDEF);
         if (R->collect) WF->alloc++;
+        break;
+      }
+      if (!noargs && kind_ == 2) {
+        /* the running function: the function sites of this function (a function nothing makes is run by the engine, so its value is unknown too) */
+        int q2_, any_ = 0;
+        for (q2_ = 1; q2_ < R->nst; q2_++)
+          if (R->st[q2_].kind == SK_FUNC && R->st[q2_].fn == I->fn) { nd_site(dst, q2_); any_ = 1; }
+        nd_cls(dst, K_OBJ);
+        if (!any_) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
         break;
       }
       nd_cls(dst, K_UNK); nd_site(dst, 0); if (R->collect) R->special_args++;
@@ -2194,7 +2260,28 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       }
       break;
     }
+    case ROP_local_uninit: case ROP_local_check: case ROP_local_check_init: case ROP_var_ref_check: case ROP_var_ref_check_init: case ROP_check_ctor: break;   /* checks and writes of a variable's slot: no register is written, the live registers carry their values on */
     case ROP_close_local: break;   /* detaches a captured local's cell: no register changes, the redefined registers carry their values on */
+    case ROP_get_super:
+    {
+      /* `super` of a method or constructor: the prototype of the object the instruction reads. The result replaces the register the instruction writes (the first operand's);
+         the other live registers keep their values. A prototype the bundle does not hold stays unknown. */
+      int rr = -1, k2, s2;
+      if (in->nuse >= 2 && (int32_t)in->use[0] >= 0 && (int32_t)in->use[0] < F->q.nvalues) rr = F->q.values[in->use[0]].reg;
+      for (k2 = 0; k2 < in->nredef; k2++) {
+        int rn;
+        if (in->redef_reg[k2] != rr || in->nuse < 2) continue;
+        rn = vnode(I, in->redef_val[k2]);
+        nd_cls(rn, K_OBJ);
+        BS_FOR(s2, &R->nd[vnode(I, in->use[1])].pts) {
+          if (site_is_ext(s2) || bs_has(&R->esc, s2) || (R->st[s2].kind != SK_FUNC && R->st[s2].kind != SK_PROTO) || bs_count(&R->st[s2].proto) == 0) { nd_cls(rn, K_UNK); nd_site(rn, 0); }
+          else if (bs_or(&R->nd[rn].pts, &R->st[s2].proto)) R->changed = 1;
+        }
+        if (bs_count(&R->nd[vnode(I, in->use[1])].pts) == 0 && (R->nd[vnode(I, in->use[1])].cls & K_UNK)) { nd_cls(rn, K_UNK); nd_site(rn, 0); }
+      }
+    }
+      break;
+    case ROP_set_home_object: break;   /* records the object a method's `super` looks through: no value moves and neither operand reaches other code */
     case ROP_with_get_ref_undef: if (R->collect) R->with_ops++; handled = 0; break;
     case ROP_delete: if (R->collect) R->delete_ops++; handled = 0; break;
     case ROP_copy_props: if (R->collect) R->copyprops_ops++; handled = 0; break;
@@ -2203,9 +2290,15 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   if (handled) {
     /* a store to a global binding changes no register, but the IR gives the registers live after it new versions (see build.c): each is the value the register held before, so the
        flow continues through it. (Left empty, every later use of `this` or a local was an empty set: calls through them went unresolved and their targets looked unreachable.) */
-    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local)) {
+    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local ||
+                              in->rop == ROP_define_method || in->rop == ROP_define_method_computed || in->rop == ROP_local_uninit || in->rop == ROP_local_check ||
+                              in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check || in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor ||
+                              in->rop == ROP_set_home_object || in->rop == ROP_get_super || (in->rop == ROP_special_object && in->ndef == 0))) {
       for (k = 0; k < in->nredef; k++) {
-        Q2ValueId pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
+        Q2ValueId pv;
+        if (in->rop == ROP_get_super && in->nuse >= 1 && (int32_t)in->use[0] >= 0 && in->redef_reg[k] == F->q.values[in->use[0]].reg) continue;   /* the register the instruction writes */
+        if (rdst >= 0 && vnode(I, in->redef_val[k]) == rdst) continue;
+        pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
         if (pv != Q2_NO_VALUE) nd_flow(vnode(I, in->redef_val[k]), vnode(I, pv));
         else { int n = vnode(I, in->redef_val[k]); nd_cls(n, K_UNK); nd_site(n, 0); }
       }
@@ -2374,7 +2467,26 @@ static void compute_cells(void) {
       int ch;
       if (in->rop == ROP_eval || in->rop == ROP_apply_eval || in->rop == ROP_with_get_ref_undef ||
           (in->rop == ROP_special_object && !(getenv("QJS_AOT_BUNDLE_NOARGS") == NULL && in->narg > 1 &&
-                                              ((int)in->arg[1].val == 0 || (int)in->arg[1].val == 8 || ((int)in->arg[1].val == 1 && g_bfn[i].g->arg_count == 0))))) g_bfn[i].evalish = 1;
+                                              ((int)in->arg[1].val == 0 || (int)in->arg[1].val == 8 || ((int)in->arg[1].val == 1 && g_bfn[i].g->arg_count == 0) ||
+                                               ((int)in->arg[1].val == 2 || (int)in->arg[1].val == 3 || (int)in->arg[1].val == 4 || (int)in->arg[1].val == 7))))) g_bfn[i].evalish = 1;   /* the function, new.target, home object and null prototype objects expose no variable */
+      if (in->rop == ROP_define_class) {
+        /* the class's constructor is the function template staged next to its heritage: the function holding the define_class creates it, as a make_closure creates its child */
+        const Q2Func *q_ = &g_bfn[i].q;
+        int vv_ = in->win_n >= 2 && in->win_val != NULL ? (int)in->win_val[1] : -1, hop_;
+        ch = -1;
+        for (hop_ = 0; hop_ < 4 && vv_ >= 0 && vv_ < q_->nvalues && q_->values[vv_].insn >= 0; hop_++) {
+          const Q2Insn *d_ = &q_->insns[q_->values[vv_].insn];
+          if (d_->rop == ROP_load_const) {
+            for (a = 0; a < d_->narg; a++) if (d_->arg[a].kind == 'c') { ch = fn_of_closure(g_bfn[i].g, (int)d_->arg[a].val); break; }
+            break;
+          }
+          if ((d_->rop == ROP_move || d_->rop == ROP_move_xfer || d_->rop == ROP_move_s) && d_->nuse > 0) vv_ = (int)d_->use[0]; else break;
+        }
+        if (ch < 0) continue;
+        for (j = 0; j < g_bfn[ch].ncreat && j < 4 && g_bfn[ch].creat[j] != i; j++) {}
+        if (j == g_bfn[ch].ncreat) { if (j < 4) g_bfn[ch].creat[j] = i; g_bfn[ch].ncreat++; }
+        continue;
+      }
       if (in->rop != ROP_make_closure) continue;
       for (a = 0; a < in->narg && in->arg[a].kind != 'c'; a++) {}
       if (a >= in->narg || (ch = fn_of_closure(g_bfn[i].g, (int)in->arg[a].val)) < 0) continue;
@@ -3106,6 +3218,7 @@ static int bundle_prepare(void) {
       if ((in->rop == ROP_define_global_func || in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_class ||
            in->rop == ROP_define_class_computed) && bn_atom(in, NULL, nm, sizeof(nm), 0))
         g_gdef[bn_name(nm)] = 1;
+      if (in->rop == ROP_get_global && bn_atom(in, NULL, nm, sizeof(nm), 0)) g_gread[bn_name(nm)] = 1;
     }
     if (getenv("QJS_AOT_BUNDLE_GDEFDBG") != NULL) {
       int nput = 0, ndef = 0;
