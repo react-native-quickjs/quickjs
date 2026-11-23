@@ -3,6 +3,24 @@
    assumed about a variable another closure or an out-of-line call can write), a TDZ cell leaves at the read so the generic body raises the ReferenceError. The value is borrowed
    from the cell, and a cell write can free it while the region still holds it: so a reference is taken and parked in the owned list (freed at the region's end, an exit, or
    the loop's compaction), exactly as a store's replaced value is. An inlined callee has its own cell vector (it is not the root's function): refused. */
+        /* var_ref_check / var_ref_check_init ("u": slot): the TDZ test of a captured variable that has no read attached (the inner binding a class names inside its own body, a
+           class declaration's initialisation). The cell is read in place; a state the interpreter would raise on (uninitialised for the check, initialised for the _init
+           form) leaves the region so the generic body raises the ReferenceError. Root only, like get_var_ref: an inlined callee has its own cell vector. */
+        case ROP_var_ref_check: case ROP_var_ref_check_init: {
+          int slot_ = in->narg >= 1 ? (int)in->arg[0].val : -1;
+          if (slot_ < 0) return rg_fail(c, "pc %d: var_ref_check", in->pc);
+          if (!is_root) return rg_fail(c, "pc %d: var_ref_check in an inlined callee (its cell vector is the callee's, not the root's)", in->pc);
+          if (c->emit)
+            fprintf(o, "        { JSValue t_ = q2_vref_get(*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC), %d);\n"
+                       "          if (__builtin_expect((JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED) %s 0, 0)) goto %s; }\n",
+                    slot_, in->rop == ROP_var_ref_check ? "!=" : "==", xl);
+          break;
+        }
+        /* check_ctor: a class constructor run without `new` throws. An instance expanded from a construct has a new.target by construction, so the test never fires and
+           nothing is emitted; a root or an instance expanded from a call does not know how it was entered: refused. */
+        case ROP_check_ctor:
+          if (is_root || !I->par_cons) return rg_fail(c, "pc %d: check_ctor outside an expanded construct (how the function was entered is not known)", in->pc);
+          break;
         case ROP_get_var_ref: {
           int slot_ = in->narg >= 2 ? (int)in->arg[1].val : -1;
           if (dv < 0 || slot_ < 0) return rg_fail(c, "pc %d: get_var_ref", in->pc);
