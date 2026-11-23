@@ -1684,6 +1684,13 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     for (k = 0; k < in->nredef; k++)
       if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)in->arg[0].val) rdst = vnode(I, in->redef_val[k]);
   }
+  if (rdst < 0 && in->ndef == 0 && in->nredef > 0 &&
+      (in->rop == ROP_get_local_field || in->rop == ROP_get_local_field_0 || in->rop == ROP_get_local_field_1 || in->rop == ROP_get_local_field_2 ||
+       in->rop == ROP_get_local_field_3 || in->rop == ROP_get_arg_field)) {
+    /* a field read the profile never completed has no definition: its result is the one live register that held no value before it */
+    for (k = 0; k < in->nredef; k++)
+      if (reg_value_before(&F->q, blk, ii, in->redef_reg[k]) == Q2_NO_VALUE) { rdst = vnode(I, in->redef_val[k]); break; }
+  }
   if (rdst >= 0) dst = rdst;
   g_cur_fn = I->fn;
   g_cur_pc = in->pc;
@@ -2293,7 +2300,8 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local ||
                               in->rop == ROP_define_method || in->rop == ROP_define_method_computed || in->rop == ROP_local_uninit || in->rop == ROP_local_check ||
                               in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check || in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor ||
-                              in->rop == ROP_set_home_object || in->rop == ROP_get_super || (in->rop == ROP_special_object && in->ndef == 0))) {
+                              in->rop == ROP_set_home_object || in->rop == ROP_get_super || in->rop == ROP_define_field || (in->ndef == 0 && rdst >= 0) ||
+                              (in->rop == ROP_special_object && in->ndef == 0))) {
       for (k = 0; k < in->nredef; k++) {
         Q2ValueId pv;
         if (in->rop == ROP_get_super && in->nuse >= 1 && (int32_t)in->use[0] >= 0 && in->redef_reg[k] == F->q.values[in->use[0]].reg) continue;   /* the register the instruction writes */
