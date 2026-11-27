@@ -22,7 +22,7 @@
         /* check_ctor: a class constructor run without `new` throws. An instance expanded from a construct has a new.target by construction, so the test never fires and
            nothing is emitted; a root or an instance expanded from a call does not know how it was entered: refused. */
         case ROP_check_ctor:
-          if (is_root || !I->par_cons) return rg_fail(c, "pc %d: check_ctor outside an expanded construct (how the function was entered is not known)", in->pc);
+          if (is_root || I->par_kind != 1) return rg_fail(c, "pc %d: check_ctor outside an expanded construct (how the function was entered is not known)", in->pc);
           break;
         case ROP_get_var_ref: {
           int slot_ = in->narg >= 2 ? (int)in->arg[1].val : -1;
