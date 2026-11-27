@@ -3072,6 +3072,68 @@ static int join_adds(const BFn *F, const BEv *ev, int m, int *final, int *nfinal
   return ok;
 }
 
+/* Whether the closure cell a value of fn reads (get_var_ref, through moves) holds, after the points-to run, only functions (1: always truthy)
+   or only undefined (0: always falsy); -1 when it may hold anything else. A class constructor tests the cell of its field initialiser this way. */
+static int cell_truth(const BRun *P, int fn, const Q2Func *q, Q2ValueId v) {
+  int hop, cf, ia, ix, k, node = -1, s, any = 0;
+  const BNode *N;
+  for (hop = 0; hop < 4; hop++) {
+    const Q2Insn *d;
+    if ((int32_t)v < 0 || (int32_t)v >= q->nvalues || q->values[v].insn < 0) return -1;
+    d = &q->insns[q->values[v].insn];
+    if ((d->rop == ROP_move || d->rop == ROP_move_s || d->rop == ROP_move_xfer) && d->nuse >= 1) { v = d->use[0]; continue; }
+    if (d->rop != ROP_get_var_ref || d->narg < 2) return -1;
+    if (!vref_cell(fn, (int)d->arg[1].val, 0, &cf, &ia, &ix)) return -1;
+    break;
+  }
+  if (hop == 4 || cell_poisoned(cell_key(cf, ia, ix))) return -1;
+  for (k = 0; k < P->ncell; k++) if (P->cellk[k] == cell_key(cf, ia, ix)) { node = P->celln[k]; break; }
+  if (node < 0 || node >= P->nnd) return -1;
+  N = &P->nd[node];
+  if (N->cls == K_UNDEF && bs_count(&N->pts) == 0) return 0;
+  if ((N->cls & ~K_OBJ) != 0) return -1;
+  BS_FOR(s, &N->pts) { if (s == 0 || P->st[s].kind != SK_FUNC) return -1; any = 1; }
+  return any ? 1 : -1;
+}
+
+/* Whether every path of fn from its entry to an exit passes through block b, a branch on a cell cell_truth decides following only the edge it takes. */
+static int blk_uncond_pts(const BRun *P, int fn, int b) {
+  const BFn *F = &g_bfn[fn];
+  const Q2Func *q = &F->q;
+  int nb = q->nblocks, sp = 0, reached_exit = 0, c;
+  uint8_t *seen;
+  int *stack;
+  if (F->uncond != NULL && b >= 0 && b < nb && F->uncond[b]) return 1;
+  if (b < 0 || b >= nb || q->entry_block < 0 || q->entry_block >= nb || getenv("QJS_AOT_BUNDLE_NOCELLBRANCH") != NULL) return 0;
+  seen = calloc((size_t)nb, 1);
+  stack = malloc(sizeof(int) * (size_t)nb);
+  if (seen == NULL || stack == NULL) { free(seen); free(stack); return 0; }
+  seen[b] = 1;
+  seen[q->entry_block] = 1; stack[sp++] = q->entry_block;
+  while (sp > 0 && !reached_exit) {
+    int cb = stack[--sp], live = -1;
+    const Q2Block *B = &q->blocks[cb];
+    if (B->nsucc == 0) { reached_exit = 1; break; }
+    if (B->nsucc == 2 && B->ninsns > 0) {
+      const Q2Insn *t = &q->insns[B->first_insn + B->ninsns - 1];
+      if ((t->rop == ROP_branch_if || t->rop == ROP_branch_if_not) && t->nuse >= 1) {
+        int tv = cell_truth(P, fn, q, t->use[0]);
+        /* succ 0 is the jump's target, succ 1 the fall-through */
+        if (tv >= 0) live = (t->rop == ROP_branch_if) == (tv == 1) ? 0 : 1;
+      }
+    }
+    for (c = 0; c < B->nsucc; c++) {
+      int sb = B->succ_block[c];
+      if (live >= 0 && c != live) continue;
+      if (sb < 0 || sb >= nb) { reached_exit = 1; break; }
+      if (!seen[sb]) { seen[sb] = 1; stack[sp++] = sb; }
+    }
+  }
+  free(seen);
+  free(stack);
+  return !reached_exit;
+}
+
 /* The fields added to `site`, in program order: the writes of the instance that makes it, then, at each call that carries the site as
    `this` (a super constructor, a helper), the writes of that callee. */
 static void walk_site(const BRun *P, int site, int inst, int cond, BAdd *out, int *n, int depth) {
@@ -3088,7 +3150,7 @@ static void walk_site(const BRun *P, int site, int inst, int cond, BAdd *out, in
     int any_cond = 0, final[64], nfinal = 0;
     for (i = 0; i < m; i++) {
       int blk = tmp[i].callee >= 0 ? blk_of_pc(&F->q, tmp[i].pc) : tmp[i].blk;
-      if (!(F->uncond != NULL && blk >= 0 && F->uncond[blk])) any_cond = 1;
+      if (!blk_uncond_pts(P, P->in[inst].fn, blk)) any_cond = 1;
     }
     if (any_cond && join_adds(F, tmp, m, final, &nfinal)) {
       int fresh = 1, f;
@@ -3115,7 +3177,8 @@ static void walk_site(const BRun *P, int site, int inst, int cond, BAdd *out, in
   for (i = 0; i < m; i++) {
     const BFn *F = &g_bfn[P->in[inst].fn];
     int blk = tmp[i].callee >= 0 ? blk_of_pc(&F->q, tmp[i].pc) : tmp[i].blk;
-    int un = !cond && F->uncond != NULL && blk >= 0 && F->uncond[blk];
+    int un = !cond && blk_uncond_pts(P, P->in[inst].fn, blk);
+    (void)F;
     if (tmp[i].callee >= 0) {
       walk_site(P, site, tmp[i].callee, !un, out, n, depth + 1);
     } else {
