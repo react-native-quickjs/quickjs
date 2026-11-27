@@ -110,6 +110,8 @@
           char tmp[48];
           int callee = u0 >= 0 ? rg_base(fn, (Q2ValueId)u0) : u0, npop0 = c->npop;
           if (callee < 0 || u1 < 0 || in->ndef < 1) return rg_fail(c, "pc %d: a call of a shape the region does not know", in->pc);
+          /* a call the profile never made (a class constructor's call of its field initialiser, in a class without fields): the region leaves there */
+          if (I->mname[callee][0] == 0 && rg_cold(I, in)) { if (c->emit) fprintf(o, "        goto %s; /* call: never executed in the profile */\n", xl); break; }
           if (I->mname[callee][0] == 0) {
             char rn_[48] = "?";
             int di_ = (int32_t)callee >= 0 && callee < fn->nvalues ? fn->values[callee].insn : -1;

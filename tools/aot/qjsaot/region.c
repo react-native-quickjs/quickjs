@@ -1148,7 +1148,8 @@ unsigned long long qjs_aot_prof_entries(const uint8_t dg[16]);
 static int rg_cold(const RInst *I, const Q2Insn *in) {
   static int off = -1;
   if (off < 0) off = getenv("QJS_AOT_REGION_NOCOLD") != NULL;
-  return !off && I->g != NULL && qjs_aot_prof_unexecuted(I->g->digest, in->pc);
+  /* a function the profiled run never entered (a base method every receiver overrides) is cold everywhere */
+  return !off && I->g != NULL && (qjs_aot_prof_unexecuted(I->g->digest, in->pc) || qjs_aot_prof_entries(I->g->digest) == 0);
 }
 
 /* The index of a requirement in the combined list a guard verifies for target t: the common ones, then the target's own. */
