@@ -13584,15 +13584,16 @@ static int emit_inl_field_write(
   return 1;
 }
 
-/* `get_local_field_0..3` ("ras": d, atom, site) and `get_local_field` ("ruas": d, slot,
-   atom, site): a named read whose receiver is a variable slot in the frame. The inline
+/* `get_local_field_0..3` ("ras": d, atom, site), `get_local_field` ("ruas": d, slot,
+   atom, site) and `get_arg_field` ("ruas": d, slot, atom, site, an argument slot): a
+   named read whose receiver is a variable or argument slot in the frame. The inline
    cache hit is the same one a register receiver gets; a miss is the step. Framed
    bodies (a frameless body has no variable area). */
 static int emit_typed_local_field(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
   Q2ValueId dv;
-  int site, slot, dreg;
+  int site, slot, dreg, is_arg = 0;
 
   if (!have_types || t == NULL || g_e_fl) return 0;
   if (in->ndef < 1 || in->narg < 3 || e_must_exit(fn, in)) return 0;
@@ -13600,7 +13601,8 @@ static int emit_typed_local_field(
     slot = in->rop - ROP_get_local_field_0;
     if (in->arg[2].kind != 's') return 0;
     site = (int)in->arg[2].val;
-  } else if (in->rop == ROP_get_local_field) {
+  } else if (in->rop == ROP_get_local_field || in->rop == ROP_get_arg_field) {
+    is_arg = in->rop == ROP_get_arg_field;
     if (in->narg < 4 || in->arg[1].kind != 'u' || in->arg[3].kind != 's') return 0;
     slot = (int)in->arg[1].val;
     site = (int)in->arg[3].val;
@@ -13620,8 +13622,8 @@ static int emit_typed_local_field(
   fprintf(
       f,
       "      if (__builtin_expect(!Q2_FORCE_MISS && q2_own_read_hit(pic, holders, "
-      "q2_var_buf(f)[%d], %d, (int)q2_ns, &_f), 1)) {\n",
-      slot, site);
+      "%s(f)[%d], %d, (int)q2_ns, &_f), 1)) {\n",
+      is_arg ? "q2_arg_buf" : "q2_var_buf", slot, site);
   if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
   fprintf(f, "      } else {\n");
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
@@ -16166,6 +16168,7 @@ static int e_dispatch_rop(
     case ROP_get_local_field_2:
     case ROP_get_local_field_3:
     case ROP_get_local_field:
+    case ROP_get_arg_field:
       return emit_typed_local_field(f, fn, in, t, cur, have_types, hex, fi, b);
 
     case ROP_get_arg_el:

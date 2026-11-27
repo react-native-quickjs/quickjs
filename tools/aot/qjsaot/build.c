@@ -756,12 +756,16 @@ const Q2RopInfo *q2_rop_info(uint16_t rop) {
       info.writes = Q2_E_CONTROL;
       return &info;
     case ROP_get_local_field: /* "ruas": d, slot, atom, site */
+    case ROP_get_arg_field:   /* "ruas": d, slot, atom, site (the slot is an argument slot) */
       info.ndef = 1;
       info.def[0] = 0;
       info.reads = Q2_E_SLOT | Q2_E_SHAPE;
       info.writes = Q2_E_SHAPE | Q2_E_CONTROL;
       return &info;
     case ROP_get_local_field_0: /* "ras": d, atom, site */
+    case ROP_get_local_field_1:
+    case ROP_get_local_field_2:
+    case ROP_get_local_field_3:
       info.ndef = 1;
       info.def[0] = 0;
       info.reads = Q2_E_SLOT | Q2_E_SHAPE;
