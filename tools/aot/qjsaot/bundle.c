@@ -2319,7 +2319,22 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     case ROP_set_home_object: break;   /* records the object a method's `super` looks through: no value moves and neither operand reaches other code */
     case ROP_with_get_ref_undef: if (R->collect) R->with_ops++; handled = 0; break;
     case ROP_delete: if (R->collect) R->delete_ops++; handled = 0; break;
-    case ROP_copy_props: if (R->collect) R->copyprops_ops++; handled = 0; break;
+    case ROP_copy_props: {
+      /* `{...src}` and the like: every own field of the source objects is defined on the target, in the target's add order after its own. A source the
+         bundle does not hold entirely (unknown, escaped, not a plain object or instance: a getter could run, an array has elements) leaves the instruction unknown. */
+      int tn = in->nuse >= 2 ? vnode(I, in->use[0]) : -1, sn = in->nuse >= 2 ? vnode(I, in->use[1]) : -1, ss, ok = tn >= 0 && sn >= 0 && getenv("QJS_AOT_BUNDLE_NOCOPYPROPS") == NULL;
+      if (ok && (R->nd[sn].cls & ~(K_OBJ | K_UNDEF | K_NULL))) ok = 0;
+      if (ok) BS_FOR(ss, &R->nd[sn].pts) if (ss == 0 || site_is_ext(ss) || bs_has(&R->esc, ss) || (R->st[ss].kind != SK_OBJ && R->st[ss].kind != SK_INST)) ok = 0;
+      if (ok) {
+        int e, nfl0 = R->nfl;
+        for (e = 0; e < nfl0; e++) {
+          int fs_ = R->fl[e].site, fname_ = R->fl[e].name, fnode_ = R->fl[e].node;
+          if (fs_ <= 0 || !R->fl[e].prog || !bs_has(&R->nd[sn].pts, fs_)) continue;
+          write_field(tn, fname_, fnode_, I->fn, in->pc, blk);
+        }
+      } else { if (R->collect) R->copyprops_ops++; handled = 0; }
+      break;
+    }
     default: handled = 0; break;
   }
   if (handled) {
