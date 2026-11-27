@@ -31,6 +31,12 @@
           if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: get_var_ref in an inlined callee whose function object is not known", in->pc);
           if (getenv("QJS_AOT_REGION_NOVARREF") != NULL) return rg_fail(c, "pc %d: get_var_ref is not in the region subset (and the profile executed it)", in->pc);
           rg_note_park(c, ii);
+          {
+            /* a class's own name: constant paths start at the global of that name (rg_cpath), so the cell must hold that global's bound value */
+            char gn_[1][40]; int pn_ = 0, q_ = -1;
+            if (rg_cpath(fn, dv, gn_, &pn_) && pn_ == 1 && (q_ = rg_cp_add(c, gn_, 1)) < 0) return rg_fail(c, "pc %d: get_var_ref of %s: too many constant paths", in->pc, gn_[0]);
+            if (q_ >= 0) cellq_ = q_;
+          }
           if (c->emit) {
             fprintf(o, "        if (__builtin_expect(rgon_ >= RG_OWNCAP, 0)) goto %s;   /* the owned list is full: leave before the read */\n", xl);
             fprintf(o, "        { JSValue t_ = q2_vref_get(");
@@ -41,6 +47,11 @@
                        "          rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, t_); }\n", slot_, xl,
                     /* QJS_AOT_REGION_VARREFSTALE (a vkit knock-out): the cell is read once, ever, and that value is used from then on */
                     getenv("QJS_AOT_REGION_VARREFSTALE") != NULL ? "{ static JSValue kc_; static int kd_; if (!kd_) { kc_ = t_; kd_ = 1; } t_ = kc_; } " : "", I->pfx, dv);
+            if (cellq_ >= 0) {
+              char cp_[48];
+              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(%s), 0)) goto %s;   /* the cell is not the global %s */\n",
+                      I->pfx, dv, I->pfx, dv, rg_cp_text(c, cellq_, cp_, sizeof(cp_)), xl, c->cp[cellq_][0]);
+            }
           }
           break;
         }

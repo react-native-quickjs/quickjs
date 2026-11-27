@@ -300,6 +300,14 @@ static void rg_cellfn(FILE *o, const RInst *I, int is_root) {
   if (is_root) fprintf(o, "*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC)");
   else fprintf(o, "(JSObject *)(%s)", I->co);
 }
+/* Whether closure variable `slot` of g is a const binding with a name (a class's own name inside its body): its name in `out`. Such a cell is taken
+   as the global of the same name wherever a constant path starts, and each read of it is checked against that global's bound value (region_ops_var.inc). */
+static int rg_cell_global(const JSAotGenFunc *g, int slot, char *out) {
+  if (g == NULL || getenv("QJS_AOT_REGION_NOCELLPATH") != NULL || slot < 0 || slot >= g->closure_count || g->closure_name == NULL || g->closure_const == NULL) return 0;
+  if (!g->closure_const[slot] || g->closure_name[slot][0] == 0 || g->closure_name[slot][0] == '<') return 0;   /* <class_fields_init> and the like are no global's name */
+  snprintf(out, 40, "%s", g->closure_name[slot]);
+  return 1;
+}
 static int rg_base(const Q2Func *fn, Q2ValueId v);
 static int rg_atom(const Q2Insn *in, char *out, size_t cap);
 /* The class's constructor as the table names it: its global name, or (TRUST) the constant path `NS.P` of the construct that allocates the site. Cached per site. */
@@ -1690,11 +1698,12 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
   di = fn->values[b].insn;
   if (di < 0 || di >= fn->ninsns) return 0;
   d = &fn->insns[di];
-  if (d->rop == ROP_get_global) {
+  if (d->rop == ROP_get_global || (d->rop == ROP_get_var_ref && d->narg >= 2 && rg_cell_global(fn->g, (int)d->arg[1].val, out[0]))) {
     int w_;
     *n = 1;
-    if (!rg_atom(d, out[0], 40)) return 0;
+    if (d->rop == ROP_get_global && !rg_atom(d, out[0], 40)) return 0;
     w_ = qjs_aot_bundle_global_writes(out[0]);
+    if (d->rop == ROP_get_var_ref && w_ != 1) return 0;   /* a class's own name stands for its global only when the declaration is that global's one store */
     if (w_ > 1 && getenv("QJS_AOT_REGION_NOINITIDIOM") == NULL && qjs_aot_bundle_global_objonly(out[0]) && qjs_aot_bundle_global_toplevel_only(out[0])) {
       /* A global the program stores several times, all of them OBJECTS (a namespace declared per file: `if (typeof NS == 'undefined') var NS = {}`, `var NS = NS || {}`), every store in top-level code (never inside a function): bound at the
          region's init like any other path. PERFORMANCE ASSUMPTION, not a proof: that the binding is not replaced in hot code. Soundness does not rest on it: every link of the path is
@@ -3781,6 +3790,17 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (cd != NULL && cd->rop == ROP_get_global && rg_atom(cd, gn, sizeof(gn))) {
             K->npath = 1;
             snprintf(K->path[0], 40, "%s", gn);
+          } else if (cd != NULL && cd->rop == ROP_get_var_ref && cd->narg >= 2 && getenv("QJS_AOT_REGION_NOCELLCTOR") == NULL && rg_trust_on() &&
+                     (int)cd->arg[1].val >= 0 && (int)cd->arg[1].val < I->g->closure_count && I->g->closure_name != NULL && I->g->closure_const != NULL &&
+                     I->g->closure_const[(int)cd->arg[1].val] && I->g->closure_name[(int)cd->arg[1].val][0] != 0) {
+            /* `new C(..)` inside class C's own body: C is the const cell the class names itself by. The class is taken as the global of the same name (bound
+               and watched like `new G(..)`), and the cell's value, read at the construct, must be that very object or the region leaves before it */
+            K->npath = 1;
+            snprintf(gn, sizeof(gn), "%s", I->g->closure_name[(int)cd->arg[1].val]);
+            snprintf(K->path[0], 40, "%s", gn);
+            if (c->emit)
+              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(rgc_f_%s_%d), 0)) goto %s;   /* the cell holds another class than the global %s */\n",
+                      I->pfx, bv, I->pfx, bv, c->hex, rg_cons(c, I->id, in->pc), xl, gn);
           } else if (cd != NULL && getenv("QJS_AOT_REGION_NOCTORPATH") == NULL && rg_trust_on() && rg_cpath(fn, bv, K->path, &K->npath) && K->npath >= 2) {
             /* TRUST: the constructor is a constant path (`new NS.Vec(..)`): the class is the function OBJECT the path holds when the region learns, every link watched */
             snprintf(gn, sizeof(gn), "%s", K->path[K->npath - 1]);
