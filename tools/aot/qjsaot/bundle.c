@@ -1687,9 +1687,9 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   if (rdst < 0 && in->ndef == 0 && in->nredef > 0 &&
       (in->rop == ROP_get_local_field || in->rop == ROP_get_local_field_0 || in->rop == ROP_get_local_field_1 || in->rop == ROP_get_local_field_2 ||
        in->rop == ROP_get_local_field_3 || in->rop == ROP_get_arg_field)) {
-    /* a field read the profile never completed has no definition: its result is the one live register that held no value before it */
+    /* a field read the profile never completed has no definition: its result is the register its first operand names */
     for (k = 0; k < in->nredef; k++)
-      if (reg_value_before(&F->q, blk, ii, in->redef_reg[k]) == Q2_NO_VALUE) { rdst = vnode(I, in->redef_val[k]); break; }
+      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)in->arg[0].val) { rdst = vnode(I, in->redef_val[k]); break; }
   }
   if (rdst >= 0) dst = rdst;
   g_cur_fn = I->fn;
