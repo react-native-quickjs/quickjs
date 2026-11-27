@@ -8,12 +8,12 @@
           if (!rg_trust_on()) return rg_fail(c, "pc %d: call is not in the region subset (and the profile executed it)", in->pc);
           if (u0 < 0 || in->ndef < 1 || dv < 0 || (in->win_n > 0 && in->win_val == NULL) || in->win_n > 16) return rg_fail(c, "pc %d: a call of a shape the region does not know", in->pc);
           {
-            /* a call of a constant (a global written at most once, bound with a fact at init) that the bundle says reaches one function the unit has:
-               the function's body expanded here, with `this` undefined, like a method's (no dispatch: the fact holds the callee) */
+            /* a call of a constant path (a global written at most once, or a path of up to 4 links from one, every link watched by facts) that the bundle says
+               reaches one function the unit has: the function's body expanded here, with `this` undefined, like a method's (no dispatch: the fact holds the callee) */
             const JSAotGenFunc *ptg_[2];
             char pg_[4][40];
             int npt_ = qjs_aot_bundle_targets(I->g, in->pc, ptg_, 2), pn_ = 0, qc_ = -1, inl_ = 0, a_, ji_;
-            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && in->win_n <= 8 && rg_cpath(fn, u0, pg_, &pn_) && pn_ == 1 &&
+            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && in->win_n <= 8 && rg_cpath(fn, u0, pg_, &pn_) && pn_ >= 1 && pn_ <= 4 &&
                 ptg_[0]->light_var_count == 0 && ptg_[0]->ctl_count == 0 && ptg_[0]->func_kind == 0 && I->depth < 12) {
               inl_ = 1;
               for (a_ = ii; a_ >= 0 && inl_; a_ = c->in[a_]->par) { if (c->in[a_]->g == ptg_[0]) inl_ = 0; if (a_ == 0) break; }
@@ -21,7 +21,7 @@
             if (inl_) {
               int ci_ = c->nin;
               RInst *J_;
-              qc_ = rg_cp_add(c, pg_, 1);
+              qc_ = rg_cp_add(c, pg_, pn_);
               if (qc_ < 0) inl_ = 0;
               if (inl_) {
                 c->nin++;
