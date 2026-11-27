@@ -3914,8 +3914,8 @@ static int gw_build(void) {
       const Q2Insn *in = &g_bfn[i].q.insns[k];
       char nm[64];
       GwSlot *sl;
-      if ((in->rop == ROP_define_global_func || in->rop == ROP_put_global || in->rop == ROP_define_class || in->rop == ROP_define_class_computed) &&
-          bn_atom(in, NULL, nm, sizeof(nm), 0)) {
+      /* define_class names the class it makes (its `name`) and stores no binding: a class declaration's store is the put_global after it */
+      if ((in->rop == ROP_define_global_func || in->rop == ROP_put_global) && bn_atom(in, NULL, nm, sizeof(nm), 0)) {
         sl = gw_slot(nm, 1);
         if (!sl) return -1;
         sl->n++;
@@ -3937,8 +3937,7 @@ static int qjs_aot_bundle_global_writes_scan(const char *name) {
     for (k = 0; k < g_bfn[i].q.ninsns; k++) {
       const Q2Insn *in = &g_bfn[i].q.insns[k];
       char nm[64];
-      if ((in->rop == ROP_define_global_func || in->rop == ROP_put_global || in->rop == ROP_define_class || in->rop == ROP_define_class_computed) &&
-          bn_atom(in, NULL, nm, sizeof(nm), 0) && strcmp(nm, name) == 0)
+      if ((in->rop == ROP_define_global_func || in->rop == ROP_put_global) && bn_atom(in, NULL, nm, sizeof(nm), 0) && strcmp(nm, name) == 0)
         n++;
     }
   }
