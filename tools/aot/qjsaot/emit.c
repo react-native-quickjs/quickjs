@@ -736,9 +736,15 @@ int e_emit_body(FILE *f, const JSAotGenFunc *g, char hex[33]) {
       /* the speculative body leaves some object unmade (a virtual object): a region would allocate it, so the speculative body is kept */
       if (have2 && qjsaot_region_mode() == 2 && getenv("QJS_AOT_REGION_VIRT") == NULL)
         for (k_ = 0; k_ < fn2.ninsns && !virt_; k_++) if (fn2.insns[k_].vk != 0) virt_ = 1;
-      if (virt_) snprintf(rwhy, sizeof(rwhy), "the speculative body keeps an object virtual");
-      else rok = g->light_ok ? region_emit(f, &fn, hex, qjs_aot_cur_func_idx(), rwhy, sizeof(rwhy)) : 0;
-      if (g->light_ok) e_report_fast(hex, "region", rok, rwhy);
+      {
+        /* A region is tried for every function that runs on a record frame with no control records; the region's own walk decides what it cannot lower.
+           QJS_AOT_REGION_LIGHTONLY=1 restores the gate that required a light body (the frame the native entry uses). */
+        int lightonly = getenv("QJS_AOT_REGION_LIGHTONLY") != NULL;
+        int try_region = g->func_kind == 0 && g->ctl_count == 0 && (g->light_ok || !lightonly);
+        if (virt_) snprintf(rwhy, sizeof(rwhy), "the speculative body keeps an object virtual");
+        else if (try_region) rok = region_emit(f, &fn, hex, qjs_aot_cur_func_idx(), rwhy, sizeof(rwhy));
+        if (try_region) e_report_fast(hex, "region", rok, rwhy);
+      }
       if (rok) e_fl_clear();
       /* a region root keeps the speculative body as the native fallback of an entry the region cannot serve (its init failed, its facts word is down): aot_fs_, never the generic body */
       g_e_spec_fb = rok;
