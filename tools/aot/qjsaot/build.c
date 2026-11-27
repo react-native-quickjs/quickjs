@@ -579,6 +579,15 @@ const Q2RopInfo *q2_rop_info(uint16_t rop) {
       info.reads = Q2_E_HEAP;
       info.writes = Q2_E_CONTROL;
       return &info;
+    case ROP_copy_props: /* "rrr": target, source, excluded names (all read; the target's fields are written) */
+      info.op = Q2_OP_FALLBACK;
+      info.nuse = 3;
+      info.use[0] = 0;
+      info.use[1] = 1;
+      info.use[2] = 2;
+      info.reads = Q2_E_HEAP;
+      info.writes = Q2_E_HEAP | Q2_E_CONTROL;
+      return &info;
     case ROP_set_home_object: /* "rr": this, home (both read) */
       info.op = Q2_OP_FALLBACK;
       info.nuse = 2;
