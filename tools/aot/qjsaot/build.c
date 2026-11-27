@@ -1339,6 +1339,10 @@ static int def_from_record_insn(const Q2Insn *in) {
    two for-of steps, whose window is known. `iter_next` clears the iterator (when the loop ends) and
    writes the value and `done`; `iter_start` leaves the iterator and its `next`. */
 static int q2_fallback_writes(const Q2Insn *in, int m) {
+  /* the TDZ and constructor checks test a variable slot or the call state and throw; a local's uninit writes its frame slot: none writes a register */
+  if (in->rop == ROP_local_uninit || in->rop == ROP_local_check || in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check ||
+      in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor)
+    return 0;
   if (in->rop == ROP_iter_next && in->win_n >= 2)
     return m == in->win_reg || m == in->win_reg + 2 || m == in->win_reg + 3;
   if (in->rop == ROP_iter_start && in->win_n >= 1) return m == in->win_reg || m == in->win_reg + 1;
