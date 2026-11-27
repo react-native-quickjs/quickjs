@@ -1728,11 +1728,13 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
   return 0;
 }
 
-/* The call_method (as an instruction index) whose callee is v, looking after instruction k of block B and on through blocks that follow on one path. */
+/* The call_method (as an instruction index) whose callee is v, looking after instruction k of block B and on through blocks that follow on one path.
+   Five blocks: `Color.add(Color.multiplyScalar(a, x), Color.multiplyScalar(b, y))` reads .add in one block and calls it after both arguments'
+   calls, four block boundaries later. */
 static int rg_find_call(const Q2Func *fn, const Q2Block *B, int k, int v) {
   const Q2Block *T = B;
   int start = k + 1, hop, j;
-  for (hop = 0; hop < 4; hop++) {
+  for (hop = 0; hop < 5; hop++) {
     for (j = start; j < T->ninsns; j++) {
       const Q2Insn *cj = &fn->insns[T->first_insn + j];
       if (cj->rop == ROP_call_method && cj->nuse >= 2 && rg_base(fn, cj->use[0]) == v) return T->first_insn + j;
