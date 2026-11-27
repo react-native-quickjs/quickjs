@@ -294,6 +294,12 @@ static int rg_cls_add(RCtx *c, int site, const char *ctor, int nfields, int mult
 int qjs_aot_bundle_site_alloc(int site, const JSAotGenFunc **g, int *pc);
 int qjs_aot_bundle_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max);
 static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n);
+/* The C expression of the function object whose closure cells an instance reads: the root's is the one its frame names, an inlined callee's is the
+   function object the instance was expanded for (bound when the region learns, or the class a construct allocates for). */
+static void rg_cellfn(FILE *o, const RInst *I, int is_root) {
+  if (is_root) fprintf(o, "*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC)");
+  else fprintf(o, "(JSObject *)(%s)", I->co);
+}
 static int rg_base(const Q2Func *fn, Q2ValueId v);
 static int rg_atom(const Q2Insn *in, char *out, size_t cap);
 /* The class's constructor as the table names it: its global name, or (TRUST) the constant path `NS.P` of the construct that allocates the site. Cached per site. */

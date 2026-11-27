@@ -2,18 +2,21 @@
    get_var_ref (a read of a captured variable, "ru": d, slot) in the ROOT: the cell of the function being run (the function object the frame names), read EVERY time (nothing is
    assumed about a variable another closure or an out-of-line call can write), a TDZ cell leaves at the read so the generic body raises the ReferenceError. The value is borrowed
    from the cell, and a cell write can free it while the region still holds it: so a reference is taken and parked in the owned list (freed at the region's end, an exit, or
-   the loop's compaction), exactly as a store's replaced value is. An inlined callee has its own cell vector (it is not the root's function): refused. */
+   the loop's compaction), exactly as a store's replaced value is. An inlined callee reads its own cell vector, through the function object it was expanded for (rg_cellfn). */
         /* var_ref_check / var_ref_check_init ("u": slot): the TDZ test of a captured variable that has no read attached (the inner binding a class names inside its own body, a
            class declaration's initialisation). The cell is read in place; a state the interpreter would raise on (uninitialised for the check, initialised for the _init
-           form) leaves the region so the generic body raises the ReferenceError. Root only, like get_var_ref: an inlined callee has its own cell vector. */
+           form) leaves the region so the generic body raises the ReferenceError. An inlined callee reads its own cell vector, like get_var_ref. */
         case ROP_var_ref_check: case ROP_var_ref_check_init: {
           int slot_ = in->narg >= 1 ? (int)in->arg[0].val : -1;
           if (slot_ < 0) return rg_fail(c, "pc %d: var_ref_check", in->pc);
-          if (!is_root) return rg_fail(c, "pc %d: var_ref_check in an inlined callee (its cell vector is the callee's, not the root's)", in->pc);
-          if (c->emit)
-            fprintf(o, "        { JSValue t_ = q2_vref_get(*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC), %d);\n"
+          if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: var_ref_check in an inlined callee whose function object is not known", in->pc);
+          if (c->emit) {
+            fprintf(o, "        { JSValue t_ = q2_vref_get(");
+            rg_cellfn(o, I, is_root);
+            fprintf(o, ", %d);\n"
                        "          if (__builtin_expect((JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED) %s 0, 0)) goto %s; }\n",
                     slot_, in->rop == ROP_var_ref_check ? "!=" : "==", xl);
+          }
           break;
         }
         /* check_ctor: a class constructor run without `new` throws. An instance expanded from a construct has a new.target by construction, so the test never fires and
@@ -23,13 +26,16 @@
           break;
         case ROP_get_var_ref: {
           int slot_ = in->narg >= 2 ? (int)in->arg[1].val : -1;
+          int cellq_ = -1;
           if (dv < 0 || slot_ < 0) return rg_fail(c, "pc %d: get_var_ref", in->pc);
-          if (!is_root) return rg_fail(c, "pc %d: get_var_ref in an inlined callee (its cell vector is the callee's, not the root's)", in->pc);
+          if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: get_var_ref in an inlined callee whose function object is not known", in->pc);
           if (getenv("QJS_AOT_REGION_NOVARREF") != NULL) return rg_fail(c, "pc %d: get_var_ref is not in the region subset (and the profile executed it)", in->pc);
           rg_note_park(c, ii);
           if (c->emit) {
             fprintf(o, "        if (__builtin_expect(rgon_ >= RG_OWNCAP, 0)) goto %s;   /* the owned list is full: leave before the read */\n", xl);
-            fprintf(o, "        { JSValue t_ = q2_vref_get(*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC), %d);\n"
+            fprintf(o, "        { JSValue t_ = q2_vref_get(");
+            rg_cellfn(o, I, is_root);
+            fprintf(o, ", %d);\n"
                        "          if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n"
                        "          %s%sv%d = t_;\n"
                        "          rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, t_); }\n", slot_, xl,
