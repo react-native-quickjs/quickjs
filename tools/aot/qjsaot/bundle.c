@@ -1647,6 +1647,38 @@ static Q2ValueId reg_value_before(const Q2Func *q, int blk, int ii, int reg) {
   return Q2_NO_VALUE;
 }
 
+/* The value of register `reg` reaching block `blk` from its predecessors, when no instruction of `blk` before the redefinition and no live-in of `blk` holds it (a redefinition
+   makes the incoming value dead, so liveness does not list it): each predecessor's value at its end flows into node `dn`, walking further back where a predecessor does not hold
+   it either. Returns 0 when a path reaches a block with no predecessors (the entry, a handler) without a value: the caller then also marks the node unknown. */
+static int reg_flow_preds(const BInst *I, const Q2Func *q, int blk, int reg, int dn, unsigned char *seen) {
+  const Q2Block *B = &q->blocks[blk];
+  int p, ok = 1;
+  if (B->npreds <= 0 || B->preds == NULL) return 0;
+  for (p = 0; p < B->npreds; p++) {
+    int pb = B->preds[p];
+    Q2ValueId v;
+    if (pb < 0 || pb >= q->nblocks || seen[pb]) continue;
+    seen[pb] = 1;
+    v = reg_value_before(q, pb, q->blocks[pb].first_insn + q->blocks[pb].ninsns, reg);
+    if (v != Q2_NO_VALUE) nd_flow(dn, vnode(I, v));
+    else if (!reg_flow_preds(I, q, pb, reg, dn, seen)) ok = 0;
+  }
+  return ok;
+}
+
+/* A register an instruction lists as redefined but does not write keeps the value it held before the instruction. */
+static void redef_keep(const BInst *I, const Q2Func *q, int blk, int ii, int reg, int dn) {
+  Q2ValueId pv = reg_value_before(q, blk, ii, reg);
+  unsigned char *seen;
+  int ok;
+  if (pv != Q2_NO_VALUE) { nd_flow(dn, vnode(I, pv)); return; }
+  seen = calloc(q->nblocks > 0 ? (size_t)q->nblocks : 1, 1);
+  if (seen != NULL) seen[blk] = 1;
+  ok = seen != NULL && reg_flow_preds(I, q, blk, reg, dn, seen);
+  free(seen);
+  if (!ok) { nd_cls(dn, K_UNK); nd_site(dn, 0); }
+}
+
 
 /* An empty object literal `{}` that is stored straight into a global or a property (`NS = {}`, `NS.Sub = {}`): the property name it is stored under, or -1. Namespace declarations repeated in
    every file of a concatenated program (`if (typeof NS == 'undefined') NS = {}`) create one abstract object per file though only the first runs; sites stored under the same name are merged
@@ -2075,11 +2107,8 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
           nd_site(rc, fs);
           nd_site(rp, ps);
           for (k = 0; k < in->nredef; k++) {   /* the live registers the instruction does not write keep their values */
-            Q2ValueId pv;
             if (in->redef_reg[k] == in->win_reg || in->redef_reg[k] == in->win_reg + 1) continue;
-            pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
-            if (pv != Q2_NO_VALUE) nd_flow(vnode(I, in->redef_val[k]), vnode(I, pv));
-            else { int n_ = vnode(I, in->redef_val[k]); nd_cls(n_, K_UNK); nd_site(n_, 0); }
+            redef_keep(I, &F->q, blk, ii, in->redef_reg[k], vnode(I, in->redef_val[k]));
           }
           nd_site(fnode(ps, bn_name("constructor"), 1), fs);
           nd_site(fnode(fs, bn_name("prototype"), 1), ps);
@@ -2262,8 +2291,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
           if (pv != Q2_NO_VALUE) { nd_flow(vn, vnode(I, pv)); mark_flags(vnode(I, pv), SF_RECV); }   /* the enumerator stands for the sites it enumerates */
         } else if (in->rop == ROP_for_in_next && reg == w + 1) nd_cls(vn, K_STR);
         else if (in->rop == ROP_for_in_next && reg == w + 2) nd_cls(vn, K_BOOL);
-        else if (pv != Q2_NO_VALUE) nd_flow(vn, vnode(I, pv));
-        else { nd_cls(vn, K_UNK); nd_site(vn, 0); }
+        else redef_keep(I, &F->q, blk, ii, reg, vn);
       }
       break;
     }
@@ -2303,12 +2331,9 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
                               in->rop == ROP_set_home_object || in->rop == ROP_get_super || in->rop == ROP_define_field || (in->ndef == 0 && rdst >= 0) ||
                               (in->rop == ROP_special_object && in->ndef == 0))) {
       for (k = 0; k < in->nredef; k++) {
-        Q2ValueId pv;
         if (in->rop == ROP_get_super && in->nuse >= 1 && (int32_t)in->use[0] >= 0 && in->redef_reg[k] == F->q.values[in->use[0]].reg) continue;   /* the register the instruction writes */
         if (rdst >= 0 && vnode(I, in->redef_val[k]) == rdst) continue;
-        pv = reg_value_before(&F->q, blk, ii, in->redef_reg[k]);
-        if (pv != Q2_NO_VALUE) nd_flow(vnode(I, in->redef_val[k]), vnode(I, pv));
-        else { int n = vnode(I, in->redef_val[k]); nd_cls(n, K_UNK); nd_site(n, 0); }
+        redef_keep(I, &F->q, blk, ii, in->redef_reg[k], vnode(I, in->redef_val[k]));
       }
     }
     return;
