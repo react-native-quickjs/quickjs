@@ -5575,6 +5575,35 @@ static int emit_typed_var_ref_load(
   return 1;
 }
 
+/* var_ref_check / var_ref_check_init ("u": slot): the TDZ test of a closure cell with no read attached (a class names itself inside its own body
+   through one). The cell's tag is tested in place; the state the interpreter raises on (uninitialised for the check, initialised for the _init
+   form) is an exit at the check's own pc, so the generic body raises the ReferenceError. No register is written. */
+static int emit_typed_var_ref_check(
+    FILE *f, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int have_types) {
+  int slot;
+  if (!have_types || t == NULL) return 0;
+  if (in->rop != ROP_var_ref_check && in->rop != ROP_var_ref_check_init) return 0;
+  if (in->narg < 1 || (in->arg[0].kind != 'u' && in->arg[0].kind != 'i')) return 0;
+  slot = (int)in->arg[0].val;
+  e_note_stub(
+      g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+  {
+    char ex[64];
+    if (in->own > 0)
+      snprintf(ex, sizeof(ex), "q2_vref_get(nco_%d, %d)", in->own - 1, slot);
+    else
+      snprintf(ex, sizeof(ex), "qjs_aot_get_var_ref(f, %d)", slot);
+    e_note_tag('v', in->pc, ex);
+  }
+  e_sweep_guard(f, "vx", in->pc);
+  fprintf(
+      f,
+      "    if (__builtin_expect((JS_VALUE_GET_TAG(qjs_aot_get_var_ref(f, %d)) == JS_TAG_UNINITIALIZED) %s 0, 0)) "
+      "E_GOTO(vx, %d);\n",
+      slot, in->rop == ROP_var_ref_check ? "!=" : "==", in->pc);
+  return 1;
+}
+
 /* Everything an op call must have in the frame before the engine's handler
    runs: the live TAG values (synced to the frame), the typed source operands, the typed values of
    the registers the op may rewrite, and a call-shaped op's argument window. */
@@ -16210,6 +16239,9 @@ static int e_dispatch_rop(
       return emit_typed_global_read(f, fn, in, t, cur, have_types, hex, fi, b);
     case ROP_get_var_ref:
       return emit_typed_var_ref_load(f, fn, in, t, cur, have_types);
+    case ROP_var_ref_check:
+    case ROP_var_ref_check_init:
+      return emit_typed_var_ref_check(f, in, t, cur, have_types);
     case ROP_put_var_ref:
       return emit_typed_var_ref_store(f, fn, in, t, cur, have_types);
 
