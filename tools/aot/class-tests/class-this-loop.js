@@ -10,4 +10,4 @@ class E {
 }
 let s = 0;
 for (let k = 0; k < 2000; k++) { const e = new E(); s += e.run([new P(1), new P(2), new P(k)]); }
-console.log(s);
+(typeof print === "function" ? print : console.log)(s);
