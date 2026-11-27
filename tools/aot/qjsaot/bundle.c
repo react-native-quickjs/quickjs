@@ -1714,7 +1714,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   int rdst = -1;   /* the register a defless fallback instruction writes: the redefined register that held no value before it */
   if (in->ndef == 0 && in->rop == ROP_special_object) {
     for (k = 0; k < in->nredef; k++)
-      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)in->arg[0].val) rdst = vnode(I, in->redef_val[k]);
+      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / 16)) rdst = vnode(I, in->redef_val[k]);
   }
   if (rdst < 0 && in->ndef == 0 && in->nredef > 0 &&
       (in->rop == ROP_get_local_field || in->rop == ROP_get_local_field_0 || in->rop == ROP_get_local_field_1 || in->rop == ROP_get_local_field_2 ||
