@@ -3760,6 +3760,28 @@ int qjs_aot_bundle_thru_targets(const JSAotGenFunc *g, int pc, const JSAotGenFun
 /* The JSAotGenFunc of function index `i` (for the report of a region). */
 const JSAotGenFunc *qjs_aot_bundle_func(int i) { return i >= 0 && i < g_bnfuncs && g_bfn != NULL && g_bfn[i].ok ? g_bfn[i].g : NULL; }
 
+/* The bundle's call record for `pc` of `g`: its target count and the flags that keep it from being a set of functions
+   (a builtin or native callee, a value not known to be a function). 1 when a record exists, 0 when the bundle has none
+   (the site takes no part in the points-to run: no profile call there). */
+int qjs_aot_bundle_call_record(const JSAotGenFunc *g, int pc, int *nt, int *unknown, int *builtin, int *thru,
+                               char *callee, size_t cap) {
+  int fi, i;
+  if (bundle_prepare() != 0) return 0;
+  fi = bundle_fn_index(g);
+  if (fi < 0) return 0;
+  for (i = 0; i < P.ncs; i++) {
+    const BCall *c = &P.cs[i];
+    if (c->fn != fi || c->pc != pc) continue;
+    if (nt) *nt = c->nt;
+    if (unknown) *unknown = c->unknown;
+    if (builtin) *builtin = c->builtin;
+    if (thru) *thru = c->thru;
+    if (callee != NULL && cap > 0) snprintf(callee, cap, "%s", c->callee);
+    return 1;
+  }
+  return 0;
+}
+
 /* ---- class-keyed facts (the region compiler) ------------------------------------------------------------ */
 static int bn_lookup(const char *s) {
   int i;

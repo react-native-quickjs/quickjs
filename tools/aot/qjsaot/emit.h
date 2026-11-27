@@ -78,6 +78,9 @@ void e_pure_emit_entry(FILE *f);
 
 /* The builtins a unit lowers inline (e_intrinsics.c). */
 void e_report_intrinsic(const char *hex, int pc, int id, int argc, int ok);
+/* A call site a region lowers to a generic out-of-line call: the root's hex, the instance's function name, the pc, the
+   callee's method or name, and why the bundle gives no target to expand. */
+void e_report_gcall(const char *hex, const char *in, int pc, const char *callee, const char *why);
 const char *e_intrinsic_name(int id);
 int e_intrinsic_id_for_key(const char *key);
 int e_intrinsic_site(const uint8_t digest[16], int pc);

@@ -99,6 +99,20 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
   ki = rg_cons(c, I->id, call->pc);
   if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", call->pc);
   c->cons[ki].kind = 2;
+  {
+    /* The permanent record of a refused expansion: every generic out-of-line call says why the bundle gives it no target. */
+    int nt_ = 0, unk_ = 0, bi_ = 0, thr_ = 0, have_;
+    char cl_[40] = "", why_[160];
+    have_ = qjs_aot_bundle_call_record(I->g, call->pc, &nt_, &unk_, &bi_, &thr_, cl_, sizeof(cl_));
+    if (!have_) snprintf(why_, sizeof(why_), "the bundle has no call record (no profile call at the site)");
+    else if (bi_) snprintf(why_, sizeof(why_), "the callee is a builtin or a native, not a compiled function");
+    else if (unk_) snprintf(why_, sizeof(why_), "the callee value is not a set of known functions");
+    else if (nt_ == 0) snprintf(why_, sizeof(why_), "the site has no points-to targets (the selector pruned it)");
+    else if (nt_ > 8) snprintf(why_, sizeof(why_), "%d targets (more than eight)", nt_);
+    else snprintf(why_, sizeof(why_), "the special-form path did not take it (nt=%d thru=%d)", nt_, thr_);
+    if (!c->emit) e_report_gcall(c->hex, I->g->name, call->pc, method, why_);
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: generic call .%s pc %d in %s: %s\n", method, call->pc, I->g->name[0] ? I->g->name : "<anon>", why_);
+  }
   if (!c->emit) { c->opaque = 1; c->nnative++; return 1; }   /* an out-of-line call runs code the region cannot see */
   rg_mark_eff(c, ii);
   {

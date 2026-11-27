@@ -15,6 +15,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "emit.h"
 
@@ -176,4 +177,28 @@ void e_report_fast(const char *hex, const char *name, int ok, const char *why) {
   if (e_rep == NULL) return;
   if (ok) fprintf(e_rep, "fast %s hex=%s ok\n", name[0] ? name : "<anon>", hex);
   else fprintf(e_rep, "fast %s hex=%s not: %s\n", name[0] ? name : "<anon>", hex, why);
+}
+
+/* A call site a region lowers to a generic out-of-line call instead of expanding the callee: the root (`hex`), the
+   instance the call sits in (`in`), the site's pc, the method or callee name, and why the bundle gives no target. The
+   region walk visits a site once per pass; the line is written once. */
+void e_report_gcall(const char *hex, const char *in, int pc, const char *callee, const char *why) {
+  static struct { char hex[33], in[64]; int pc; char callee[40]; } seen[1024];
+  static int nseen;
+  int i;
+
+  if (e_rep == NULL) return;
+  for (i = 0; i < nseen; i++)
+    if (seen[i].pc == pc && strcmp(seen[i].hex, hex) == 0 && strcmp(seen[i].in, in) == 0 &&
+        strcmp(seen[i].callee, callee) == 0)
+      return;
+  if (nseen < 1024) {
+    snprintf(seen[nseen].hex, sizeof(seen[nseen].hex), "%s", hex);
+    snprintf(seen[nseen].in, sizeof(seen[nseen].in), "%s", in);
+    seen[nseen].pc = pc;
+    snprintf(seen[nseen].callee, sizeof(seen[nseen].callee), "%s", callee);
+    nseen++;
+  }
+  fprintf(e_rep, "gcall hex=%s in=%s pc=%d callee=%s why=%s\n", hex, in[0] ? in : "<anon>", pc,
+          callee[0] ? callee : "?", why);
 }
