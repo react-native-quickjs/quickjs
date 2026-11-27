@@ -14,6 +14,20 @@
           }
           break;
         }
+        case ROP_pow: {
+          /* `a ** b` on numbers, as the engine's: the IEEE pow except that a non-finite exponent of +-1 is NaN; two ints give an int when the result is one,
+             anything else a double that is not normalised. Any other operand leaves */
+          if (dv < 0 || u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: arithmetic", in->pc);
+          if (c->emit) {
+            fprintf(o, "        { double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT;\n", I->pfx, u0, I->pfx, u1);
+            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
+            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
+            fprintf(o, "          d_ = (!__builtin_isfinite(y_) && __builtin_fabs(x_) == 1.0) ? __builtin_nan(\"\") : __builtin_pow(x_, y_);\n");
+            fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", I->pfx, dv);
+            fprintf(o, "          else %sv%d = __JS_NewFloat64(d_); }\n", I->pfx, dv);
+          }
+          break;
+        }
         case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: {
           /* as the engine's own binary op: two ints give an int when the result is one (a division too), otherwise a double that is not normalised */
           const char *opc = in->rop == ROP_add ? "+" : in->rop == ROP_sub ? "-" : in->rop == ROP_mul ? "*" : "/";
