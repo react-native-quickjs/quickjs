@@ -8155,13 +8155,54 @@ static void e_ctor_call_text(char *buf, size_t n, const char *callee, const char
   }
 }
 
+/* The class layout a construct site may make its object from directly, as a region's direct construct does: the unit has one
+   class layout (proto 1) for this constructor whose ordered field names are the site's, and no field of the class has a
+   prototype default (a region pre-fills such a default; this path keeps the generic allocation). Returns the 1-based layout
+   row, or 0; *cap gets the row's field count. */
+static int e_ctor_layout_row(const Q2Func *fn, const Q2Insn *in, const char *callee, int *cap) {
+  char names[32][40];
+  const char *fld[32];
+  int site, j, row, nf = 0;
+
+  if (getenv("QJS_AOT_NOCTORSHAPE") != NULL || fn == NULL || in == NULL || fn->g == NULL) return 0;
+  site = qjs_aot_bundle_alloc_site(fn->g, in->pc);
+  if (site <= 0) site = qjs_aot_bundle_alloc_site_late(fn->g, in->pc);
+  if (site <= 0) return 0;
+  for (j = 0; j < 32; j++) {
+    if (!qjs_aot_bundle_site_field_name(site, j, names[j], sizeof(names[j]))) break;
+    if (qjs_aot_bundle_site_proto_field(site, names[j])) return 0;
+    fld[j] = names[j];
+  }
+  if (j <= 0) return 0;
+  row = qjs_aot_layout_for_ctor(callee, fld, j, &nf);
+  if (row <= 0) return 0;
+  if (cap != NULL) *cap = nf;
+  return row;
+}
+
+/* How a construct site makes `this`: the generic allocation `gen` (an expression yielding its return code, which writes
+   `target`), or, when the class layout `lrow` is built and live, the region's own direct allocation from its shape. The
+   shape belongs to the constructor's class and is watched (a replaced prototype or a class whose layout broke sends the
+   site back to `gen`), and the site's identity check has already shown the constructor is the unit's compiled body for the
+   digest that layout was built from. */
+static void e_ctor_shape_wrap(char *buf, size_t n, const char *gen, int lrow, int cap, const char *target) {
+  if (lrow <= 0) { snprintf(buf, n, "%s", gen); return; }
+  snprintf(buf, n,
+           "({ void *_sh2 = q2_layout_live_shape(JS_GetRuntime(ctx), %du); int _rc2;\n"
+           "            if (_sh2 != NULL) { JSValue _t2 = q2_new_from_shape_cap(ctx, _sh2, %du);\n"
+           "              if (JS_IsException(_t2)) _rc2 = -1; else { %s = _t2; _rc2 = 1; } }\n"
+           "            else _rc2 = (%s); _rc2; })",
+           (unsigned)lrow, (unsigned)cap, target, gen);
+}
+
 /* How a construct site makes `this` (`_t`), the initialiser of its `_rc`. For a constructor wrapper the engine first tries
    `qjs_aot_new_wrap`: the allocation and the function the wrapper applies in one call through the site's own cache, which
    leaves `_nw` set and `_t` the finished object; the site then skips its own body call (`_o` is undefined) and the
    capacity feedback, which the helper did. When it answers 0 the site allocates and calls as before.
    QJS_AOT_NONEWWRAP turns it off. */
 static int g_nw_count;
-static void e_ctor_alloc_text(char *buf, size_t n, const char *callee, const char *caller, const char *cexp, int w, int na) {
+static void e_ctor_alloc_text(char *buf, size_t n, const char *callee, const char *caller, const char *cexp, int w, int na,
+                              int lrow, int lcap) {
   int io, ao;
   if (getenv("QJS_AOT_NOWRAP") == NULL && getenv("QJS_AOT_NONEWWRAP") == NULL && qjs_aot_wrapper_shape(callee, &io, &ao)) {
     int ix = g_nw_count++;
@@ -8171,7 +8212,9 @@ static void e_ctor_alloc_text(char *buf, size_t n, const char *callee, const cha
         "            : qjs_aot_construct_this(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_t); })",
         ix, caller, cexp, w, na, ix, io, ao, cexp);
   } else {
-    snprintf(buf, n, "qjs_aot_construct_this(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_t)", cexp);
+    char gen[200];
+    snprintf(gen, sizeof(gen), "qjs_aot_construct_this(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_t)", cexp);
+    e_ctor_shape_wrap(buf, n, gen, lrow, lcap, "_t");
   }
 }
 
@@ -8371,12 +8414,18 @@ static int emit_inl_construct(
          record. */
       char rrc_[96];
       snprintf(rrc_, sizeof(rrc_), " E_RNG(rr_, (int)(ra_ - rr_->roots) + %d);", ctor_nsp + (na < 1 ? 1 : na));
-      char avp_[48], wst_[1400];
+      char avp_[48], wst_[1400], shapefb_[700];
       if (e_ctor_direct()) e_ctor_av(f, fn, t, cur, in, na, fx_, avp_, sizeof(avp_), wst_, sizeof(wst_));
       else {
         if (g_e_compact) snprintf(avp_, sizeof(avp_), "&ra_[%d]", ctor_nsp);
         else snprintf(avp_, sizeof(avp_), "&ra_[SB_]");
         wst_[0] = 0;
+      }
+      {
+        char gen_[260];
+        int lcap_ = 0, lrow_ = e_ctor_layout_row(fn, in, fcal, &lcap_);
+        snprintf(gen_, sizeof(gen_), "qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0)", cexp);
+        e_ctor_shape_wrap(shapefb_, sizeof(shapefb_), gen_, lrow_, lcap_, "_tt");
       }
       fprintf(f,
               e_wk("        _o = q2_new_fz_try(ctx, &fz_%d_%d, (JSObject *)JS_VALUE_GET_PTR(%s), %s, %d, fm_%d_%d, 0u);\n"
@@ -8391,9 +8440,9 @@ static int emit_inl_construct(
               "            _o = qjs_aot_new_fused(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &ra_[SB_], %d, fm_%d_%d, 0u);\n"
               "            if (JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED) {\n"
               "                JSValue _tt;\n"
-              "                if (qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0) <= 0) {\n"
+              "                { int _rc2 = %s; if (_rc2 <= 0) {\n"
               "                    %s E_GOTO(vx, %d);\n"
-              "                }\n"
+              "                } }\n"
               "                _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
               "                if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); %s*out = _o; return 1; }\n"
               "                if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) JS_FreeValue(ctx, _tt);\n"
@@ -8404,7 +8453,7 @@ static int emit_inl_construct(
               "        if (__builtin_expect(JS_IsException(_o), 0)) { *out = _o; return 1; }\n"
               "        qjs_aot_set_reg_p(ctx, fr, %d, _o);\n", ctor_nsp),
               in->pc, fx_, cexp, avp_, na, in->pc, fx_, wst_, ctor_nsp ? ctor_spl : "", in->next - 1,
-              g_e_compact ? rrc_ : "", in->next - 1, e_scan() ? "0 * " : g_e_compact ? "" : "SB_ + ", g_e_compact ? ctor_nsp + (na < 1 ? 1 : na) : na, cexp, na, in->pc, fx_, cexp, ctor_pop, in->pc, fcal, cexp, na,
+              g_e_compact ? rrc_ : "", in->next - 1, e_scan() ? "0 * " : g_e_compact ? "" : "SB_ + ", g_e_compact ? ctor_nsp + (na < 1 ? 1 : na) : na, cexp, na, in->pc, fx_, shapefb_, ctor_pop, in->pc, fcal, cexp, na,
               ctor_pop, cexp, in->pc, fx_, ctor_pop, off);
       if (t->lb[dv] == E_LB_TAG) fprintf(f, "        v%u = _o;\n", (unsigned)dv);
       fprintf(f, "        goto cd_%d;\n    }\n#endif\n    E_GOTO(vx, %d);\n    cd_%d: ;\n", in->pc, in->pc, in->pc);
@@ -8422,7 +8471,10 @@ static int emit_inl_construct(
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     e_sweep_guard(f, "vx", in->pc);
     e_ctor_call_text(ctext, sizeof(ctext), callee[k], "caller_f", cexp, w, na);
-    e_ctor_alloc_text(atext, sizeof(atext), callee[k], "caller_f", cexp, w, na);
+    {
+      int lcap_ = 0, lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
+      e_ctor_alloc_text(atext, sizeof(atext), callee[k], "caller_f", cexp, w, na, lrow_, lcap_);
+    }
     fprintf(
         f,
         "    if (__builtin_expect(q2_call_entry(%s, (const void *)aot_f_%s), 1) &&\n"
@@ -8574,6 +8626,13 @@ static int emit_fl_construct(
   fprintf(f, "    static const uint32_t fm_%d_%d[] = { %s };\n", in->pc, fx, fmt_);
   fprintf(f, "    static Q2Fz fz_%d_%d;\n", in->pc, fx);
   g_e_site_k = nsp;
+  char shapefb_tt[700];
+  {
+    char gen_[260];
+    int lcap_ = 0, lrow_ = e_ctor_layout_row(fn, in, callee, &lcap_);
+    snprintf(gen_, sizeof(gen_), "qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0)", cexp);
+    e_ctor_shape_wrap(shapefb_tt, sizeof(shapefb_tt), gen_, lrow_, lcap_, "_tt");
+  }
   if (g_e_compact && resslot >= 0) resslot = nsp;
   if (!e_ctor_direct())
     for (r = 0; r < na; r++) e_emit_fl_window_store(f, fn, t, cur, in->win_reg + r, r);
@@ -8600,27 +8659,27 @@ static int emit_fl_construct(
           e_wk(
           "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED) {\n"
           "            JSValue _tt;\n"
-          "            if (qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0) <= 0) E_GOTO(vx, %d);\n"
+          "            { int _rc2 = %s; if (_rc2 <= 0) E_GOTO(vx, %d); }\n"
           "            _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
           "            if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); return _o; }\n"
           "            if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) { if (_r == 1) JS_FreeValue(ctx, _tt); }\n"
           "            else { if (JS_VALUE_HAS_REF_COUNT(_o) && _r == 1) JS_FreeValue(ctx, _o); _o = _tt; qjs_aot_fused_learn(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), _o, fm_%d_%d); }\n"
           "        }\n"
           "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n", nsp),
-          cexp, in->pc, callee, cexp, na, cexp, in->pc, fx);
+          shapefb_tt, in->pc, callee, cexp, na, cexp, in->pc, fx);
   } else
   fprintf(f,
           e_wk("        _o = q2_new_fz(ctx, &fz_%d_%d, (JSObject *)JS_VALUE_GET_PTR(%s), &ra_[SB_], %d, fm_%d_%d, 0u);\n"
           "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED) {\n"
           "            JSValue _tt;\n"
-          "            if (qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0) <= 0) E_GOTO(vx, %d);\n"
+          "            { int _rc2 = %s; if (_rc2 <= 0) E_GOTO(vx, %d); }\n"
           "            _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
           "            if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); return _o; }\n"
           "            if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) { if (_r == 1) JS_FreeValue(ctx, _tt); }\n"
           "            else { if (JS_VALUE_HAS_REF_COUNT(_o) && _r == 1) JS_FreeValue(ctx, _o); _o = _tt; qjs_aot_fused_learn(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), _o, fm_%d_%d); }\n"
           "        }\n"
           "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n", nsp),
-          in->pc, fx, cexp, na, in->pc, fx, cexp, in->pc, callee, cexp, na, cexp, in->pc, fx);
+          in->pc, fx, cexp, na, in->pc, fx, shapefb_tt, in->pc, callee, cexp, na, cexp, in->pc, fx);
   g_e_inl_dirty = 1;
   e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
   if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
@@ -8723,7 +8782,9 @@ static int emit_typed_construct(
     if (in->win_n < qjs_aot_unit_argc(callee[k])) continue;
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
     e_ctor_call_text(ctext, sizeof(ctext), callee[k], "f", cexp, w, na);
-    e_ctor_alloc_text(atext, sizeof(atext), callee[k], "f", cexp, w, na);
+    int lrow_ = 0, lcap_ = 0;
+    lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
+    e_ctor_alloc_text(atext, sizeof(atext), callee[k], "f", cexp, w, na, lrow_, lcap_);
     ctorinl = 0;
     fused[0] = 0;
     learn[0] = 0;
@@ -8747,14 +8808,19 @@ static int emit_typed_construct(
           snprintf(adx, sizeof(adx), "(own%u ? (own%u = 0, (void)JS_FreeValue(ctx, v%u), 0) : 0), ", (unsigned)pdv, (unsigned)pdv, (unsigned)pdv);
           steal_used = 1;
         }
-        char fzarg_[40];
+        char fzarg_[40], shapefb_[700];
         snprintf(fzarg_, sizeof(fzarg_), getenv("QJS_AOT_NOINLALLOC") == NULL ? " &fz_%d_%d," : "", in->pc, fx);
+        {
+          char gen_[400];
+          snprintf(gen_, sizeof(gen_), "%sqjs_aot_construct_this(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_t)", adx, cexp);
+          e_ctor_shape_wrap(shapefb_, sizeof(shapefb_), gen_, lrow_, lcap_, "_t");
+        }
         snprintf(
             fused, sizeof(fused),
             "({ _t = %s(ctx,%s (JSObject *)JS_VALUE_GET_PTR(%s), &AOT_REG(fr, %d), %d, fm_%d_%d, %s);\n"
             "            JS_VALUE_GET_TAG(_t) != JS_TAG_UNINITIALIZED ? (_nw = JS_IsException(_t) ? -1 : (%s1))\n"
-            "            : (%sqjs_aot_construct_this(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_t)); })",
-            getenv("QJS_AOT_NOINLALLOC") == NULL ? "q2_new_fz" : "qjs_aot_new_fused", fzarg_, cexp, w, na, in->pc, fx, maskx[0] ? maskx : "0u", clr, adx, cexp);
+            "            : (%s); })",
+            getenv("QJS_AOT_NOINLALLOC") == NULL ? "q2_new_fz" : "qjs_aot_new_fused", fzarg_, cexp, w, na, in->pc, fx, maskx[0] ? maskx : "0u", clr, shapefb_);
         snprintf(atext, sizeof(atext), "%s", fused);
         snprintf(learn, sizeof(learn), " qjs_aot_fused_learn(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), _r, fm_%d_%d);", cexp, in->pc, fx);
       }
@@ -12087,6 +12153,27 @@ static int e_np_bail(const Q2Func *fn, const Q2Insn *in) {
   }
   return 0;
 }
+
+/* A constructor's own add-store of one of its fields: when the receiver already has the class layout's final shape (the object
+   a direct construct made), the store is a replacement at the layout's constant slot, not an add. `lay` gets the shape
+   predicate (the layout's shape, not broken) and the slot is returned, or -1 when this body is not a constructor with a
+   contracted layout for the field. The transition store's own arms stay for every other shape. */
+int qjs_aot_layout_claim_of(int layout, int slot);
+static int e_ctor_store_lay(const Q2Func *fn, const Q2Insn *in, char *lay, size_t cap, int *rowout) {
+  char fh[33], nm[64];
+  int slot = -1, nf = 0, row, q;
+
+  if (getenv("QJS_AOT_NOCTORLAYSTORE") != NULL || fn == NULL || fn->g == NULL || g_e_inl || g_e_fl) return -1;
+  if (in->narg < 4 || in->arg[1].kind != 'a') return -1;
+  if (!qjs_aot_bundle_atom_name((uint32_t)in->arg[1].val, nm, sizeof(nm))) return -1;
+  for (q = 0; q < 16; q++) snprintf(fh + q * 2, 3, "%02x", fn->g->digest[q]);
+  row = qjs_aot_layout_store_slot(fh, nm, &slot, &nf);
+  if (row <= 0 || slot < 0) return -1;
+  snprintf(lay, cap, "(q2_shape_of(v%u) == q2_layout_shape[%d] && !(Q2_LAYOUT_BROKEN(ctx) & 0x%llxull))",
+           (unsigned)in->use[0], row - 1, 1ULL << (row - 1));
+  if (rowout != NULL) *rowout = row;
+  return slot;
+}
 static int emit_typed_field_write(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
@@ -12155,11 +12242,30 @@ static int emit_typed_field_write(
     fprintf(f, "      JSValue _bx = %s;\n", boxed);
     snprintf(boxed, sizeof(boxed), "_bx");
   }
-  fprintf(
-      f,
-      "      if (__builtin_expect(!Q2_FORCE_MISS && q2_put_field_hit(ctx, pic, "
-      "v%u, %d, %s), 1)) {\n",
-      (unsigned)rv, site, boxed);
+  {
+    /* A constructor's store of its own field also accepts a receiver already in the class layout's final shape (the object a
+       direct construct made): the slot is the layout's constant slot and the store a counted replacement. A receiver of the
+       layout's shape that fails the slot's promise or is a prototype takes the ordinary store below, as every other shape does. */
+    int lrow_ = 0, lslot_ = -1, lcl_;
+    char lay2_[240] = "", cl_cond[80] = "";
+    fprintf(f, "      JSValue _nv_ = %s;\n", boxed);
+    lslot_ = e_ctor_store_lay(fn, in, lay2_, sizeof(lay2_), &lrow_);
+    lcl_ = lslot_ >= 0 ? qjs_aot_layout_claim_of(lrow_, lslot_) : 0;
+    if (lcl_ != 0) snprintf(cl_cond, sizeof(cl_cond), " && q2_claim_val_ok(%du, _nv_)", lcl_);
+    if (lslot_ >= 0) {
+      fprintf(f, "      if (__builtin_expect(!Q2_FORCE_MISS && %s && !q2_is_proto(v%u)%s, 0)) {\n", lay2_, (unsigned)rv,
+              cl_cond);
+      if (lcl_ == 0x80)
+        fprintf(f, "        *q2_slotp(v%u, %uu * QJS_AOT_SIZEOF_JSPROPERTY) = _nv_;\n", (unsigned)rv, (unsigned)lslot_);
+      else
+        fprintf(f, "        q2_put_slot(ctx, v%u, %uu * QJS_AOT_SIZEOF_JSPROPERTY, _nv_);\n", (unsigned)rv, (unsigned)lslot_);
+      fprintf(f, "      } else if (__builtin_expect(!Q2_FORCE_MISS && q2_put_field_hit(ctx, pic, v%u, %d, _nv_), 1)) {\n",
+              (unsigned)rv, site);
+    } else {
+      fprintf(f, "      if (__builtin_expect(!Q2_FORCE_MISS && q2_put_field_hit(ctx, pic, v%u, %d, _nv_), 1)) {\n",
+              (unsigned)rv, site);
+    }
+  }
   fprintf(f, "      } else {\n");
   /* An add-property store replays its cached transition first: that only grows the
      property array, so the registers need not be published. */
@@ -13292,7 +13398,9 @@ int qjs_aot_store_xfer(const uint8_t dg[16], int site);
 static int emit_group_write(
     FILE *f, const Q2Func *fn, const Q2Insn *in, Q2ValueId *cur, int g,
     int site, Q2ValueId rv, const char *boxed) {
-  char test[320], recv[32], woff[96];
+  char test[320], recv[32], woff[512], lay_[240] = "", test2_[600];
+  int lslot_;
+  const char *tp_;
   int skip = g_e_facts->skip[e_insn_idx(fn, in)], claim;
   int np = g_e_facts->noproto[e_insn_idx(fn, in)];
   if (np != 0 && e_group_layout(g) == 0) {
@@ -13304,6 +13412,18 @@ static int emit_group_write(
   e_group_exit_stub(f, in, cur, rv);
   if (!skip && (g_e_facts->claimskip[e_insn_idx(fn, in)] & 1)) skip = 2;
   e_group_test(test, sizeof(test), skip, g_e_facts->cellskip[e_insn_idx(fn, in)] & 1, recv, g, site, 1);
+  /* A constructor's store of its own field also accepts a receiver in the class layout's final shape: the slot is the
+     layout's constant slot and the store is a replacement (the transition store's arms stay for every other shape). */
+  lslot_ = e_ctor_store_lay(fn, in, lay_, sizeof(lay_), NULL);
+  if (lslot_ >= 0) {
+    char wo2_[220];
+    snprintf(wo2_, sizeof(wo2_), "((%s) ? %du * QJS_AOT_SIZEOF_JSPROPERTY : (%s))", lay_, (unsigned)lslot_, woff);
+    snprintf(woff, sizeof(woff), "%s", wo2_);
+    snprintf(test2_, sizeof(test2_), "(%s) && !(%s)", test, lay_);
+    tp_ = test2_;
+  } else {
+    tp_ = test;
+  }
   /* A transition store (QJS_AOT_ADDXFER=1): a receiver that does not have the group's shape takes the cached add replay (which runs the
      layout claim check when the new shape enters a layout), and leaves only when that does not hold either. The store is then not a fact
      about the receiver's shape (see the facts), and a store of a copy with an undo log is not one (an add cannot be put back). */
@@ -13312,7 +13432,7 @@ static int emit_group_write(
     const uint8_t *dg_ = e_site_dg(fn, site, &osite_);
     int undo_ = in->own > 0 && g_e_undo_id != NULL && g_e_undo_id[e_insn_idx(fn, in)] >= 0;
     if (!skip && !undo_ && e_group_layout(g) != 0 && strcmp(test, "0") != 0 && qjs_aot_store_xfer(dg_, osite_)) {
-      fprintf(f, "    if (__builtin_expect(%s, 0)) {\n", test);
+      fprintf(f, "    if (__builtin_expect(%s, 0)) {\n", tp_);
       fprintf(f, "      JSValue _xv = %s;\n", boxed);
       if (!g_e_fl && !g_e_inl)
         fprintf(f, "      if (__builtin_expect(Q2_FORCE_MISS || !(q2_put_add(ctx, pic, holders, q2_ns, %s, %d, _xv) || qjs_aot_put_add(ctx, f, %s, _xv, %d) > 0), 0)) E_GOTO(vx, %d);\n", recv, site, recv, site, in->pc);
@@ -13333,15 +13453,24 @@ static int emit_group_write(
   if (np == 1 && e_layterm_epoch()) {
     /* every safepoint of the body is followed by an epoch comparison, which a layout break moves */
     g_e_layterm_dropped++;
-    fprintf(f, "      if (__builtin_expect(%s, 0)) E_GOTO(vx, %d);\n", test, in->pc);
+    fprintf(f, "      if (__builtin_expect(%s, 0)) E_GOTO(vx, %d);\n", tp_, in->pc);
   } else if (np == 1) {
     g_e_layterm_kept++;
-    fprintf(
-        f, "      if (__builtin_expect(%s || (Q2_LAYOUT_BROKEN(ctx) & 0x%llxull), 0)) E_GOTO(vx, %d);\n",
-        test, 1ULL << (e_group_layout(g) - 1), in->pc);
+    if (lslot_ >= 0)
+      fprintf(
+          f, "      if (__builtin_expect(((%s) || (Q2_LAYOUT_BROKEN(ctx) & 0x%llxull)) && !(%s), 0)) E_GOTO(vx, %d);\n",
+          tp_, 1ULL << (e_group_layout(g) - 1), lay_, in->pc);
+    else
+      fprintf(
+          f, "      if (__builtin_expect(%s || (Q2_LAYOUT_BROKEN(ctx) & 0x%llxull), 0)) E_GOTO(vx, %d);\n",
+          test, 1ULL << (e_group_layout(g) - 1), in->pc);
   }
   else if (np == 2)
-    fprintf(f, "      if (__builtin_expect(%s, 0)) E_GOTO(vx, %d);\n", test, in->pc);
+    fprintf(f, "      if (__builtin_expect(%s, 0)) E_GOTO(vx, %d);\n", tp_, in->pc);
+  else if (lslot_ >= 0)
+    fprintf(
+        f, "      if (__builtin_expect(((%s || q2_is_proto(%s))) && !(%s), 0)) E_GOTO(vx, %d);\n",
+        test, recv, lay_, in->pc);
   else
     fprintf(
         f, "      if (__builtin_expect(%s || q2_is_proto(%s), 0)) E_GOTO(vx, %d);\n",

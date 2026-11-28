@@ -22,6 +22,9 @@ int qjs_aot_bundle_thru_targets(const JSAotGenFunc *g, int pc, const JSAotGenFun
 /* The bundle's call record for a site: its target count and why the callee is not a set of functions (a builtin, a value
    not known to be a function, or none resolved). 1 when the bundle has a record there, 0 when it has none. */
 int qjs_aot_bundle_call_record(const JSAotGenFunc *g, int pc, int *nt, int *unknown, int *builtin, int *thru, char *callee, size_t cap);
+/* Whether the prototype chain of a construct site's class holds a program-written default for `name` (a region pre-fills such
+   a default; the speculative body's direct construct keeps the generic allocation then). */
+int qjs_aot_bundle_site_proto_field(int site, const char *name);
 
 /* Class-keyed facts (bundle.c). One receiver class = one abstract allocation site (a constructor call or an object/array literal). */
 typedef struct QjsAotRecvClass {
@@ -77,6 +80,12 @@ void fast_emit_entry_call(FILE *f, const char hex[33]);
 void fast_counts(int *ok, int *no);
 int fast_any(void);
 int qjs_aot_layout_claims_any(void); /* driver.c */
+/* The 1-based class layout row of constructor `hex` that holds `field` and the field's slot, when exactly one row has
+   it; 0 otherwise (driver.c). */
+int qjs_aot_layout_store_slot(const char *hex, const char *field, int *slot, int *nfields);
+/* The 1-based class layout row (proto 1) of constructor `hex` with exactly the given ordered field names, or 0 when none or
+   several match; *nf gets its field count (driver.c). */
+int qjs_aot_layout_for_ctor(const char *hex, const char *const *fields, int nfields, int *nf);
 
 
 /* ---- the profile's shapes of one class (patch 0449's prototype key; E1/E2 of the raytrace push) ----------------------------------------------------

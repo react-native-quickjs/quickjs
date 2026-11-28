@@ -2534,6 +2534,78 @@ int qjs_aot_layout_export(ELayoutInfo *out, int cap) {
   return e_layouts_collect(out, cap);
 }
 
+const void *qjs_aot_prof_shape(int id, int *proto, char *digest, int *nfields, const char ***fields, unsigned **flags);
+
+/* The unit's layout rows, collected once: the accessors below run for every store and construct site. */
+static const ELayoutInfo *e_layout_rows(int *n) {
+  static ELayoutInfo *tab;
+  static int ntab = -1;
+
+  if (ntab < 0) {
+    if (g_prof == NULL || g_shapes == NULL) { *n = 0; return NULL; }
+    tab = calloc((size_t)g_nshapes + 1, sizeof(*tab));
+    ntab = tab != NULL ? e_layouts_collect(tab, E_LAYOUT_MAX) : 0;
+  }
+  *n = ntab;
+  return tab;
+}
+
+/* The 1-based class layout row of constructor `hex` that holds `field`, and the field's slot in the row's order, when exactly
+   one row for that digest has the field; 0 otherwise. A constructor body's add-store of that field may then also accept a
+   receiver already in the layout's final shape and write the slot directly (a replacement). */
+int qjs_aot_layout_store_slot(const char *hex, const char *field, int *slot, int *nfields) {
+  const ELayoutInfo *all;
+  int n, i, found = 0, row = 0;
+
+  if (hex == NULL || (int)strlen(hex) != 32 || field == NULL) return 0;
+  all = e_layout_rows(&n);
+  if (all == NULL) return 0;
+  for (i = 0; i < n; i++) {
+    const char **fld = NULL;
+    int j, nf = 0;
+    if (all[i].proto != 1 || strncmp(all[i].digest, hex, 32) != 0) continue;
+    qjs_aot_prof_shape(all[i].shape_id, NULL, NULL, &nf, &fld, NULL);
+    for (j = 0; j < nf; j++)
+      if (fld != NULL && fld[j] != NULL && strcmp(fld[j], field) == 0) break;
+    if (j >= nf) continue;
+    found++;
+    row = i + 1;
+    if (slot != NULL) *slot = j;
+    if (nfields != NULL) *nfields = nf;
+  }
+  return found == 1 ? row : 0;
+}
+
+/* The 1-based layout row that is the class layout (proto 1) of constructor `hex` and has exactly the given ordered field names,
+   or 0 when none or more than one row matches; *nf gets the row's field count. The speculative body's direct construct uses
+   the row: the unit builds its chain against the constructor's prototype and watches it, exactly as a region's direct
+   construct does. */
+int qjs_aot_layout_for_ctor(const char *hex, const char *const *fields, int nfields, int *nf) {
+  const ELayoutInfo *all;
+  int n, i, found = 0, row = 0;
+
+  if (hex == NULL || (int)strlen(hex) != 32 || nfields <= 0) return 0;
+  all = e_layout_rows(&n);
+  if (all == NULL) return 0;
+  for (i = 0; i < n; i++) {
+    const char **fld = NULL;
+    int j, nf2 = 0;
+    if (all[i].proto != 1 || all[i].nfields != nfields) continue;
+    if (strncmp(all[i].digest, hex, 32) != 0) continue;
+    qjs_aot_prof_shape(all[i].shape_id, NULL, NULL, &nf2, &fld, NULL);
+    if (nf2 != nfields) continue;
+    for (j = 0; j < nfields; j++) {
+      const char *nm = fld != NULL && fld[j] != NULL ? fld[j] : "";
+      if (fields[j] == NULL || strcmp(nm, fields[j]) != 0) break;
+    }
+    if (j != nfields) continue;
+    found++;
+    row = i + 1;
+    if (nf != NULL) *nf = nf2;
+  }
+  return found == 1 ? row : 0;
+}
+
 const void *qjs_aot_prof_shape(int id, int *proto, char *digest, int *nfields,
                                const char ***fields, unsigned **flags) {
   int i;
@@ -7757,6 +7829,17 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#endif\n"
           "  *out = v;\n"
           "  return 1;\n"
+          "}\n\n");
+    if (g_nlayouts > 0)
+      fprintf(
+          f,
+          "/* The shape of class layout `id` when it is built and not broken, else NULL: the speculative body's direct\n"
+          "   construct makes its object from it, as a region's direct construct does. */\n"
+          "static inline __attribute__((always_inline)) void *q2_layout_live_shape(JSRuntime *rt, uint32_t id)\n"
+          "{\n"
+          "  if (id == 0u || id > (uint32_t)Q2_LAYOUT_COUNT) return NULL;\n"
+          "  if ((qjs_aot_layouts_broken(rt) >> (id - 1u)) & 1u) return NULL;\n"
+          "  return q2_layout_shape[id - 1u];\n"
           "}\n\n");
     if (qjs_aot_layout_claims_any())
       fprintf(
