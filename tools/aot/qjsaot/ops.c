@@ -69,7 +69,7 @@ static void e_cell_branch_reach(const Q2Func *fn) {
   g_cb_live = NULL;
   g_cb_reach = NULL;
   g_cb_nblk = 0;
-  if (!g_e_inl || nb <= 0) return;
+  if (!g_e_inl || !g_e_ctorinl || nb <= 0) return;
   g_cb_live = malloc(sizeof(int) * (size_t)nb);
   g_cb_reach = calloc((size_t)nb, 1);
   stack = malloc(sizeof(int) * (size_t)nb);
@@ -12262,7 +12262,7 @@ static int e_ctor_store_lay(const Q2Func *fn, const Q2Insn *in, char *lay, size_
   char fh[33], nm[64];
   int slot = -1, nf = 0, row, q;
 
-  if (getenv("QJS_AOT_NOCTORLAYSTORE") != NULL || fn == NULL || fn->g == NULL || (g_e_fl && !g_e_inl)) return -1;
+  if (getenv("QJS_AOT_NOCTORLAYSTORE") != NULL || fn == NULL || fn->g == NULL || g_e_fl || (g_e_inl && !g_e_ctorinl)) return -1;
   if (in->narg < 4 || in->arg[1].kind != 'a') return -1;
   if (!qjs_aot_bundle_atom_name((uint32_t)in->arg[1].val, nm, sizeof(nm))) return -1;
   for (q = 0; q < 16; q++) snprintf(fh + q * 2, 3, "%02x", fn->g->digest[q]);

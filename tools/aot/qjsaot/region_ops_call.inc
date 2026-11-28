@@ -96,7 +96,7 @@
               int cs_ = qjs_aot_cs_site(c->hex, in->pc, phx_);
               if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
               fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = q2_call_entry(%sv%d, (const void *)aot_f_%s) ? aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%sv%d), JS_UNDEFINED, av_, %d) : JS_Call(ctx, %sv%d, JS_UNDEFINED, %d, av_);\n#else\n",
-                      phx_, csln_, phx_, I->pfx, u0, phx_, phx_, I->pfx, u0, in->win_n, I->pfx, u0, in->win_n);
+                      phx_, csln_, I->pfx, u0, phx_, phx_, I->pfx, u0, in->win_n, I->pfx, u0, in->win_n);
             }
             fprintf(o, "        { JSValue r_ = JS_Call(ctx, %sv%d, JS_UNDEFINED, %d, av_);\n", I->pfx, u0, in->win_n);
             if (phx_[0]) fprintf(o, "#endif\n");

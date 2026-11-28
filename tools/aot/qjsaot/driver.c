@@ -3808,7 +3808,7 @@ int qjsaot_driver_main(int argc, char **argv) {
              construct, and the `check_ctor` prologue must throw for the former. Its construct-entry copy
              (`eic_HEX`) drops that prologue: only construct sites enter it, and their object already answers
              the check. */
-          if (!ok && strstr(whys[i], "unlowered check_ctor") != NULL) {
+          if (!ok && strstr(whys[i], "unlowered check_ctor") != NULL && getenv("QJS_AOT_CTORCOPY") != NULL) {
             char whyc[160];
             char *tc = NULL;
             size_t tcl = 0;
