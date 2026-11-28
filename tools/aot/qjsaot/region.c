@@ -2644,6 +2644,14 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       if (!rec_) J->ool = 0;
       if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "loopinl: %s (%d values) at pc %d: %s\n", J->g->name[0] ? J->g->name : "<anon>", J->q.nvalues, call->pc, rec_ ? "recursive, out of line" : "inlined");
     } else if (J->ool && c->loopinl && getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "loopinl: %s (%d values) at pc %d: out of line (%s)\n", J->g->name[0] ? J->g->name : "<anon>", J->q.nvalues, call->pc, nt != 1 ? "several targets" : "too large");
+    if (!c->emit && getenv("QJS_AOT_REGION_WHY")) {
+      /* one line per inlined instance: the callee's digest prefix, its source line, and the values it adds to the region */
+      char dh_[9];
+      int q_;
+      for (q_ = 0; q_ < 4; q_++) snprintf(dh_ + q_ * 2, 3, "%02x", J->g->digest[q_]);
+      fprintf(stderr, "why: inline root %.8s inst %d callee %s line %d values %d pc %d%s\n",
+              c->hex, ci, dh_, J->g->line, J->q.nvalues, call->pc, J->ool ? " out-of-line" : "");
+    }
     if (rg_trust_on() && g_ncut > 0 && rg_cut_has(J->key)) J->ool = 1;   /* cut by the line cap */
     if (J->ool && !c->emit) c->opaque = 1;
     if (rg_trust_on() && thru && I->kcls > 0 && call->win_n >= 1 && rg_is_this(&I->q, call->win_val[0])) { J->kcls = I->kcls; J->cls1 = I->cls1; }
@@ -3868,6 +3876,14 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             J->cons = ki + 1;
             J->ploop = 0;
             if (J->depth > 14) return rg_fail(c, "inlining deeper than 14 (the exit chain holds 16 frames)");
+            if (!c->emit && getenv("QJS_AOT_REGION_WHY")) {
+              /* one line per expanded construct: the constructor's digest prefix, its source line, and the values it adds */
+              char dh_[9];
+              int q_;
+              for (q_ = 0; q_ < 4; q_++) snprintf(dh_ + q_ * 2, 3, "%02x", J->g->digest[q_]);
+              fprintf(stderr, "why: inline root %.8s inst %d callee %s line %d values %d pc %d construct\n",
+                      c->hex, ci, dh_, J->g->line, J->q.nvalues, in->pc);
+            }
             if (!c->emit) K->site = rg_trust_on() ? (qjs_aot_bundle_alloc_site(I->g, in->pc) > 0 || getenv("QJS_AOT_REGION_NOLATESITE") != NULL || getenv("QJS_AOT_REGION_NOCAP") != NULL ? qjs_aot_bundle_alloc_site(I->g, in->pc) : qjs_aot_bundle_alloc_site_late(I->g, in->pc)) : -1;
             if (J->wrap) {
               /* the forwarded call dispatches on the class of the object being built: the construct's own allocation site */
