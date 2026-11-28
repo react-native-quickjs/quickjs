@@ -674,6 +674,8 @@ int e_emit_body(FILE *f, const JSAotGenFunc *g, char hex[33]) {
   char msg[256];
   int rc, ninsns;
 
+  qjs_aot_cs_cur(hex);
+
   /* Every failure below names its own reason. The caller only knows the body
      emitter returned -1, and reports that as "malformed program" -- which is
      true of none of these cases. `q2_build` and `q2_infer` set `fn.why`, and a

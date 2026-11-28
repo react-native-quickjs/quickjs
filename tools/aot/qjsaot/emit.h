@@ -29,6 +29,12 @@ int e_body_stub_taken(void);
 void e_fatal_reset(void);
 int e_emit_body(FILE *f, const JSAotGenFunc *g, char hex[33]);
 
+/* The function whose body is being emitted, and the id of a direct call site
+   (caller, pc, callee) the statistics attribute its entries to. `caller` may
+   be NULL to use the body being emitted. */
+void qjs_aot_cs_cur(const char *hex);
+int qjs_aot_cs_site(const char *caller, int pc, const char *callee);
+
 /* The inline form `ei_HEX` of a small leaf, or 0 with `why`. */
 /* Record that the inline body of `hex` has no safepoint (see EFacts.purecall). */
 void e_note_pure_inline(const char hex[33]);
@@ -37,6 +43,9 @@ int e_emit_inline_func(
 struct Q2Func;
 int e_emit_inline_body(
     FILE *f, const struct Q2Func *fn, char hex[33], char *why, size_t whyn);
+/* The construct-entry form of a class constructor: the same copy with the `check_ctor` prologue dropped. */
+int e_emit_inline_func_ctor(
+    FILE *f, const JSAotGenFunc *g, char hex[33], char *why, size_t whyn);
 int e_inline_used_nx(void);
 int e_inline_leaf(void);
 int e_inline_pending(void);

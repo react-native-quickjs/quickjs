@@ -413,6 +413,38 @@ static int g_cur_func_idx = 0;
    profiled callee is emitted in this same translation unit. */
 static const JSAotGenFunc *g_unit_funcs = NULL;
 static int g_unit_nfuncs = 0;
+
+/* Direct call sites, one row per (caller, pc, callee): each site the unit
+   emits into a native entry increments its row, so the per-function entry
+   counts can be attributed to the caller and the pc that made them. Filled
+   while bodies are emitted, written into the unit behind the statistics. */
+#define E_CS_MAX 8192
+static char *g_cs_caller[E_CS_MAX];
+static char *g_cs_callee[E_CS_MAX];
+static int g_cs_pc[E_CS_MAX];
+static int g_ncs;
+/* The function whose body is being emitted, for a site that does not pass its
+   own caller. */
+static const char *g_emit_hex;
+
+void qjs_aot_cs_cur(const char *hex) { g_emit_hex = hex; }
+
+int qjs_aot_cs_site(const char *caller, int pc, const char *callee) {
+  const char *cl = caller != NULL ? caller : g_emit_hex;
+  int i;
+
+  if (callee == NULL) return -1;
+  if (cl == NULL) cl = "?";
+  for (i = 0; i < g_ncs; i++)
+    if (g_cs_pc[i] == pc && strcmp(g_cs_callee[i], callee) == 0 &&
+        strcmp(g_cs_caller[i], cl) == 0)
+      return i;
+  if (g_ncs >= E_CS_MAX) return -1;
+  g_cs_caller[g_ncs] = strdup(cl);
+  g_cs_callee[g_ncs] = strdup(callee);
+  g_cs_pc[g_ncs] = pc;
+  return g_ncs++;
+}
 /* region roots and the functions they expanded (region.c reports each when its region compiles) */
 static struct { uint8_t root[16], callee[16]; } *g_rgdep;
 static int g_rgdep_n, g_rgdep_cap;
@@ -3050,6 +3082,13 @@ typedef struct {
 
 /* The inline forms (`ei_HEX`) of the unit's small leaves, by unit index. */
 static EmitBuf *g_inl_eb;
+/* The construct-entry forms (`eic_HEX`) of the unit's class constructors: a copy that drops the
+   `check_ctor` prologue, because only a construct site enters it and a construct site's object
+   already answers the check. */
+static EmitBuf *g_inl_c_eb;
+static uint8_t *g_inl_c_leaf, *g_inl_c_ok, *g_inl_c_nx, *g_inl_c_lvl;
+static int *g_inl_c_rz;
+static uint8_t *g_inl_c_tl;
 /* The born-dead nursery: QJS_AOT_NURSERY=0 turns the young-cell forms off in a unit; the default is on. Young cells are made only by a fused
    construct site (its `static Q2Fz fz_` cache), so a unit whose emitted bodies have none never sees a young cell and carries the ordinary
    counted forms: every store and release would otherwise pay the young-cell test for nothing. The decision is taken when the unit's prologue
@@ -3237,6 +3276,24 @@ int qjs_aot_inline_leaf(const char hex[33]) {
   return i >= 0 ? g_inl_leaf[i] : 0;
 }
 
+int qjs_aot_inline_ctor_has(const char hex[33]) {
+  uint8_t dg[16];
+  int i;
+
+  if (!g_unit_funcs || !g_inl_c_eb || hex_to_bytes16(hex, dg) < 0) return 0;
+  i = inl_last_index(dg);
+  return i >= 0 && g_unit_funcs[i].eligible == AOT_GEN_ELIGIBLE && g_inl_c_eb[i].buf;
+}
+
+int qjs_aot_inline_ctor_leaf(const char hex[33]) {
+  uint8_t dg[16];
+  int i;
+
+  if (!g_unit_funcs || !g_inl_c_leaf || hex_to_bytes16(hex, dg) < 0) return 0;
+  i = inl_last_index(dg);
+  return i >= 0 ? g_inl_c_leaf[i] : 0;
+}
+
 /* Whether the unit function with this digest may still get an inline form: not committed
    yet and not refused. A body that calls such a function waits for it. */
 int qjs_aot_inline_pending(const char hex[33]) {
@@ -3255,7 +3312,8 @@ int qjs_aot_inline_uses_nx(const char hex[33]) {
 
   if (!g_unit_funcs || !g_inl_nx || hex_to_bytes16(hex, dg) < 0) return 0;
   i = inl_last_index(dg);
-  return i >= 0 ? g_inl_nx[i] : 0;
+  if (i < 0) return 0;
+  return g_inl_nx[i] || (g_inl_c_nx != NULL && g_inl_c_nx[i]);
 }
 
 /* A function's share of the profile's executed ops, in percent: the report's
@@ -3352,12 +3410,14 @@ static int unit_ops_cmp(const void *a, const void *b) {
 #define E_UNIT_STATS_TAIL \
   "  for (i = 0; i < QJS_AOT_NFUNCS; i++) {\n" \
   "    if (e_ent[i] == 0 && e_ref[i] == 0 && e_exi[i] == 0 && e_han[i] == 0 && e_inl[i] == 0) continue;\n" \
-  "    fprintf(stderr, \"unit-stats fn=%%s enters=%%llu exits=%%llu handoffs=%%llu refuses=%%llu off=%%u idx=%%d frameless=%%llu inlined=%%llu\\n\",\n" \
-  "            qjs_aot_e_names[i] ? qjs_aot_e_names[i] : \"?\",\n" \
+  "    fprintf(stderr, \"unit-stats fn=%%s hex=%%s enters=%%llu exits=%%llu handoffs=%%llu refuses=%%llu off=%%u idx=%%d frameless=%%llu inlined=%%llu\\n\",\n" \
+  "            qjs_aot_e_names[i] ? qjs_aot_e_names[i] : \"?\", qjs_aot_e_hex[i] ? qjs_aot_e_hex[i] : \"?\",\n" \
   "            (unsigned long long)e_ent[i], (unsigned long long)e_exi[i],\n" \
   "            (unsigned long long)e_han[i], (unsigned long long)e_ref[i],\n" \
   "            (unsigned)e_off[i], i, e_nfl[i] ? (unsigned long long)e_ent[i] : 0ull,\n            (unsigned long long)e_inl[i]);\n" \
   "  }\n" \
+  "  { int s_; for (s_ = 0; s_ < E_CS_MAX; s_++) if (e_cs_cnt[s_] != 0)\n" \
+  "      fprintf(stderr, \"unit-call-site caller=%%s pc=%%d callee=%%s count=%%llu\\n\", e_cs_caller[s_], e_cs_pc[s_], e_cs_callee[s_], (unsigned long long)e_cs_cnt[s_]); }\n" \
   "  fprintf(stderr, \"unit-stats entries-counted=%%d\\n\", E_ENT_COUNTED);\n" \
   "  { const E_XNode *n_; for (n_ = e_xhead; n_ != NULL; n_ = n_->next)\n" \
   "      fprintf(stderr, \"unit-exit-site fn=%%s kind=%%s pc=%%d count=%%u op=%%s shapes=%%u\\n\", n_->hex, n_->kind, n_->pc, n_->cnt, n_->op ? n_->op : \"?\", n_->nsh); }\n" \
@@ -3703,6 +3763,13 @@ int qjsaot_driver_main(int argc, char **argv) {
     /* The inline forms first: a caller asks whether its callee has one while its own
        body is emitted. */
     g_inl_eb = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), sizeof(*g_inl_eb));
+    g_inl_c_eb = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), sizeof(*g_inl_c_eb));
+    g_inl_c_leaf = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
+    g_inl_c_ok = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
+    g_inl_c_nx = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
+    g_inl_c_lvl = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
+    g_inl_c_rz = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), sizeof(int));
+    g_inl_c_tl = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
     g_inl_nx = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
     g_inl_leaf = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
     g_inl_rz = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), sizeof(int));
@@ -3737,6 +3804,36 @@ int qjsaot_driver_main(int argc, char **argv) {
           if (e_fatal_taken()) ok = 0;   /* refused by e_fatal */
           fclose(mf);
           g_inl_try[i] = ok ? 1 : 2;
+          /* A class constructor has no ordinary copy because a copy can be entered from a call as well as a
+             construct, and the `check_ctor` prologue must throw for the former. Its construct-entry copy
+             (`eic_HEX`) drops that prologue: only construct sites enter it, and their object already answers
+             the check. */
+          if (!ok && strstr(whys[i], "unlowered check_ctor") != NULL) {
+            char whyc[160];
+            char *tc = NULL;
+            size_t tcl = 0;
+            FILE *mc = open_memstream(&tc, &tcl);
+            int okc = 0;
+            if (mc != NULL) {
+              e_fatal_reset(); e_fatal_set_hex(hex);
+              okc = e_emit_inline_func_ctor(mc, &funcs[i], hex, whyc, sizeof(whyc));
+              if (e_fatal_taken()) okc = 0;
+              fclose(mc);
+            }
+            if (getenv("QJS_AOT_CTORDBG")) fprintf(stderr, "ctdcopy %s: okc=%d why=%s\n", hex, okc, whyc);
+            if (okc && (sweep == E_INL_SWEEPS - 1 || !e_inline_pending())) {
+              g_inl_c_eb[i].buf = tc;
+              g_inl_c_eb[i].len = tcl;
+              g_inl_c_ok[i] = 1;
+              g_inl_c_leaf[i] = (uint8_t)e_inline_leaf();
+              g_inl_c_nx[i] = (uint8_t)e_inline_used_nx();
+              g_inl_c_lvl[i] = (uint8_t)sweep;
+              g_inl_c_rz[i] = e_inline_rz();
+              g_inl_c_tl[i] = (uint8_t)e_inline_thislay();
+            } else {
+              free(tc);
+            }
+          }
           if (ok && (sweep == E_INL_SWEEPS - 1 || !e_inline_pending())) {
             g_inl_eb[i].buf = tb;
             g_inl_eb[i].len = tl;
@@ -4505,15 +4602,32 @@ int qjsaot_driver_main(int argc, char **argv) {
     {
       int ni;
       if (split_dir != NULL) {
-        fprintf(f, "extern const char *const qjs_aot_e_names[];\n");
+        fprintf(f, "extern const char *const qjs_aot_e_names[];\nextern const char *const qjs_aot_e_hex[];\n");
       } else {
         fprintf(f, "static const char *const qjs_aot_e_names[] = {\n");
         for (ni = 0; ni < nfuncs; ni++)
           fprintf(f, "  \"%s\",\n", funcs[ni].name[0] ? funcs[ni].name : "?");
         if (nfuncs == 0) fprintf(f, "  \"?\",\n");
+        fprintf(f, "};\nstatic const char *const qjs_aot_e_hex[] = {\n");
+        for (ni = 0; ni < nfuncs; ni++) {
+          char hx[33];
+          hex16(funcs[ni].digest, hx);
+          fprintf(f, "  \"%.8s\",\n", hx);
+        }
+        if (nfuncs == 0) fprintf(f, "  \"?\",\n");
         fprintf(f, "};\n");
       }
     }
+    /* Direct-call rows for the statistics: each site the unit emits into a
+       native entry counts its calls, so entries are attributed to the caller
+       and the pc. The rows are defined after the bodies, once the sites the
+       whole unit emits are known. */
+    fprintf(f,
+        "#define E_CS_MAX %du\n"
+        "extern uint64_t e_cs_cnt[E_CS_MAX];\n"
+        "extern const char *const e_cs_caller[E_CS_MAX];\n"
+        "extern int e_cs_pc[E_CS_MAX];\n"
+        "extern const char *const e_cs_callee[E_CS_MAX];\n", E_CS_MAX);
     if (split_dir != NULL) fprintf(f, "#define QJS_AOT_SPLIT_UNIT 1\n");
     fprintf(f, "\n");
     /* The frame reads a compiled entry performs: the same fields the engine's
@@ -4672,6 +4786,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    *out = aot_nx_##hex_(ctx_in, caller_f, co, this_obj, argv, \\\n"
         "                         (e_xs = (ENx){ pc_, tag_, kind_, lv_, offs_, n_, argc, rec_ }, &e_xs)); return 1; } while (0)\n"
         "#ifdef QJS_AOT_NOENTNOTE\n#define E_ENTER_NOTE(fi) ((void)0)\n#else\n#define E_ENTER_NOTE(fi) (e_ent[fi]++)\n#endif\n"
+        "#ifdef QJS_AOT_NOENTNOTE\n#define E_CS_NOTE(fi) ((void)0)\n#else\n#define E_CS_NOTE(fi) (e_cs_cnt[fi]++)\n#endif\n"
         "#ifdef QJS_AOT_NOENTNOTE\n#define E_INL_NOTE(fi) ((void)0)\n#else\n#define E_INL_NOTE(fi) (e_inl[fi]++)\n#endif\n"
         /* Loop re-entry: the generic body, running a loop the speculative body left,
            hands the call back to it at the loop header. Skipped once when the generic
@@ -8163,7 +8278,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         continue;
       hex16(funcs[i].digest, hex);
       fprintf(f, "#define Q2_INLINE_%s 1\n", hex);
-      if (g_inl_nx && g_inl_nx[i])
+      if ((g_inl_nx && g_inl_nx[i]) || (g_inl_c_nx && g_inl_c_nx[i]))
         fprintf(
             f,
             "%sJSValue aot_nx_%s(JSContext *, JSRegRun *, JSObject *, JSValue, "
@@ -8172,6 +8287,25 @@ int qjsaot_driver_main(int argc, char **argv) {
             hex);
       fwrite(g_inl_eb[i].buf, 1, g_inl_eb[i].len, f);
     }
+    /* The construct-entry forms of the class constructors, sweep by sweep like the ordinary copies: a
+       construct-entry copy only names copies committed before it. */
+    if (g_inl_c_eb != NULL)
+      for (int sweep = 0; sweep < 5; sweep++)
+        for (i = 0; i < nfuncs; i++) {
+          char hex[33];
+          if (!sel[i] || !g_inl_c_eb[i].buf || !qjs_aot_has_native_entry(i) || g_inl_c_lvl[i] != sweep)
+            continue;
+          hex16(funcs[i].digest, hex);
+          fprintf(f, "#define Q2_INLINE_CTOR_%s 1\n", hex);
+          if (g_inl_c_nx && g_inl_c_nx[i] && !(g_inl_nx && g_inl_nx[i]))
+            fprintf(
+                f,
+                "%sJSValue aot_nx_%s(JSContext *, JSRegRun *, JSObject *, JSValue, "
+                "JSValue *, const ENx *);\n",
+                e_split_on() ? "__attribute__((visibility(\"hidden\"))) " : "static ",
+                hex);
+          fwrite(g_inl_c_eb[i].buf, 1, g_inl_c_eb[i].len, f);
+        }
     for (i = 0; i < nfuncs; i++) {
       if (!sel[i] || !eb[i].buf) continue;
       if (split_dir != NULL) {
@@ -8258,6 +8392,17 @@ int qjsaot_driver_main(int argc, char **argv) {
         int ni;
         for (ni = 0; ni < nfuncs; ni++)
           fprintf(f, "  \"%s\",\n", funcs[ni].name[0] ? funcs[ni].name : "?");
+        if (nfuncs == 0) fprintf(f, "  \"?\",\n");
+      }
+      fprintf(f,
+          "};\nconst char *const qjs_aot_e_hex[] = {\n");
+      {
+        int ni;
+        for (ni = 0; ni < nfuncs; ni++) {
+          char hx[33];
+          hex16(funcs[ni].digest, hx);
+          fprintf(f, "  \"%.8s\",\n", hx);
+        }
         if (nfuncs == 0) fprintf(f, "  \"?\",\n");
       }
       fprintf(f,
@@ -8350,6 +8495,18 @@ int qjsaot_driver_main(int argc, char **argv) {
         f,
         "const uint32_t qjs_aot_count = "
         "sizeof(qjs_aot_table) / sizeof(qjs_aot_table[0]);\n");
+    /* The direct-call rows, in the order the bodies registered them. */
+    fprintf(f, "uint64_t e_cs_cnt[E_CS_MAX];\n");
+    fprintf(f, "const char *const e_cs_caller[E_CS_MAX] = {\n");
+    for (i = 0; i < g_ncs; i++) fprintf(f, "  \"%s\",\n", g_cs_caller[i]);
+    if (g_ncs == 0) fprintf(f, "  \"?\",\n");
+    fprintf(f, "};\nint e_cs_pc[E_CS_MAX] = {\n");
+    for (i = 0; i < g_ncs; i++) fprintf(f, "  %d,\n", g_cs_pc[i]);
+    if (g_ncs == 0) fprintf(f, "  0,\n");
+    fprintf(f, "};\nconst char *const e_cs_callee[E_CS_MAX] = {\n");
+    for (i = 0; i < g_ncs; i++) fprintf(f, "  \"%s\",\n", g_cs_callee[i]);
+    if (g_ncs == 0) fprintf(f, "  \"?\",\n");
+    fprintf(f, "};\n");
     /* The bundle this unit was generated for: a hash of the digests of its functions. The engine records it in the runtime that binds the
        unit, which owns it until it is freed (a unit serves one runtime at a time). */
     {

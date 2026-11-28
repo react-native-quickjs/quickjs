@@ -44,7 +44,64 @@ static int g_e_fl;
 static int g_e_inl_r;
 /* Set when the inline body being emitted makes a call or a construct (a safepoint). */
 static int g_e_inl_safepoint;
+int qjs_aot_bundle_cell_branch(const JSAotGenFunc *g, int pc);
 static int g_e_last_inl_leaf;
+/* Set while a construct-entry copy (`eic_HEX`) is emitted: its entry is always a construct, so the
+   `check_ctor` prologue has nothing to test and is dropped. */
+static int g_e_ctorinl;
+/* In a copy: for each block, the successor a cell-decided branch always takes (-1: an ordinary
+   branch), and which blocks the decided edges reach. A copy that is only entered behind its
+   function's identity guard may follow the decided edge alone (see qjs_aot_bundle_cell_branch). */
+static int *g_cb_live;
+static uint8_t *g_cb_reach;
+static int g_cb_nblk;
+/* Whether instruction `in` ends a block with a cell-decided branch, and which arm it takes. */
+static int e_cell_branch_arm(const Q2Func *fn, const Q2Insn *in) {
+  if ((in->rop != ROP_branch_if && in->rop != ROP_branch_if_not) || fn->g == NULL) return -1;
+  return qjs_aot_bundle_cell_branch(fn->g, in->pc);
+}
+/* Fill g_cb_live/g_cb_reach for a copy: the blocks reachable from entry along the decided edges. */
+static void e_cell_branch_reach(const Q2Func *fn) {
+  int b, nb = fn->nblocks, sp = 0;
+  int *stack;
+  free(g_cb_live);
+  free(g_cb_reach);
+  g_cb_live = NULL;
+  g_cb_reach = NULL;
+  g_cb_nblk = 0;
+  if (!g_e_inl || nb <= 0) return;
+  g_cb_live = malloc(sizeof(int) * (size_t)nb);
+  g_cb_reach = calloc((size_t)nb, 1);
+  stack = malloc(sizeof(int) * (size_t)nb);
+  if (g_cb_live == NULL || g_cb_reach == NULL || stack == NULL) {
+    free(stack);
+    return;
+  }
+  for (b = 0; b < nb; b++) {
+    const Q2Block *blk = &fn->blocks[b];
+    int live = -1;
+    if (blk->nsucc == 2 && blk->ninsns > 0)
+      live = e_cell_branch_arm(fn, &fn->insns[blk->first_insn + blk->ninsns - 1]);
+    g_cb_live[b] = live;
+  }
+  g_cb_nblk = nb;
+  g_cb_reach[0] = 1;
+  stack[sp++] = 0;
+  while (sp > 0) {
+    int cb = stack[--sp];
+    const Q2Block *blk = &fn->blocks[cb];
+    int c, live = g_cb_live[cb];
+    for (c = 0; c < blk->nsucc; c++) {
+      int sb;
+      if (live >= 0 && c != live) continue;
+      sb = blk->succ_block[c];
+      if (sb < 0 || sb >= nb || g_cb_reach[sb]) continue;
+      g_cb_reach[sb] = 1;
+      stack[sp++] = sb;
+    }
+  }
+  free(stack);
+}
 static int g_e_inl_pending;
 static const EFacts *g_e_facts;
 /* Set when a body emitted in inline mode needs more than inline mode can give. */
@@ -349,6 +406,8 @@ int qjs_aot_prof_callees(
     const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4],
     unsigned long long hits[4]);
 int qjs_aot_inline_has(const char hex[33]);
+int qjs_aot_inline_ctor_has(const char hex[33]);
+int qjs_aot_inline_ctor_leaf(const char hex[33]);
 int e_ctor_fields(const char hex[33], int *nf, int aoff[8], int argidx[8]);
 int qjs_aot_inline_leaf(const char hex[33]);
 int qjs_aot_inline_pending(const char hex[33]);
@@ -2102,13 +2161,19 @@ static void emit_one_direct_call(
       e_cc_fn(fn, in), cc, hex, e_cc_ix(fn, in));
   /* The callee's realm is the context its body runs in, which the entry takes
      from the bytecode; `ctx` here is only the caller's. */
-  fprintf(
-      f,
-      "        E_CAP(f, %d);\n"
-      "        JSValue _o = aot_n_%s(ctx, f,\n"
-      "            (JSObject *)JS_VALUE_GET_PTR(AOT_REG(fr, %d)), %s,\n"
-      "            &AOT_REG(fr, %d), %d);\n",
-      in->next - 1, hex, cc, recv, w, na);
+  {
+    char csln_[48] = "";
+    int cs_ = qjs_aot_cs_site(NULL, in->pc, hex);
+    if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
+    fprintf(
+        f,
+        "        E_CAP(f, %d);\n"
+        "%s"
+        "        JSValue _o = aot_n_%s(ctx, f,\n"
+        "            (JSObject *)JS_VALUE_GET_PTR(AOT_REG(fr, %d)), %s,\n"
+        "            &AOT_REG(fr, %d), %d);\n",
+        in->next - 1, csln_, hex, cc, recv, w, na);
+  }
   fprintf(
       f,
       "        if (__builtin_expect(JS_IsException(_o), 0)) { pc = %d; "
@@ -7835,30 +7900,40 @@ static int emit_inl_nested_call(
           tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx, excret);
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, g_e_compact && resslot >= 0 ? 0 : resslot, "            ");
       fprintf(f, "            goto cd_%d;\n        }\n#endif\n", in->pc);
-      fprintf(
-          f,
-          "        {\n%s%s"
-          "        _r = 1;\n"
-          "        _o = aot_n_%s(ctx, caller_f,\n"
-          "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-          "            %s, %d);\n"
-          "%s%s"
-          "        if (__builtin_expect(JS_IsException(_o), 0)) %s\n",
-          spl, pushr, callee[k], cexp, recv, winp, na, popr,
-          "", excret);
+      {
+        char csln_[48] = "";
+        int cs_ = qjs_aot_cs_site(NULL, in->pc, callee[k]);
+        if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
+        fprintf(
+            f,
+            "        {\n%s%s%s"
+            "        _r = 1;\n"
+            "        _o = aot_n_%s(ctx, caller_f,\n"
+            "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
+            "            %s, %d);\n"
+            "%s%s"
+            "        if (__builtin_expect(JS_IsException(_o), 0)) %s\n",
+            spl, pushr, csln_, callee[k], cexp, recv, winp, na, popr,
+            "", excret);
+      }
     }
     else
-    fprintf(
-        f,
-        "    if (__builtin_expect(%s, 1)) "
-        "{\n"
-        "        JSValue _o; int _r = 1;\n%s%s"
-        "        { _r = 1; _o = aot_n_%s(ctx, caller_f,\n"
-        "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-        "            %s, %d); }\n"
-        "%s        if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) "
-        "%s\n",
-        idt, pushr, ib, callee[k], cexp, recv, winp, na, popr, excret);
+    {
+      char csln_[48] = "";
+      int cs_ = qjs_aot_cs_site(NULL, in->pc, callee[k]);
+      if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
+      fprintf(
+          f,
+          "    if (__builtin_expect(%s, 1)) "
+          "{\n"
+          "        JSValue _o; int _r = 1;\n%s%s%s"
+          "        { _r = 1; _o = aot_n_%s(ctx, caller_f,\n"
+          "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
+          "            %s, %d); }\n"
+          "%s        if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) "
+          "%s\n",
+          idt, pushr, ib, csln_, callee[k], cexp, recv, winp, na, popr, excret);
+    }
     g_e_inl_dirty = 1;
     e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
     /* The result is in place (a TAG value in its local, a typed one in the frame
@@ -8134,8 +8209,11 @@ static void e_steal_adopt_text(char *buf, size_t n, Q2ValueId dv) {
 }
 
 static int g_wc_count;
-static void e_ctor_call_text(char *buf, size_t n, const char *callee, const char *caller, const char *cexp, int w, int na) {
+static void e_ctor_call_text(char *buf, size_t n, const char *callee, const char *caller, const char *cexp, int w, int na, int pc) {
   int io, ao;
+  char csln_[48] = "";
+  int cs_ = qjs_aot_cs_site(NULL, pc, callee);
+  if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "E_CS_NOTE(%d); ", cs_);
   if (getenv("QJS_AOT_NOWRAP") == NULL && qjs_aot_wrapper_shape(callee, &io, &ao)) {
     int ix = g_wc_count++;
     snprintf(
@@ -8145,13 +8223,13 @@ static void e_ctor_call_text(char *buf, size_t n, const char *callee, const char
         "                          &AOT_REG(fr, %d), %d, wc_%d, %d, %d);\n"
         "              Q2_WC_COUNT(calls, %d);\n"
         "              if (JS_VALUE_GET_TAG(_o) != JS_TAG_UNINITIALIZED) Q2_WC_COUNT(hits, %d);\n"
-        "              else _o = aot_n_%s(ctx, %s, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
-        "                          &AOT_REG(fr, %d), %d); }\n",
-        ix, caller, cexp, w, na, ix, io, ao, ix, ix, callee, caller, cexp, w, na);
+        "              else { %s_o = aot_n_%s(ctx, %s, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
+        "                          &AOT_REG(fr, %d), %d); } }\n",
+        ix, caller, cexp, w, na, ix, io, ao, ix, ix, csln_, callee, caller, cexp, w, na);
   } else {
     snprintf(
-        buf, n, "_o = aot_n_%s(ctx, %s, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
-        "                          &AOT_REG(fr, %d), %d);\n", callee, caller, cexp, w, na);
+        buf, n, "{ %s_o = aot_n_%s(ctx, %s, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
+        "                          &AOT_REG(fr, %d), %d); }\n", csln_, callee, caller, cexp, w, na);
   }
 }
 
@@ -8427,6 +8505,10 @@ static int emit_inl_construct(
         snprintf(gen_, sizeof(gen_), "qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &_tt, 0)", cexp);
         e_ctor_shape_wrap(shapefb_, sizeof(shapefb_), gen_, lrow_, lcap_, "_tt");
       }
+      {
+      char csln_[48] = "";
+      int cs_ = qjs_aot_cs_site(NULL, in->pc, fcal);
+      if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "                E_CS_NOTE(%d);\n", cs_);
       fprintf(f,
               e_wk("        _o = q2_new_fz_try(ctx, &fz_%d_%d, (JSObject *)JS_VALUE_GET_PTR(%s), %s, %d, fm_%d_%d, 0u);\n"
               "        if (__builtin_expect(JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED, 0)) {\n"
@@ -8443,6 +8525,7 @@ static int emit_inl_construct(
               "                { int _rc2 = %s; if (_rc2 <= 0) {\n"
               "                    %s E_GOTO(vx, %d);\n"
               "                } }\n"
+              "%s"
               "                _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
               "                if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); %s*out = _o; return 1; }\n"
               "                if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) JS_FreeValue(ctx, _tt);\n"
@@ -8453,8 +8536,9 @@ static int emit_inl_construct(
               "        if (__builtin_expect(JS_IsException(_o), 0)) { *out = _o; return 1; }\n"
               "        qjs_aot_set_reg_p(ctx, fr, %d, _o);\n", ctor_nsp),
               in->pc, fx_, cexp, avp_, na, in->pc, fx_, wst_, ctor_nsp ? ctor_spl : "", in->next - 1,
-              g_e_compact ? rrc_ : "", in->next - 1, e_scan() ? "0 * " : g_e_compact ? "" : "SB_ + ", g_e_compact ? ctor_nsp + (na < 1 ? 1 : na) : na, cexp, na, in->pc, fx_, shapefb_, ctor_pop, in->pc, fcal, cexp, na,
+              g_e_compact ? rrc_ : "", in->next - 1, e_scan() ? "0 * " : g_e_compact ? "" : "SB_ + ", g_e_compact ? ctor_nsp + (na < 1 ? 1 : na) : na, cexp, na, in->pc, fx_, shapefb_, ctor_pop, in->pc, csln_, fcal, cexp, na,
               ctor_pop, cexp, in->pc, fx_, ctor_pop, off);
+      }
       if (t->lb[dv] == E_LB_TAG) fprintf(f, "        v%u = _o;\n", (unsigned)dv);
       fprintf(f, "        goto cd_%d;\n    }\n#endif\n    E_GOTO(vx, %d);\n    cd_%d: ;\n", in->pc, in->pc, in->pc);
       e_inl_store_mark(f);
@@ -8470,7 +8554,7 @@ static int emit_inl_construct(
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     e_sweep_guard(f, "vx", in->pc);
-    e_ctor_call_text(ctext, sizeof(ctext), callee[k], "caller_f", cexp, w, na);
+    e_ctor_call_text(ctext, sizeof(ctext), callee[k], "caller_f", cexp, w, na, in->pc);
     {
       int lcap_ = 0, lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
       e_ctor_alloc_text(atext, sizeof(atext), callee[k], "caller_f", cexp, w, na, lrow_, lcap_);
@@ -8647,7 +8731,11 @@ static int emit_fl_construct(
     e_pub_text(pb_, sizeof(pb_), spv, nsp, na, in->next - 1, t->lb[dv] == E_LB_TAG && !dead, "        ");
     fputs(pb_, f);
   }
-  if (e_ctor_direct()) {
+  {
+    char csln_[48] = "";
+    int cs_ = qjs_aot_cs_site(NULL, in->pc, callee);
+    if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "            E_CS_NOTE(%d);\n", cs_);
+    if (e_ctor_direct()) {
     char av_[48], wst_[1400];
     e_ctor_av(f, fn, t, cur, in, na, fx, av_, sizeof(av_), wst_, sizeof(wst_));
     fprintf(f, "        _o = q2_new_fz_try(ctx, &fz_%d_%d, (JSObject *)JS_VALUE_GET_PTR(%s), %s, %d, fm_%d_%d, 0u);\n"
@@ -8660,26 +8748,29 @@ static int emit_fl_construct(
           "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED) {\n"
           "            JSValue _tt;\n"
           "            { int _rc2 = %s; if (_rc2 <= 0) E_GOTO(vx, %d); }\n"
+          "%s"
           "            _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
           "            if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); return _o; }\n"
           "            if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) { if (_r == 1) JS_FreeValue(ctx, _tt); }\n"
           "            else { if (JS_VALUE_HAS_REF_COUNT(_o) && _r == 1) JS_FreeValue(ctx, _o); _o = _tt; qjs_aot_fused_learn(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), _o, fm_%d_%d); }\n"
           "        }\n"
           "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n", nsp),
-          shapefb_tt, in->pc, callee, cexp, na, cexp, in->pc, fx);
+          shapefb_tt, in->pc, csln_, callee, cexp, na, cexp, in->pc, fx);
   } else
   fprintf(f,
           e_wk("        _o = q2_new_fz(ctx, &fz_%d_%d, (JSObject *)JS_VALUE_GET_PTR(%s), &ra_[SB_], %d, fm_%d_%d, 0u);\n"
           "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED) {\n"
           "            JSValue _tt;\n"
           "            { int _rc2 = %s; if (_rc2 <= 0) E_GOTO(vx, %d); }\n"
+          "%s"
           "            _o = aot_n_%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), _tt, &ra_[SB_], %d);\n"
           "            if (__builtin_expect(JS_IsException(_o), 0)) { JS_FreeValue(ctx, _tt); return _o; }\n"
           "            if (JS_VALUE_GET_TAG(_o) == JS_TAG_OBJECT) { if (_r == 1) JS_FreeValue(ctx, _tt); }\n"
           "            else { if (JS_VALUE_HAS_REF_COUNT(_o) && _r == 1) JS_FreeValue(ctx, _o); _o = _tt; qjs_aot_fused_learn(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), _o, fm_%d_%d); }\n"
           "        }\n"
           "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n", nsp),
-          in->pc, fx, cexp, na, in->pc, fx, shapefb_tt, in->pc, callee, cexp, na, cexp, in->pc, fx);
+          in->pc, fx, cexp, na, in->pc, fx, shapefb_tt, in->pc, csln_, callee, cexp, na, cexp, in->pc, fx);
+  }
   g_e_inl_dirty = 1;
   e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
   if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
@@ -8781,7 +8872,7 @@ static int emit_typed_construct(
     if (qjs_aot_light_need(callee[k]) <= 0) continue;
     if (in->win_n < qjs_aot_unit_argc(callee[k])) continue;
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
-    e_ctor_call_text(ctext, sizeof(ctext), callee[k], "f", cexp, w, na);
+    e_ctor_call_text(ctext, sizeof(ctext), callee[k], "f", cexp, w, na, in->pc);
     int lrow_ = 0, lcap_ = 0;
     lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
     e_ctor_alloc_text(atext, sizeof(atext), callee[k], "f", cexp, w, na, lrow_, lcap_);
@@ -8827,21 +8918,29 @@ static int emit_typed_construct(
     }
     /* A constructor whose body is a leaf the unit can inline (a few field stores) runs in this
        body: no native entry frame, no entry record. A miss before its first side effect frees the
-       object and takes the construct below. QJS_AOT_NOCTORINL=1 keeps the entry call. */
-    if (getenv("QJS_AOT_NOCTORINL") == NULL && qjs_aot_inline_has(callee[k]) &&
-        qjs_aot_inline_leaf(callee[k]) && strstr(ctext, "wrap_init") == NULL) {
-      char itext[2500];
-      snprintf(
-          itext, sizeof(itext),
-          "\n#ifdef Q2_INLINE_%s\n"
-          "            { int _ri = ei_%s%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
-          "                          &AOT_REG(fr, %d), %d, &_o, NULL, 0, NULL);\n"
-          "              if (!_ri) { JS_FreeValue(ctx, _t); goto ctfb_%d_%d; }\n"
-          "              if (_ri == 2 && JS_VALUE_HAS_REF_COUNT(_o)) _o = JS_DupValue(ctx, _o); }\n"
-          "#else\n            %s#endif\n",
-          callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, w, na, in->pc, k, ctext);
-      snprintf(ctext, sizeof(ctext), "%s", itext);
-      ctorinl = 1;
+       object and takes the construct below. QJS_AOT_NOCTORINL=1 keeps the entry call. A class
+       constructor has a construct-entry copy (`eic_`): the same body with its `check_ctor`
+       prologue dropped, entered only from here. */
+    {
+      int ctin_ = qjs_aot_inline_ctor_has(callee[k]) && qjs_aot_inline_ctor_leaf(callee[k]);
+      int nin_ = qjs_aot_inline_has(callee[k]) && qjs_aot_inline_leaf(callee[k]);
+      if (getenv("QJS_AOT_NOCTORINL") == NULL && (nin_ || ctin_) &&
+          strstr(ctext, "wrap_init") == NULL) {
+        char itext[2500];
+        const char *gp_ = nin_ ? "Q2_INLINE_" : "Q2_INLINE_CTOR_";
+        const char *fp_ = nin_ ? "ei_" : "eic_";
+        snprintf(
+            itext, sizeof(itext),
+            "\n#ifdef %s%s\n"
+            "            { int _ri = %s%s%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
+            "                          &AOT_REG(fr, %d), %d, &_o, NULL, 0, NULL);\n"
+            "              if (!_ri) { JS_FreeValue(ctx, _t); goto ctfb_%d_%d; }\n"
+            "              if (_ri == 2 && JS_VALUE_HAS_REF_COUNT(_o)) _o = JS_DupValue(ctx, _o); }\n"
+            "#else\n            %s#endif\n",
+            gp_, callee[k], fp_, callee[k], g_e_nolazy ? "_n" : "", cexp, w, na, in->pc, k, ctext);
+        snprintf(ctext, sizeof(ctext), "%s", itext);
+        ctorinl = 1;
+      }
     }
     fprintf(
         f,
@@ -12163,7 +12262,7 @@ static int e_ctor_store_lay(const Q2Func *fn, const Q2Insn *in, char *lay, size_
   char fh[33], nm[64];
   int slot = -1, nf = 0, row, q;
 
-  if (getenv("QJS_AOT_NOCTORLAYSTORE") != NULL || fn == NULL || fn->g == NULL || g_e_inl || g_e_fl) return -1;
+  if (getenv("QJS_AOT_NOCTORLAYSTORE") != NULL || fn == NULL || fn->g == NULL || (g_e_fl && !g_e_inl)) return -1;
   if (in->narg < 4 || in->arg[1].kind != 'a') return -1;
   if (!qjs_aot_bundle_atom_name((uint32_t)in->arg[1].val, nm, sizeof(nm))) return -1;
   for (q = 0; q < 16; q++) snprintf(fh + q * 2, 3, "%02x", fn->g->digest[q]);
@@ -13692,10 +13791,18 @@ static int emit_inl_field_write(
   {
     /* A site the profile saw on one contracted layout stores at the layout's constant slot under
        the slot's promise; a receiver of any other shape takes the cached store. */
-    int l = 0, sl = 0, osite;
+    int l = 0, sl = 0, osite, lrow_ = 0, c = 0, have = 0;
+    char cpred[300] = "";
     const uint8_t *dg = e_site_dg(fn, site, &osite);
     if (qjs_aot_layout_claims_any() && qjs_aot_layout_site(dg, osite, &l, &sl)) {
-      int c = qjs_aot_layout_claim_of(l, sl);
+      snprintf(cpred, sizeof(cpred), "q2_shape_of(%s) == q2_layout_shape[%d]", recv, l - 1);
+      c = qjs_aot_layout_claim_of(l, sl);
+      have = 1;
+    } else if ((sl = e_ctor_store_lay(fn, in, cpred, sizeof(cpred), &lrow_)) >= 0) {
+      c = qjs_aot_layout_claim_of(lrow_, sl);
+      have = 1;
+    }
+    if (have) {
       /* LEAN: the slot promises a number (0x81 int, 0x80 not reference counted) and the stored value's static
          representation is one the promise holds (an int; for 0x80 also a float64 or a bool). The old value is not
          reference counted, the new one needs no claim test, and no is_proto test: an object of a contracted layout
@@ -13706,7 +13813,7 @@ static int emit_inl_field_write(
       if (c == 0x81 && strncmp(boxed, "JS_MKVAL(JS_TAG_INT", 19) == 0) lean = 1;
       else if (c == 0x80 && (strncmp(boxed, "JS_MKVAL(JS_TAG_INT", 19) == 0 || strncmp(boxed, "E_BOX_F64", 9) == 0 ||
                              strncmp(boxed, "JS_MKVAL(JS_TAG_BOOL", 20) == 0)) lean = 1;
-      fprintf(f, "      if (!Q2_FORCE_MISS && q2_shape_of(%s) == q2_layout_shape[%d]) {\n", recv, l - 1);
+      fprintf(f, "      if (!Q2_FORCE_MISS && %s) {\n", cpred);
       if (lean) {
         fprintf(f, "        *q2_slotp(%s, %uu * QJS_AOT_SIZEOF_JSPROPERTY) = _nv;\n", recv, (unsigned)sl);
         fprintf(f, "      } else ");
@@ -16373,6 +16480,11 @@ static int e_dispatch_rop(
       return emit_typed_var_ref_check(f, in, t, cur, have_types);
     case ROP_put_var_ref:
       return emit_typed_var_ref_store(f, fn, in, t, cur, have_types);
+    case ROP_check_ctor:
+      /* A construct-entry copy is entered only from construct sites, whose object and call form already
+         answer the check; every other body leaves it to the entry. */
+      if (g_e_ctorinl) return 1;
+      break;
 
     default:
       break;
@@ -16641,6 +16753,9 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   free(g_e_group_used);
   g_e_group_used = NULL;
   g_e_n_shape = g_e_n_skip = g_e_n_fwd = g_e_n_hoist = 0;
+  /* A copy follows the cell-decided branches alone: the decision is about the cell of the function object
+     the copy stands for, and a copy only runs behind that function's identity guard. */
+  e_cell_branch_reach(fn);
   int n_left = 0;
   char gen0[400], gene[160];
   int osr_blk[16], osr_pc[16], osr_ypc[16], osr_n = 0;
@@ -16778,7 +16893,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     if (g_e_inl) {
       fprintf(
           f,
-          "static inline __attribute__((always_inline)) int ei_%s%s(JSContext "
+          "static inline __attribute__((always_inline)) int %s%s%s(JSContext "
           "*ctx_in, JSRegRun *caller_f,\n"
           "                               JSObject *co, JSValue this_obj,\n"
           "                               JSValue *argv, int argc, JSValue *out, JSValue *ra_x_, int this_ok_,\n"
@@ -16792,7 +16907,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           "    JSAotFlRec *const rec_ = NULL;\n"
           "    JSValue fr[%d];\n"
           "%s",
-          hex, g_e_nolazy ? "_n" : "", fn->nregs > 0 ? fn->nregs : 1, e_fr_fill(fn->nregs));
+          g_e_ctorinl ? "eic_" : "ei_", hex, g_e_nolazy ? "_n" : "", fn->nregs > 0 ? fn->nregs : 1, e_fr_fill(fn->nregs));
     if (g_e_inl && g_e_inl_r && g_e_compact) {
       fprintf(
           f,
@@ -17480,6 +17595,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
        and the arm jump to another (bnpFromString returned early, which is what
        broke crypto). */
     b = fn->rpo[bi];
+    if (g_cb_reach != NULL && g_cb_nblk > 0 && b >= 0 && b < g_cb_nblk && !g_cb_reach[b]) continue;   /* only the dead edge of a decided branch reaches it */
     g_e_blk = b;
     g_e_blk_epoch++;
     const Q2Block *blk = &fn->blocks[b];
@@ -17587,6 +17703,16 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       }
       if (role != NULL && role->control != E_CF_NONE) {
         if (g_e_ta_used && !e_ta_keeps(fn, in, &types)) fprintf(f, "    ta_ok = 0;\n");
+        if (g_cb_live != NULL && g_cb_nblk > 0 && b >= 0 && b < g_cb_nblk && g_cb_live[b] >= 0 &&
+            (in->rop == ROP_branch_if || in->rop == ROP_branch_if_not) && blk->nsucc >= 2) {
+          /* the points-to run proves this branch's outcome (a class constructor's field-initialiser cell):
+             follow the arm it takes; the other arm's block is not emitted */
+          int k_ = g_cb_live[b];
+          e_emit_arm(f, fn, b, k_, cur, hex, blk->succ_block[k_]);
+          lowered_to = i2 + 1;
+          term_lowered = 1;
+          break;
+        }
         if (emit_typed_return(f, fn, in, &types, cur, have_types)) {
           lowered_to = i2 + 1;
           if (g_e_opcalls != oc0)
@@ -18800,6 +18926,7 @@ static int e_inl_text_ok(const char *txt, size_t n, char *why, size_t whyn) {
 
 static int e_emit_inline_body_v(
     FILE *f, const Q2Func *fn, char hex[33], char *why, size_t whyn) {
+  qjs_aot_cs_cur(hex);
   const JSAotGenFunc *g = fn->g;
   static const char *const alloc_ops[] = {
       "new_object",   "object_template", "array_const",  "array_from",
@@ -19009,6 +19136,17 @@ int e_inline_used_nx(void) { return g_e_last_inl_nx; }
 
 /* Whether the inline body just emitted makes no call and no construct. */
 int e_inline_leaf(void) { return g_e_last_inl_leaf; }
+
+/* The construct-entry copy of a class constructor: the ordinary inline body with its `check_ctor`
+   prologue dropped. Only construct sites enter it, so the check has nothing to decide. */
+int e_emit_inline_func_ctor(
+    FILE *f, const JSAotGenFunc *g, char hex[33], char *why, size_t whyn) {
+  int r;
+  g_e_ctorinl = 1;
+  r = e_emit_inline_func(f, g, hex, why, whyn);
+  g_e_ctorinl = 0;
+  return r;
+}
 
 /* The slots the inline body just emitted needs in the shared root array: its own, its window
    and the largest slice of a body it inlines; 0 for a body that makes no call. */

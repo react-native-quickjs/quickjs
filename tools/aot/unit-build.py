@@ -224,11 +224,11 @@ def main():
     ei = {}
     for it in items:
         if it.kind in ('fndef', 'data') and it.owner:
-            if it.name.startswith('ei_'):
+            if it.name.startswith(('ei_', 'eic_')):
                 ei[it.name] = it
             else:
                 owners[it.owner] = owners.get(it.owner, 0) + it.nlines
-    ei_refs = {n: set(re.findall(r'\bei_[0-9a-f]{32}\w*', it.text)) - {n} for n, it in ei.items()}
+    ei_refs = {n: set(re.findall(r'\bei(?:c)?_[0-9a-f]{32}\w*', it.text)) - {n} for n, it in ei.items()}
     total = sum(owners.values())
     ngroups = max(1, -(-total // args.budget))
     big = args.budget // 2
@@ -272,7 +272,7 @@ def main():
         sym = re.compile(r'\baot_[a-z]+_([0-9a-f]{32})\b')
         body = {}
         for it in items:
-            if it.kind == 'fndef' and it.owner in owners and not (it.name or '').startswith('ei_'):
+            if it.kind == 'fndef' and it.owner in owners and not (it.name or '').startswith(('ei_', 'eic_')):
                 body.setdefault(it.owner, []).append(it.text)
         ei_text = {}
         for n, it in ei.items():
@@ -318,8 +318,8 @@ def main():
         hs = set(hs)
         use = set()
         for it in items:
-            if it.kind in ('fndef', 'data') and it.owner in hs and not it.name.startswith('ei_'):
-                use |= set(re.findall(r'\bei_[0-9a-f]{32}\w*', it.text))
+            if it.kind in ('fndef', 'data') and it.owner in hs and not it.name.startswith(('ei_', 'eic_')):
+                use |= set(re.findall(r'\bei(?:c)?_[0-9a-f]{32}\w*', it.text))
         todo = list(use)
         while todo:
             n = todo.pop()
@@ -345,7 +345,7 @@ def main():
                 else:
                     buf.append(it.text)
                 continue
-            if it.owner and nm.startswith('ei_'):
+            if it.owner and nm.startswith(('ei_', 'eic_')):
                 if key is None or nm in ei_use[key]:
                     buf.append(it.text)
                 continue

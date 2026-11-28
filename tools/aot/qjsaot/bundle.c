@@ -4413,3 +4413,29 @@ int qjs_aot_bundle_receivers_named(const JSAotGenFunc *g, int pc, int kind, cons
   g_recv_name = NULL;
   return r;
 }
+static int bundle_fn_index(const JSAotGenFunc *g);
+/* The successor a branch at `pc` of `g` always takes, when the branch tests a cell whose contents the
+   points-to run proves (a class constructor's field-initialiser cell: `define_class` writes it once and
+   the constructor only ever reads it): 0 for the jump's target, 1 for the fall-through, -1 when the
+   branch is not decided. A body that is only entered behind the constructor's identity guard (an
+   inlined copy of it) may then follow that edge alone. */
+int qjs_aot_bundle_cell_branch(const JSAotGenFunc *g, int pc) {
+  int fi, b, tv;
+  const Q2Block *B;
+  const Q2Insn *t;
+
+  if (bundle_prepare() != 0) return -1;
+  fi = bundle_fn_index(g);
+  if (fi < 0 || !g_bfn[fi].ok) return -1;
+  b = blk_of_pc(&g_bfn[fi].q, pc);
+  if (b < 0) return -1;
+  B = &g_bfn[fi].q.blocks[b];
+  if (B->nsucc != 2 || B->ninsns <= 0) return -1;
+  t = &g_bfn[fi].q.insns[B->first_insn + B->ninsns - 1];
+  if ((t->rop != ROP_branch_if && t->rop != ROP_branch_if_not) || t->nuse < 1) return -1;
+  tv = cell_truth(&P, fi, &g_bfn[fi].q, t->use[0]);
+  if (tv < 0) return -1;
+  /* succ 0 is the jump's target, succ 1 the fall-through */
+  return ((t->rop == ROP_branch_if) == (tv == 1)) ? 0 : 1;
+}
+

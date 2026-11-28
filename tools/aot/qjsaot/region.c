@@ -2799,14 +2799,22 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
             if (rk_ >= 0 && getenv("QJS_AOT_REGION_NODIRECTCALL") == NULL) {
               /* the result may come back in a block of this frame: an empty shell goes to the callee's aot_nr_ entry (when it has one); the previous incarnation of the block is released first */
               RStr rt_ = {0};
+              char csln_[48] = "";
+              int cs_ = qjs_aot_cs_site(c->hex, call->pc, hx_);
+              if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "          E_CS_NOTE(%d);\n", cs_);
               rg_sk_release_text(c, rk_, &rt_);
-              fprintf(o, "#ifdef Q2_NATIVE_%s\n#ifdef RG_RETSLOT_%s\n        { %s JSValue rsv_ = qjs_aot_stack_shell(skb_%d, sizeof skb_%d, 8u);\n          JSValue r_ = %s ? aot_nr_%s(ctx, f, (JSObject *)(%s), %s, av_, %d, &rsv_) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
-                      hx_, hx_, rt_.p ? rt_.p : "", rk_, rk_, "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
+              fprintf(o, "#ifdef Q2_NATIVE_%s\n#ifdef RG_RETSLOT_%s\n        { %s JSValue rsv_ = qjs_aot_stack_shell(skb_%d, sizeof skb_%d, 8u);\n%s          JSValue r_ = %s ? aot_nr_%s(ctx, f, (JSObject *)(%s), %s, av_, %d, &rsv_) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
+                      hx_, hx_, rt_.p ? rt_.p : "", rk_, rk_, csln_,
+                      "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
               fprintf(o, "        { JSValue r_ = aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d);\n#endif\n#else\n", hx_, J->co, J->self, J->nargs);
               free(rt_.p);
-            } else
-            fprintf(o, "#ifdef Q2_NATIVE_%s\n        { JSValue r_ = %s ? aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
-                    hx_, getenv("QJS_AOT_REGION_NODIRECTCALL") ? "0" : "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
+            } else {
+              char csln_[48] = "";
+              int cs_ = qjs_aot_cs_site(c->hex, call->pc, hx_);
+              if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
+              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = %s ? aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
+                      hx_, csln_, getenv("QJS_AOT_REGION_NODIRECTCALL") ? "0" : "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
+            }
             fprintf(o, "        { JSValue r_ = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#endif\n", J->co, J->self, J->nargs);
             if (nl > 0 && lpost.p) fputs(lpost.p, o);
             free(lpre.p); free(lpost.p);
