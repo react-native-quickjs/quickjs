@@ -4786,7 +4786,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    *out = aot_nx_##hex_(ctx_in, caller_f, co, this_obj, argv, \\\n"
         "                         (e_xs = (ENx){ pc_, tag_, kind_, lv_, offs_, n_, argc, rec_ }, &e_xs)); return 1; } while (0)\n"
         "#ifdef QJS_AOT_NOENTNOTE\n#define E_ENTER_NOTE(fi) ((void)0)\n#else\n#define E_ENTER_NOTE(fi) (e_ent[fi]++)\n#endif\n"
-        "#ifdef QJS_AOT_NOENTNOTE\n#define E_CS_NOTE(fi) ((void)0)\n#else\n#define E_CS_NOTE(fi) (e_cs_cnt[fi]++)\n#endif\n"
+        "#ifdef QJS_AOT_ENTRY_SITES\n#define E_CS_NOTE(fi) (e_cs_cnt[fi]++)\n#else\n#define E_CS_NOTE(fi) ((void)0)\n#endif\n"
         "#ifdef QJS_AOT_NOENTNOTE\n#define E_INL_NOTE(fi) ((void)0)\n#else\n#define E_INL_NOTE(fi) (e_inl[fi]++)\n#endif\n"
         /* Loop re-entry: the generic body, running a loop the speculative body left,
            hands the call back to it at the loop header. Skipped once when the generic
