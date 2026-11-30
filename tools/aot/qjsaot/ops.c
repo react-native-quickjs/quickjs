@@ -7921,13 +7921,14 @@ static int emit_inl_nested_call(
     {
       char csln_[48] = "";
       int cs_ = qjs_aot_cs_site(NULL, in->pc, callee[k]);
-      if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
+      /* the note is inside the out-of-line call's block: `ib` may end in the inline copy's `if (!(...))`, whose body that block is */
+      if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "E_CS_NOTE(%d); ", cs_);
       fprintf(
           f,
           "    if (__builtin_expect(%s, 1)) "
           "{\n"
-          "        JSValue _o; int _r = 1;\n%s%s%s"
-          "        { _r = 1; _o = aot_n_%s(ctx, caller_f,\n"
+          "        JSValue _o; int _r = 1;\n%s%s"
+          "        { %s_r = 1; _o = aot_n_%s(ctx, caller_f,\n"
           "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
           "            %s, %d); }\n"
           "%s        if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) "
