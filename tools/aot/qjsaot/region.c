@@ -5312,6 +5312,10 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
       if (nch == 0) {
         /* the builtin push / pop on the Array */
         int callee = in->nuse >= 1 ? rg_base(&A->q, in->use[0]) : -1;
+        /* a call the region emits as an exit (a plain call, or a method call with no method name, that the profile never made: a class constructor's call of its
+           field initialiser in a class without fields): the object reaches it only by leaving the region, and an exit moves the object to the heap first */
+        if (getenv("QJS_AOT_REGION_NOCOLDESC") == NULL &&
+            (in->rop == ROP_call ? rg_cold(A, in) : callee >= 0 && callee < A->q.nvalues && A->mname != NULL && A->mname[callee][0] == 0 && rg_cold(A, in))) break;
         if (kind != 1 || pos != 1 || callee < 0 || callee >= A->q.nvalues || A->mname == NULL) return sr_no(__LINE__, 0);
         if (strcmp(A->mname[callee], "push") != 0 && strcmp(A->mname[callee], "pop") != 0) return sr_no(__LINE__, 0);
         break;
