@@ -46,6 +46,7 @@ enum { K_UNDEF = 1, K_NULL = 2, K_BOOL = 4, K_INT = 8, K_INTOV = 16, K_DBL = 32,
 
 #define BN_W 32
 #define BN_MAXSITES (BN_W * 64)
+#define BN_PTS_BUDGET 30000000ull   /* typescript-lib and babel-wtb, the largest programs whose analysis ends, take 7 million */
 typedef struct BSet { uint64_t w[BN_W]; } BSet;
 typedef struct BNode { BSet pts; uint16_t cls; } BNode;
 
@@ -354,6 +355,19 @@ add:
   if (kind == SK_FUNC && R->pts && g_nassigned > 0 && assigned_has(afn, apc, ctx)) R->st[R->nst].proto_assigned = 1;
   R->changed = 1;
   return R->nst++;
+}
+
+/* The points-to layer's work: instructions visited and receiver sites read, over all its passes. A program whose analysis would
+   run past QJS_AOT_BUNDLE_BUDGET (default below; 0: no limit) is generated with no bundle facts, as when the bundle cannot be read:
+   the per-call-site instances and the receiver sets of a large program whose sites overflowed the site table grow every round
+   (typescript-octane: 35 000 instances, a round of minutes), and a unit with no facts beats no unit. Counted, not timed, so the
+   facts do not depend on the machine. */
+static unsigned long long g_pts_work, g_pts_budget;
+static int g_pts_over;
+static void pts_work(unsigned long long n) {
+  if (!R->pts) return;
+  g_pts_work += n;
+  if (g_pts_budget > 0 && g_pts_work > g_pts_budget) g_pts_over = 1;
 }
 
 /* fields */
@@ -703,6 +717,7 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
   BS_FOR(s, &R->nd[recv].pts) {
     BSet seen;
     int stack[64], sp = 0, found = 0, depth = 0, clean = 1;
+    pts_work(1);
     if (site_is_ext(s) || bs_has(&R->esc, s)) {
       nd_cls(dst, K_UNK);
       nd_site(dst, 0);
@@ -2450,6 +2465,8 @@ static void do_instance(int ii) {
   int bi, k;
   static int rdbg = -1;
   if (rdbg < 0) rdbg = getenv("QJS_AOT_BUNDLE_ROUNDDBG") != NULL && getenv("QJS_AOT_BUNDLE_ROUNDDBG")[0] == '2';
+  if (g_pts_over) return;
+  pts_work((unsigned long long)F->q.ninsns);
   for (k = 0; k < F->q.nvalues; k++)
     if (F->q.values[k].is_const) nd_cls(I.base + k, cls_of_const(&F->q.values[k]));
   if (CELLS_ON && F->cap_arg != NULL)
@@ -2661,10 +2678,10 @@ static void oracle_passes(void) {
       R->changed = 0;
       for (i = 0; i < R->nin; i++) do_instance(i);
       apply_escapes();
-      if (!R->changed) break;
+      if (!R->changed || g_pts_over) break;
     }
     R->seal = 0;
-    if (!fixed && !R->nseal) break;
+    if ((!fixed && !R->nseal) || g_pts_over) break;
   }
 }
 
@@ -2726,7 +2743,7 @@ static void run_fixpoint(BRun *run) {
         }
       }
       apply_escapes();
-      if (!R->changed) break;
+      if (!R->changed || g_pts_over) break;
     }
     R->rounds += round;
   }
@@ -3379,6 +3396,10 @@ static int bundle_prepare(void) {
   }
   if (getenv("QJS_AOT_BUNDLE_GDEFDBG") != NULL) fprintf(stderr, "gdefdbg: one_way_unify1_nboyer gdef=%d sc_Pair gdef=%d\n", g_gdef[bn_name("one_way_unify1_nboyer")], g_gdef[bn_name("sc_Pair")]);
   run_one(&A, 0);
+  {
+    const char *bu = getenv("QJS_AOT_BUNDLE_BUDGET");
+    g_pts_budget = bu != NULL ? strtoull(bu, NULL, 10) : BN_PTS_BUDGET;
+  }
   /* layer 2: points-to; an assignment to F.prototype is assumed to precede F's first construct, and the run is repeated with that known */
   for (pass = 0; pass < 5; pass++) {
     int grew = 0;
@@ -3388,9 +3409,16 @@ static int bundle_prepare(void) {
     P.pts = 1;
     /* sites flagged in earlier passes keep their flag: st_new is told through g_assigned at creation */
     run_fixpoint(&P);
+    if (g_pts_over) break;
     for (s = 0; s < P.nst; s++)
       if (P.st[s].kind == SK_FUNC && P.st[s].proto_assigned && assigned_add(P.st[s].afn, P.st[s].apc, P.st[s].ctx)) grew = 1;
     if (!grew) break;
+  }
+  if (g_pts_over) {
+    fprintf(stderr, "qjsaot: the bundle's points-to analysis is over its work budget (%llu, QJS_AOT_BUNDLE_BUDGET); the unit has no bundle facts\n",
+            g_pts_budget);
+    g_prep_state = -1;
+    return -1;
   }
   run_collect(&P);
   compute_hotness(&P);
@@ -3413,8 +3441,8 @@ int qjs_aot_bundle_report(const char *path) {
   f = fopen(path, "w");
   if (f == NULL) return -1;
   fprintf(f, "# bundle facts report (R0): %d functions, %d analysed, %d with loops\n", g_bnfuncs, nok, nloops);
-  fprintf(f, "# per-name layer: %d rounds, %d nodes; points-to layer: %d rounds, %d nodes, %d sites, %d instances, %d field nodes\n",
-          A.rounds, A.nnd, P.rounds, P.nnd, P.nst, P.nin, P.nfl);
+  fprintf(f, "# per-name layer: %d rounds, %d nodes; points-to layer: %d rounds, %d nodes, %d sites, %d instances, %d field nodes, work %llu\n",
+          A.rounds, A.nnd, P.rounds, P.nnd, P.nst, P.nin, P.nfl, g_pts_work);
   if (P.overflow_sites) fprintf(f, "# WARNING: %d sites over the %d-site cap were merged into EXT\n", P.overflow_sites, BN_MAXSITES);
   fprintf(f, "# functions with identical bodies share one name below (the analysis treats them as one function)\n\n");
   summarize(f, &A, &P);
