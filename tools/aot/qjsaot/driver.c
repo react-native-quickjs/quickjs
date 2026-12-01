@@ -1478,6 +1478,9 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
     }
   }
   *pn = n;
+  /* a profile with no records (an empty file, or a run that profiled nothing) is a profile of nothing, not an unusable one: the
+     unit is generated with no speculation from it */
+  if (arr == NULL) arr = calloc(1, sizeof(*arr));
   return arr;
 }
 
