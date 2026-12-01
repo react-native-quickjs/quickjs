@@ -37,7 +37,16 @@
             if (rg_cpath(fn, dv, gn_, &pn_) && pn_ == 1 && (q_ = rg_cp_add(c, gn_, 1)) < 0) return rg_fail(c, "pc %d: get_var_ref of %s: too many constant paths", in->pc, gn_[0]);
             if (q_ >= 0) cellq_ = q_;
           }
-          if (c->emit) {
+          if (c->emit && cellq_ >= 0 && getenv("QJS_AOT_REGION_CELLOWN") == NULL) {
+            /* the cell of a class's own name, which the guard proves holds the global the region holds for the whole run (a constant path, behind its facts): the
+               value is that held constant, borrowed like any constant path, so the read takes no reference of its own */
+            char cp_[48];
+            fprintf(o, "        { JSValue t_ = q2_vref_get(");
+            rg_cellfn(o, I, is_root);
+            fprintf(o, ", %d);\n"
+                       "          if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(t_) != JS_VALUE_GET_PTR(%s), 0)) goto %s;   /* the cell is not the global %s */\n"
+                       "          %sv%d = %s; }\n", slot_, rg_cp_text(c, cellq_, cp_, sizeof(cp_)), xl, c->cp[cellq_][0], I->pfx, dv, cp_);
+          } else if (c->emit) {
             fprintf(o, "        if (__builtin_expect(rgon_ >= RG_OWNCAP, 0)) goto %s;   /* the owned list is full: leave before the read */\n", xl);
             fprintf(o, "        { JSValue t_ = q2_vref_get(");
             rg_cellfn(o, I, is_root);
