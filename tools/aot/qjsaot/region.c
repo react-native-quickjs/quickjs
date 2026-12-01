@@ -217,6 +217,10 @@ typedef struct RCtx {
      refused trust because their receiver is neither made by the region nor tied to such an argument (the dominance check, QJS_AOT_REGION_DOMCHECK) */
   unsigned ra_mask, ra_cls[9]; int ra_any[9]; int ra_flag, ra_site;
   struct { int inst, blk; char val[40]; } ck[96]; int nck;   /* receivers already tested, and the block of the test: an access dominated by it tests nothing */
+  /* the closure cells of the region's fixed callee function objects (an inlined method or constructor held in `rg_fv_`) that the body reads or TDZ-checks: once a cell is
+     initialised it stays so, and a const one (a class's own name) holds its value for good, so the init checks each one where it holds the function object (initialised,
+     and the constant path's value for a class-name read) and the body reads nothing (q: the constant path index, -1 for a TDZ check only) */
+  struct { char co[96]; int slot, q, ok; } fc[256]; int nfc;
 } RCtx;
 
 static RCtx *g_rgc;       /* the region being compiled (the field-position query registers the classes it relies on) */
@@ -299,6 +303,60 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n);
 static void rg_cellfn(FILE *o, const RInst *I, int is_root) {
   if (is_root) fprintf(o, "*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC)");
   else fprintf(o, "(JSObject *)(%s)", I->co);
+}
+/* The fixed-function cells (RCtx.fc): whether I's function object is one the init holds for good (an `rg_fv_` method slot or an `rgc_f_` learned constructor), the
+   entry for (co, slot, q) (added in the analysis pass only, so the init that the emit pass writes first checks every one the body relies on), and whether the init
+   checked it. */
+static int rg_fc_fixed(const RInst *I, int is_root) {
+  return !is_root && getenv("QJS_AOT_REGION_NOFIXCELL") == NULL &&
+         (strncmp(I->co, "rg_fv_", 6) == 0 || strncmp(I->co, "(JSObject *)JS_VALUE_GET_PTR(rgc_f_", 35) == 0);
+}
+static void rg_fc_add(RCtx *c, const RInst *I, int slot, int q) {
+  int k;
+  if (c->emit) return;
+  for (k = 0; k < c->nfc; k++) if (c->fc[k].slot == slot && c->fc[k].q == q && strcmp(c->fc[k].co, I->co) == 0) return;
+  if (c->nfc >= 256 || strlen(I->co) >= sizeof(c->fc[0].co)) return;
+  snprintf(c->fc[c->nfc].co, sizeof(c->fc[0].co), "%s", I->co);
+  c->fc[c->nfc].slot = slot; c->fc[c->nfc].q = q; c->fc[c->nfc].ok = 0;
+  c->nfc++;
+}
+static int rg_fc_ok(const RCtx *c, const RInst *I, int slot, int q) {
+  int k;
+  for (k = 0; k < c->nfc; k++) if (c->fc[k].ok && c->fc[k].slot == slot && c->fc[k].q == q && strcmp(c->fc[k].co, I->co) == 0) return 1;
+  return 0;
+}
+static int rg_base(const Q2Func *fn, Q2ValueId v);
+static int rg_cold(const RInst *I, const Q2Insn *in);
+/* Whether the cell `slot` read into value v of I is a const binding the profile only saw empty: v is called (a class constructor's field initialiser) and every such
+   call is one the profile never executed. The init then checks the cell holds undefined (the profile's contract), and the body uses the constant. */
+static int rg_fc_undef(const RInst *I, int slot, int v) {
+  const JSAotGenFunc *g = I->g;
+  int k, ncall = 0;
+  if (g == NULL || slot < 0 || slot >= g->closure_count || g->closure_const == NULL || !g->closure_const[slot] || getenv("QJS_AOT_REGION_NOFCUNDEF") != NULL) return 0;
+  for (k = 0; k < I->q.ninsns; k++) {
+    const Q2Insn *in = &I->q.insns[k];
+    if ((in->rop == ROP_call || in->rop == ROP_call_method) && in->nuse >= 1 && rg_base(&I->q, in->use[0]) == v) {
+      if (!rg_cold(I, in)) return 0;
+      ncall++;
+    }
+  }
+  return ncall > 0;
+}
+/* The init's check of every fixed cell of function object `co` (its C text as the body names it), read from `fobj` (a JSObject * expression): the cell is initialised,
+   and a class-name one holds the constant path's value. A failing check takes the init's failure path (`fail`, a statement). */
+static void rg_fc_emit_checks(RCtx *c, FILE *o, const char *co, const char *fobj, const char *fail) {
+  int k;
+  for (k = 0; k < c->nfc; k++) {
+    if (strcmp(c->fc[k].co, co) != 0) continue;
+    fprintf(o, "    { JSValue t_ = q2_vref_get(%s, %d);   /* a fixed cell: checked here, never read by the body */\n", fobj, c->fc[k].slot);
+    if (c->fc[k].q >= 0)
+      fprintf(o, "      if (JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(t_) != JS_VALUE_GET_PTR(rgp_%s[%d])) %s }\n", c->hex, c->fc[k].q, fail);
+    else if (c->fc[k].q == -2)
+      fprintf(o, "      if (JS_VALUE_GET_TAG(t_) != JS_TAG_UNDEFINED) %s }\n", fail);
+    else
+      fprintf(o, "      if (JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED) %s }\n", fail);
+    c->fc[k].ok = 1;
+  }
 }
 /* Whether closure variable `slot` of g is a const binding with a name (a class's own name inside its body): its name in `out`. Such a cell is taken
    as the global of the same name wherever a constant path starts, and each read of it is checked against that global's bound value (region_ops_var.inc). */
@@ -4483,6 +4541,12 @@ static void rg_emit_init(RCtx *c) {
       for (bi = 0; bi < 16; bi++) fprintf(o, "%s0x%02x", bi ? "," : "", G->tg[t]->digest[bi]);
       fprintf(o, "}, &fv)) {\n");
       fprintf(o, "    rg_fv_%s_%d[%d] = q2_fh_hold(ctx, fv, &rg_fv_%s_%d[%d]); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED;\n    if (rg_fv_%s_%d[%d] == NULL)", h, gi, t, h, gi, t, h, gi, t); RG_FAIL_("method hold");
+      {
+        char co_[96], fail_[96];
+        snprintf(co_, sizeof(co_), "rg_fv_%s_%d[%d]", h, gi, t);
+        snprintf(fail_, sizeof(fail_), "{ %s goto out; }", fs ? "fprintf(stderr, \"region init fixed cell\\n\");" : "");
+        rg_fc_emit_checks(c, o, co_, co_, fail_);
+      }
       if (!G->crecv) fprintf(o, "    rk_sa_%s_%d[%d] = rk_s_%s[%d]; rg_kt_%s_%d = %d;\n", h, gi, t, h, kk, h, gi, t);
       fprintf(o, "  }\n");
       if (G->crecv) fprintf(o, "  if (rg_fv_%s_%d[%d] == NULL)", h, gi, t), RG_FAIL_("method");
@@ -4526,6 +4590,14 @@ static void rg_emit_init(RCtx *c) {
     const RCons *K = &c->cons[q];
     if (K->kind == 2 || K->rslot) continue;
     fprintf(o, "  if (!rgc_ok_%s_%d && !rg_clearn_%s_%d(ctx))", h, q, h, q); RG_FAIL_("construct");
+    {
+      /* the learned constructor is the region's for good (the learner runs from here only): its fixed cells are checked here, after the constant paths */
+      char co_[96], fo_[96], fail_[96];
+      snprintf(co_, sizeof(co_), "(JSObject *)JS_VALUE_GET_PTR(rgc_f_%s_%d)", h, q);
+      snprintf(fo_, sizeof(fo_), "(JSObject *)JS_VALUE_GET_PTR(rgc_f_%s_%d)", h, q);
+      snprintf(fail_, sizeof(fail_), "{ %s goto out; }", fs ? "fprintf(stderr, \"region init fixed cell\\n\");" : "");
+      rg_fc_emit_checks(c, o, co_, fo_, fail_);
+    }
     if (K->kind == 0 && K->direct) {
       /* the region makes these objects itself: the engine's first-construct work (the unit's layout chain) is done here */
       fprintf(o, "  qjs_aot_ctor_prepare(ctx, rgc_f_%s_%d);\n", h, q);

@@ -10,6 +10,11 @@
           int slot_ = in->narg >= 1 ? (int)in->arg[0].val : -1;
           if (slot_ < 0) return rg_fail(c, "pc %d: var_ref_check", in->pc);
           if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: var_ref_check in an inlined callee whose function object is not known", in->pc);
+          /* the check of a fixed function object's cell (one the init holds): once initialised a binding stays so, and the init checked it is */
+          if (in->rop == ROP_var_ref_check && rg_fc_fixed(I, is_root)) {
+            rg_fc_add(c, I, slot_, -1);
+            if (c->emit && rg_fc_ok(c, I, slot_, -1)) break;
+          }
           if (c->emit) {
             fprintf(o, "        { JSValue t_ = q2_vref_get(");
             rg_cellfn(o, I, is_root);
@@ -37,7 +42,16 @@
             if (rg_cpath(fn, dv, gn_, &pn_) && pn_ == 1 && (q_ = rg_cp_add(c, gn_, 1)) < 0) return rg_fail(c, "pc %d: get_var_ref of %s: too many constant paths", in->pc, gn_[0]);
             if (q_ >= 0) cellq_ = q_;
           }
-          if (c->emit && cellq_ >= 0 && getenv("QJS_AOT_REGION_CELLOWN") == NULL) {
+          if (cellq_ >= 0 && rg_fc_fixed(I, is_root)) rg_fc_add(c, I, slot_, cellq_);
+          if (cellq_ < 0 && rg_fc_fixed(I, is_root) && rg_fc_undef(I, slot_, dv)) rg_fc_add(c, I, slot_, -2);
+          if (c->emit && cellq_ < 0 && rg_fc_ok(c, I, slot_, -2)) {
+            /* a const cell the profile only saw empty (a class without fields: its field initialiser is never called): the init checked it holds undefined */
+            fprintf(o, "        %sv%d = JS_UNDEFINED;   /* const cell %d, checked by the init */\n", I->pfx, dv, slot_);
+          } else if (c->emit && cellq_ >= 0 && rg_fc_ok(c, I, slot_, cellq_)) {
+            /* a class's own name in a fixed function object (one the init holds): the init checked the cell holds the constant path's value, and a const cell keeps it */
+            char cp_[48];
+            fprintf(o, "        %sv%d = %s;   /* the cell of %s, checked by the init */\n", I->pfx, dv, rg_cp_text(c, cellq_, cp_, sizeof(cp_)), c->cp[cellq_][0]);
+          } else if (c->emit && cellq_ >= 0 && getenv("QJS_AOT_REGION_CELLOWN") == NULL) {
             /* the cell of a class's own name, which the guard proves holds the global the region holds for the whole run (a constant path, behind its facts): the
                value is that held constant, borrowed like any constant path, so the read takes no reference of its own */
             char cp_[48];
