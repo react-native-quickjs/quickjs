@@ -6445,7 +6445,11 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   else
   fprintf(o, "static inline __attribute__((always_inline)) JSValue rg_numnorm(JSValue v)\n{\n  if (JS_VALUE_GET_TAG(v) == JS_TAG_FLOAT64) { double d = JS_VALUE_GET_FLOAT64(v); if (d >= -2147483648.0 && d <= 2147483647.0) { int32_t i = (int32_t)d; if (d == (double)i && !(i == 0 && __builtin_signbit(d))) return JS_MKVAL(JS_TAG_INT, i); } }\n  return v;\n}\n");
   fprintf(o, "static inline __attribute__((always_inline)) void rg_own_put(JSContext *ctx, JSValue **p, int *n, int *cap, JSValue v) { (void)ctx; if (!JS_VALUE_HAS_REF_COUNT(v)) return; if (*n >= (*cap < 0 ? -*cap : *cap)) rg_own_grow(p, cap); (*p)[(*n)++] = v; }\n");
-  fprintf(o, "static inline __attribute__((always_inline)) void rg_own_dup(JSContext *ctx, JSValue **p, int *n, int *cap, JSValue v) { if (!JS_VALUE_HAS_REF_COUNT(v)) return; q2_dup_p(v); rg_own_put(ctx, p, n, cap, v); }\n");
+  /* A young cell is not held through the owned list: no count of it can free it (it dies only in the young collection, whose native-stack scan pins the
+     cell while this frame names it, and a cell promoted there is only parked at count zero, freed at a later reconcile that finds no stack word naming it).
+     QJS_AOT_REGION_NOYDUPSKIP keeps the counted hold. */
+  fprintf(o, "static inline __attribute__((always_inline)) void rg_own_dup(JSContext *ctx, JSValue **p, int *n, int *cap, JSValue v) { if (!JS_VALUE_HAS_REF_COUNT(v)) return;%s q2_dup_p(v); rg_own_put(ctx, p, n, cap, v); }\n",
+          getenv("QJS_AOT_REGION_NOYDUPSKIP") == NULL ? "\n#ifdef Q2_REGION_YOUNG\n  if (Q2_YVAL(v)) return;\n#endif\n" : "");
   if (getenv("QJS_AOT_REGION_OWNSTAT") != NULL) fprintf(o, "static unsigned long q2_os_[4096]; __attribute__((destructor)) static void q2_os_dump(void) { int i; for (i = 0; i < 4096; i++) if (q2_os_[i]) fprintf(stderr, \"OWNRUN site %%d: %%lu\\n\", i, q2_os_[i]); }\n");
   fprintf(o, "static inline void rg_own_compact(JSContext *ctx, JSValue *p, int *n, int mark, const JSValue *keep, int nk) { int i, w = mark; for (i = mark; i < *n; i++) { int k, kept = 0; for (k = 0; k < nk; k++) if (JS_VALUE_GET_TAG(keep[k]) == JS_VALUE_GET_TAG(p[i]) && JS_VALUE_GET_PTR(keep[k]) == JS_VALUE_GET_PTR(p[i])) { kept = 1; break; } if (kept) p[w++] = p[i]; else JS_FreeValue(ctx, p[i]); } *n = w; }\n");
   fprintf(o, "static inline void rg_own_free(JSContext *ctx, JSValue *p, int n, int heap) { int i; for (i = 0; i < n; i++) JS_FreeValue(ctx, p[i]); if (heap) free(p); }\n#endif\n");
