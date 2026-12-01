@@ -17154,6 +17154,11 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
      the only body. */
   fprintf(f, "    {\n");
   if (g_e_fl) {
+    /* A function first called from compiled code has no cache table yet (the interpreter's call makes it): the entry makes it, as an
+       exit does, rather than refusing and running the whole call in the generic body. It allocates through the runtime only, which
+       starts no collection. QJS_AOT_NOPICENTRY=1 refuses as before. */
+    if (getenv("QJS_AOT_NOPICENTRY") == NULL)
+      fprintf(f, "    if (__builtin_expect(*(void **)(cb + QJS_AOT_OFF_FNBC_REGVM_PIC) == NULL, 0) && qjs_aot_pic_ensure(ctx, co) < 0) return JS_EXCEPTION;\n");
     fprintf(
         f,
         "    const void *pic = *(void **)(cb + QJS_AOT_OFF_FNBC_REGVM_PIC);\n"
