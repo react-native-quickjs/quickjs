@@ -4887,9 +4887,15 @@ static void e_emit_exit(
       if (xg >= 0 && (g_e_group_used == NULL || !g_e_group_used[xg] ||
                       !(g_e_facts->groups[xg].own || !e_entry_skip(xg) || e_group_layout(xg) != 0)))
         xg = -1;
-      if (xg >= 0)
+      if (xg >= 0) {
         fprintf(f, "    E_EXIT_WHY(\"%s\", %d, \"%s\", pic, %d, (int)q2_ns, gsh%d);\n", hex, pc, opname, xsite, xg);
-      else
+        /* The group's shape was read from its cells when the epoch was last validated and is kept until the epoch moves. An exit
+           at one of its sites drops that reading: the generic body refills the cell for the shape this call met, and the next
+           entry reads the cells again. Without it a shape read during a passing phase made every later call exit until the
+           function was switched off. */
+        if (!e_entry_skip(xg) && e_group_layout(xg) == 0 && getenv("QJS_AOT_NOVRECAP") == NULL)
+          fprintf(f, "    e_vep = ~0u;\n");
+      } else
         fprintf(f, "    E_EXIT_WHY(\"%s\", %d, \"%s\", pic, %d, (int)q2_ns, NULL);\n", hex, pc, opname, xsite);
     } else {
       fprintf(f, "    E_EXIT_WHY(\"%s\", %d, \"%s\", NULL, -1, 0, NULL);\n", hex, pc, opname);
