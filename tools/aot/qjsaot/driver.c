@@ -3099,6 +3099,8 @@ static int e_bodies_have_fused_site(const EmitBuf *eb, const EmitBuf *inl, const
   for (i = 0; i < n; i++) {
     if (!sel[i]) continue;
     if (eb[i].buf && eb[i].len && memmem(eb[i].buf, eb[i].len, "static Q2Fz fz_", 15) != NULL) return 1;
+    /* a region that makes class instances on the heap makes them as nursery cells (q2_new_from_shape_cap under Q2_REGION_YOUNG) */
+    if (eb[i].buf && eb[i].len && getenv("QJS_AOT_REGION_NOYOUNG") == NULL && memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_cap(ctx, rgc_s_", 33) != NULL) return 1;
     if (inl && inl[i].buf && inl[i].len && memmem(inl[i].buf, inl[i].len, "static Q2Fz fz_", 15) != NULL) return 1;
   }
   return 0;
@@ -4392,9 +4394,9 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define QJS_AOT_OFF_FNBC_CTOR_FUSED_OK %uu\n"
           "#define QJS_AOT_OFF_FNBC_INST_INLINE_CAP %uu\n"
           "#define QJS_AOT_OBJECT_CTOR_MASK %uu\n"
-          "#define QJS_AOT_PLAIN_BSI { %uu, %uu, %uu, %uu, %uu }\n"
-          "#define QJS_AOT_PLAIN_ACCT { %uu, %uu, %uu, %uu, %uu }\n"
-          "#define QJS_AOT_PLAIN_HDR { 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull }\n"
+          "#define QJS_AOT_PLAIN_BSI { %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu }\n"
+          "#define QJS_AOT_PLAIN_ACCT { %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu }\n"
+          "#define QJS_AOT_PLAIN_HDR { 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull }\n"
           "#define QJS_AOT_OFF_OBJECT_FUNC_VAR_REFS %uu\n"
           "#define QJS_AOT_LIGHT_PREFIX_SLOTS %uu\n"
           "#define QJS_AOT_REGVM_FLAG_LIGHT %uu\n"
@@ -4484,10 +4486,10 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.off_rt_gc_obj_list, lay.off_fnbc_objlit_tab, lay.sizeof_objlit_tpl, lay.off_tpl_shape, lay.off_tpl_prop_count,
           lay.off_object_u, lay.plain_gcbyte, lay.js_obj_inline_props,
           lay.off_fnbc_ctor_final_shape, lay.off_fnbc_ctor_fn_shape, lay.off_fnbc_ctor_proto_slot, lay.off_fnbc_ctor_fused_ok, lay.off_fnbc_inst_inline_cap, lay.object_ctor_mask,
-          lay.plain_bsi[0], lay.plain_bsi[1], lay.plain_bsi[2], lay.plain_bsi[3], lay.plain_bsi[4],
-          lay.plain_acct[0], lay.plain_acct[1], lay.plain_acct[2], lay.plain_acct[3], lay.plain_acct[4],
+          lay.plain_bsi[0], lay.plain_bsi[1], lay.plain_bsi[2], lay.plain_bsi[3], lay.plain_bsi[4], lay.plain_bsi[5], lay.plain_bsi[6], lay.plain_bsi[7], lay.plain_bsi[8],
+          lay.plain_acct[0], lay.plain_acct[1], lay.plain_acct[2], lay.plain_acct[3], lay.plain_acct[4], lay.plain_acct[5], lay.plain_acct[6], lay.plain_acct[7], lay.plain_acct[8],
           lay.plain_hdr_hi[0], lay.plain_hdr_lo[0], lay.plain_hdr_hi[1], lay.plain_hdr_lo[1], lay.plain_hdr_hi[2], lay.plain_hdr_lo[2],
-          lay.plain_hdr_hi[3], lay.plain_hdr_lo[3], lay.plain_hdr_hi[4], lay.plain_hdr_lo[4],
+          lay.plain_hdr_hi[3], lay.plain_hdr_lo[3], lay.plain_hdr_hi[4], lay.plain_hdr_lo[4], lay.plain_hdr_hi[5], lay.plain_hdr_lo[5], lay.plain_hdr_hi[6], lay.plain_hdr_lo[6], lay.plain_hdr_hi[7], lay.plain_hdr_lo[7], lay.plain_hdr_hi[8], lay.plain_hdr_lo[8],
           lay.off_object_func_var_refs, lay.light_prefix_slots,
           lay.regvm_flag_light, lay.regvm_flag_c_entry, lay.regvm_flag_stack,
           lay.regvm_flag_trivial_ret, lay.regvm_flag_same_realm,
@@ -6875,7 +6877,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           " }\n"
           "static inline __attribute__((always_inline)) void q2_dupn(JSValue v) { if (JS_VALUE_HAS_REF_COUNT(v)) q2_inc_(v); }\n"
           "#define Q2_INC(v_) q2_inc_(v_)\n"
-          "typedef struct { unsigned char *bump, *end; unsigned long long hdrw; unsigned stride, ready; unsigned char pad_[32]; } QjsYCls; extern QjsYCls qjs_ycls[16]; "
+          "typedef struct { unsigned char *bump, *end; unsigned long long hdrw; unsigned stride, ready; unsigned char pad_[32]; } QjsYCls; extern QjsYCls qjs_ycls[24]; "
           "int qjs_y_refill(JSContext *, unsigned, unsigned, unsigned long long); void qjs_y_trip(JSContext *); void qjs_y_adopt(JSContext *, JSValue); void qjs_y_mut(void); void qjs_y_promote_v(JSContext *, JSValue);\n"
           "typedef struct { unsigned char pre, tick; unsigned short pad_; unsigned made, surv, am_, as_, sp_[3]; } QjsYSite; extern QjsYSite qjs_ysite[4096]; unsigned qjs_y_site_assign(void *);\n"
           "extern JSObject **qjs_y_log; extern uint32_t qjs_y_n, qjs_y_cap, qjs_y_lim; void qjs_y_grow(void);\n"
@@ -6899,7 +6901,8 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define Q2Y_YOUNG(rc_) ((void)0)\n"
           "#define Q2_FREE_JCC \"je\"\n"
           "#define Q2_FREE_LIVE(n_) ((n_) != 0)\n"
-          "#define Q2Y_OR(rc_) || (unsigned)(rc_) > 0x80000001u\n\n",
+          "#define Q2Y_OR(rc_) || (unsigned)(rc_) > 0x80000001u\n"
+          "#define Q2_REGION_YOUNG 1\n\n",
           f);
     else
       fputs(
@@ -6919,7 +6922,8 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define Q2Y_YOUNG(rc_) ((void)0)\n"
           "#define Q2_FREE_JCC \"jle\"\n"
           "#define Q2_FREE_LIVE(n_) ((n_) > 0)\n"
-          "#define Q2Y_OR(rc_)\n\n",
+          "#define Q2Y_OR(rc_)\n"
+          "#define Q2_YCR(recv_) 0\n\n",
           f);
     fprintf(
         f,
@@ -7046,9 +7050,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         f,
         "extern void qjs_aot_dbg_note(int k);\n"
         "#ifdef Q2_OA_DEBUG\n#define q2_oa_note(k) qjs_aot_dbg_note(k)\n#else\n#define q2_oa_note(k) ((void)0)\n#endif\n"
-        "static const unsigned q2_plain_bsi[5] = QJS_AOT_PLAIN_BSI;\n"
-        "static const unsigned q2_plain_acct[5] = QJS_AOT_PLAIN_ACCT;\n"
-        "static const unsigned long long q2_plain_hdr[5] = QJS_AOT_PLAIN_HDR;\n"
+        "static const unsigned q2_plain_bsi[9] = QJS_AOT_PLAIN_BSI;\n"
+        "static const unsigned q2_plain_acct[9] = QJS_AOT_PLAIN_ACCT;\n"
+        "static const unsigned long long q2_plain_hdr[9] = QJS_AOT_PLAIN_HDR;\n"
         "static inline __attribute__((always_inline)) unsigned char *q2_alloc_plain(JSContext *ctx, const void *sh, unsigned cap)\n"
         "{\n"
         "#ifdef Q2_STRESS\n  (void)ctx; (void)sh; (void)cap; return 0;\n#endif\n"
@@ -7106,17 +7110,50 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  q2_oa_note(3);\n  return qjs_aot_object_template_b(ctx, cb, idx, out);\n"
         "}\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "/* a nursery cell of `room` fields (1..8) in shape sh, the fields not written: no shape reference, uncounted fields; 0 when the site is pretenured or the nursery\n"
+        "   declines (the caller takes the cache block) */\n"
+        "static inline __attribute__((always_inline)) unsigned char *q2_yalloc(JSContext *ctx, const unsigned char *sh, unsigned room)\n"
+        "{\n"
+        "  unsigned yc_ = room <= 4u ? room : room + 11u;   /* the engine's classes: 0..4 objects, 5..12 arrays, 16..19 instances of 5..8 fields */\n"
+        "  QjsYCls *yk_ = &qjs_ycls[yc_];\n"
+        "  unsigned si_ = *(const unsigned short *)(sh + QJS_AOT_OFF_SHAPE_YSITE);\n"
+        "  QjsYSite *ys_;\n"
+        "  unsigned char *p;\n"
+        "  if (__builtin_expect(si_ == 0, 0)) si_ = qjs_y_site_assign((void *)sh);\n"
+        "  ys_ = &qjs_ysite[si_];\n"
+        "  if (__builtin_expect(ys_->pre, 0) && (++ys_->tick & 63)) return 0;\n"
+        "  if (__builtin_expect((uintptr_t)yk_->bump + yk_->stride > (uintptr_t)yk_->end, 0) && !qjs_y_refill(ctx, yc_, q2_plain_bsi[room], QJS_AOT_PLAIN_GCBYTE)) return 0;\n"
+        "  p = yk_->bump + 8;\n"
+        "  yk_->bump += yk_->stride;\n"
+        "  *(unsigned long long *)(p - 8) = yk_->hdrw;\n"
+        "  ys_->made++;\n"
+        "  *(unsigned *)p = si_;\n"
+        "  *(unsigned long long *)(p + QJS_AOT_OFF_JSOBJECT_FLAGS_BYTE) = q2_plain_hdr[room] | ((0x80ull << 40) | qjs_y_ep48);\n"
+        "  *(const void **)(p + QJS_AOT_OFF_JSOBJECT_SHAPE) = sh;\n"
+        "  *(unsigned char **)(p + QJS_AOT_OFF_JSOBJECT_PROP) = p + QJS_AOT_OFF_OBJECT_U;\n"
+        "  *(void **)(p + QJS_AOT_OFF_JSOBJECT_PROP + 8) = 0;\n"
+        "  return p;\n"
+        "}\n"
+        "#endif\n"
         "static inline __attribute__((always_inline)) JSValue q2_new_from_shape_cap(JSContext *ctx, void *shape, unsigned cap)\n"
         "{\n"
         "  const unsigned char *sh = (const unsigned char *)shape;\n"
         "  unsigned n = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT), size = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
         "  if (__builtin_expect(cap <= n, 1)) {\n"
-        "    unsigned room = (size > n && size <= QJS_AOT_OBJ_INLINE_PROPS) ? size : n;\n"
-        "    if (__builtin_expect(room - 1u < QJS_AOT_OBJ_INLINE_PROPS, 1)) {\n"
-        "      unsigned char *p = q2_alloc_plain(ctx, sh, room);\n"
+        "    unsigned room = (size > n && size <= 8u) ? size : n;   /* a region's class instance: rooms up to 8 (the published tables) */\n"
+        "    if (__builtin_expect(room - 1u < 8u, 1)) {\n"
+        "      unsigned char *p;\n"
+        "      JSValue *pr;\n"
+        "      unsigned i;\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "      /* a region's class instance as a nursery cell (q2_fill_new's form); a pretenured site or a full nursery takes the cache block */\n"
+        "      p = q2_yalloc(ctx, sh, room);\n"
+        "      if (__builtin_expect(p == 0, 0))\n"
+        "#endif\n"
+        "      p = q2_alloc_plain(ctx, sh, room);\n"
         "      if (__builtin_expect(p != 0, 1)) {\n"
-        "        JSValue *pr = (JSValue *)(p + QJS_AOT_OFF_OBJECT_U);\n"
-        "        unsigned i;\n"
+        "        pr = (JSValue *)(p + QJS_AOT_OFF_OBJECT_U);\n"
         "        for (i = 0; i < room; i++) pr[i] = JS_UNDEFINED;\n"
         "        return JS_MKPTR(JS_TAG_OBJECT, p);\n"
         "      }\n"

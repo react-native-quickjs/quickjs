@@ -3489,7 +3489,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             K->seen |= 1u << ni;
             if (c->emit && K->direct)
               /* the object was made in its final shape: the field's slot is its place in the list, and it held undefined */
-              fprintf(o, "        { JSValue nv_ = %sv%d, *sp_ = q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY), old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); }\n", I->pfx, u1, I->pfx, u0, ni);
+              /* (a nursery cell's slot is uncounted: the store takes no count) */
+              fprintf(o, "        { JSValue nv_ = %sv%d, *sp_ = q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY); if (Q2_YCR(%sv%d)) *sp_ = nv_; else { JSValue old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); } }\n", I->pfx, u1, I->pfx, u0, ni, I->pfx, u0);
             else if (c->emit)
               fprintf(o, "        { JSValue nv_ = %sv%d; q2_dup_p(nv_);\n          if (__builtin_expect(JS_DefinePropertyValue(ctx, %sv%d, rgc_at_%s_%d[%d], nv_, JS_PROP_C_W_E) <= 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; } }\n",
                       I->pfx, u1, I->pfx, u0, c->hex, I->cons - 1, ni, xl);
@@ -3513,7 +3514,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             char val[40], off[96];
             if (!wdisp_ && qq < 0 && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) return rg_fail(c, "pc %d: .%s has no verified position", in->pc, nm);
             snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
-            fprintf(o, "        {\n        /* a nursery receiver is promoted first: this store counts its edges */\n        Q2_YPRO(ctx, %s);\n", val);
+            /* an add (a shape change) promotes a nursery receiver first, so the swap counts its edges; a store into a nursery cell's existing slot is uncounted (below) */
+            if (wdisp_ == 2 || getenv("QJS_AOT_REGION_NOYOUNG") != NULL) fprintf(o, "        {\n        /* a nursery receiver is promoted first: this store counts its edges */\n        Q2_YPRO(ctx, %s);\n", val);
+            else fprintf(o, "        {\n");
             if (wdisp_) {
               char xd_[32];
               rg_xlabel(c, rg_xit(c, ii, xpc), in->pc, "disp-miss", xd_, sizeof(xd_));
@@ -3568,7 +3571,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               rg_add_swap(c, val, xg2);
               fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = nsh_ != NULL ? JS_UNDEFINED : *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_);
               fprintf(o, "        if (nsh_ != NULL) Q2_ADD_FILLED(ctx, %s, nsh_);\n", val);
-            } else
+            } else if (getenv("QJS_AOT_REGION_NOYOUNG") == NULL)
+            /* a nursery cell's fields hold no counts (its promotion counts them): the store neither takes the new value's nor drops the old one's */
+            fprintf(o, "        if (Q2_YCR(%s)) *q2_slotp(%s, %s) = %s;\n        else { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, val, off, vs_, val, off, vs_, vs_);
+            else
             fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_);
             rg_store_release(c, ii, in);
             fprintf(o, "        } }\n");
