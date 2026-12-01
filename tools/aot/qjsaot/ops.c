@@ -5136,7 +5136,24 @@ static void e_emit_resume_exit(
         f, "    e_xs = (ENx){ %d, -100, \"mx\", %s, %s, %d, %d, NULL };\n", resume_pc, nlv > 0 ? "e_xl" : "NULL",
         nlv > 0 ? "offs" : "NULL", nlv, nw);
     e_rat_stub_line(f, fn, hex, chain[lvl]);
+    /* The copies enclosing this level are not resumed yet: each is still a call in progress, with no frame of its own, while this level
+       runs (an error it raises lists them). Each gets an activation record for the backtrace, as an inline body's nested call does,
+       outermost first so the nearest is on top; its pc is its call of the level below, in its own program. */
+    {
+      int m;
+      for (m = nch - 1; m > lvl; m--) {
+        const Q2Insn *cg = NULL;
+        for (i = 0; i < fn->ninsns; i++)
+          if (fn->insns[i].inlg == chain[m - 1] + 1) cg = &fn->insns[i];
+        if (cg == NULL) { e_fatal("a resumable copy has no call of the level below it", hex); free(lb); return; }
+        fprintf(f, "    JSAotFlRec xr%d_ = (JSAotFlRec){ E_FL_PREV(ctx), nco_%d, %d, 0, NULL };\n    E_FL_PUSH(ctx, xr%d_);\n", m, chain[m], fn->inl[chain[m - 1]].call_pc, m);
+      }
+    }
     fprintf(f, "    rr_ = aot_rx_%s(ctx, f, nco_%d, %s, %s, &e_xs);\n", hexc, chain[lvl], thisx, avx);
+    {
+      int m;
+      for (m = lvl + 1; m < nch; m++) fprintf(f, "    E_FL_POP(ctx, xr%d_);\n", m);
+    }
     fprintf(f, "    if (__builtin_expect(JS_IsException(rr_), 0)) return JS_EXCEPTION;\n");
     if (!isroot) {
       /* the result becomes the destination register of the call in the enclosing copy */
