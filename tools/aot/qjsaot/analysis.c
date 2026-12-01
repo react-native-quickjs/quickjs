@@ -1074,6 +1074,36 @@ int e_types_run(const Q2Func *fn, const EFacts *facts, ETypes *out) {
       if (getenv("QJS_AOT_DEBUG_NARROW") != NULL)
         fprintf(stderr, "narrow %s: move at pc %d (rop %d) v%u r%d to %d\n", fn->g->name, in->pc, in->rop, (unsigned)v, fn->values[v].reg, lbn);
     }
+    /* A loop counter is I32 on the promise that no incoming argument is boxed, which the seed pass could only check against
+       what it knew then: an initial value whose type was still undecided (a product through a double, `(j + 1) * rowSize`)
+       can come out boxed, holding a float64 the int parameter would misread. Such a counter is given up, and the fixpoint
+       runs again with the parameter joined like any other. */
+    for (b = 1; b < fn->nblocks; b++) {
+      const Q2Block *blk = &fn->blocks[b];
+      for (k = 0; k < blk->nparams; k++) {
+        Q2ValueId pv = blk->param_val[k];
+        int p, boxed = 0;
+        if (!out->loopcnt[pv]) continue;
+        for (p = 0; p < blk->npreds && !boxed; p++) {
+          const Q2Block *pr;
+          int n, m;
+          if (blk->preds[p] < 0 || fn->rpo_pos[blk->preds[p]] < 0) continue;
+          pr = &fn->blocks[blk->preds[p]];
+          for (n = 0; n < pr->nsucc; n++) {
+            if (pr->succ_block[n] != b) continue;
+            for (m = 0; m < pr->nedge_args[n]; m++) {
+              Q2ValueId av = pr->edge_arg[n][m];
+              if (m != k || av == pv || av >= (Q2ValueId)nv) continue;
+              if (w[av] == E_LB_TAG) boxed = 1;
+            }
+          }
+        }
+        if (!boxed) continue;
+        out->loopcnt[pv] = 0;
+        fixed[pv] = 0;
+        added++;
+      }
+    }
     if (!added) break;
     for (i = 0; i < nv; i++)
       if (!fixed[i]) w[i] = E_LB_BOT;
