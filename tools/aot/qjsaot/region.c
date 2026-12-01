@@ -2393,6 +2393,7 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
 /* Whether a value the region borrows (a field, element or method read without a dup, an inlined result of one, an argument borrowed from a parent) is
    still used after instruction `in` of instance ii, in that frame or in any frame above it: freeing a reference here could then free what it points into
    (a free cascades through the freed object's fields). Conservative: every live value that rg_held_name cannot vouch for counts. */
+static int rg_ty_num(const RInst *I, int v);
 static int rg_borrow_live(RCtx *c, int ii, const Q2Insn *in) {
   RInst *I = c->in[ii];
   int at = (int)(in - I->q.insns), prev = -1, a2, reg;
@@ -2406,6 +2407,9 @@ static int rg_borrow_live(RCtx *c, int ii, const Q2Insn *in) {
       unsigned vn_;
       if (!A->cur[reg][0]) continue;
       if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) continue;
+      /* a value held unboxed (an int32 or a double local) is no reference: no release can free what it names. Counted as borrowed, the
+         counter of every loop made each store in it park its old value. */
+      if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && (int)vn_ < A->q.nvalues && rg_ty_num(A, (int)vn_)) continue;
       if (rg_held_name(c, A->cur[reg], 0)) continue;
       return 1;
     }
