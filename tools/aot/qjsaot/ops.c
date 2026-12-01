@@ -17242,7 +17242,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       }
       /* The epoch this activation validated against: the static-shape caches of inline bodies compare it as well, whether or not
          a group of cells exists. */
-      fprintf(f, "    const uint8_t *const q2_rt = E_RTOF(ctx);\n    uint32_t q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n    (void)q2_rt; (void)q2_ep;\n");
+      fprintf(f, "    const uint8_t *const q2_rt = E_RTOF(ctx);\n    uint32_t q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n    (void)q2_rt; (void)q2_ep;\n"
+                 "    uint32_t q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF); (void)q2_iep;\n");
       if (ngu > 0 || ngf > 0 || g_pm_n > 0) {
         int gk = 0, pk = 0;
         fprintf(
@@ -17322,7 +17323,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             fprintf(
                 f,
                 "      q2_ep = *(const uint32_t *)(*(const uint8_t *const *)((const uint8_t *)ctx + "
-                "QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PIC_EPOCH);\n");
+                "QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PIC_EPOCH);\n      q2_iep = *(const uint32_t *)(*(const uint8_t *const *)((const uint8_t *)ctx + "
+                "QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF);\n");
         }
         (void)gi;
       }

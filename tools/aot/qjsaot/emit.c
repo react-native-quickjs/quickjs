@@ -335,6 +335,7 @@ static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char
       "    JSContext *realm = *(JSContext **)(cb + QJS_AOT_OFF_FNBC_REALM);\n"
       "    uint8_t *rt = *(uint8_t **)((uint8_t *)ctx + QJS_AOT_OFF_CTX_RT);\n"
       "    const uint8_t *const q2_rt = rt; uint32_t q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH); (void)q2_rt; (void)q2_ep;\n"
+      "    uint32_t q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF); (void)q2_iep;\n"
       "%s"
       "    int argc = x->argc;\n"
       "    JSRegRun *prev;\n"

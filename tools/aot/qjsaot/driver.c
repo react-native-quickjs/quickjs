@@ -6877,12 +6877,15 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#define Q2_LZ 1\n"
         "#define q2_elem_hit(a, k, o) q2_elem_hit_lz(a, k, o, Q2_LZ)\n"
         "#define q2_own_read_hit(...) q2_own_read_hit_lz(__VA_ARGS__, Q2_LZ)\n"
-        /* some cache entry has changed since this body's entry validated its cache cells */
+        /* some cache entry has changed since this body's entry validated its cache cells in a way that can make what it read false (the
+           invalidation epoch, at the cache epoch's offset + 4: a fill of an empty entry does not move it). QJS_AOT_NOEPOCHSPLIT=1 tests the
+           cache epoch itself, which every fill moves. */
+        "#define Q2_IEP_OFF %d\n"
         "#ifdef Q2_FORCE_EPOCH\n"
-        "#define Q2_EPOCH_MOVED(ctx_) ((void)q2_ep, 1)\n"
+        "#define Q2_EPOCH_MOVED(ctx_) ((void)q2_ep, (void)q2_iep, 1)\n"
         "#else\n"
-        "#define Q2_EPOCH_MOVED(ctx_) (*(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH) != q2_ep ? (e_ep_exit = 1, 1) : 0)\n"
-        "#endif\n\n");
+        "#define Q2_EPOCH_MOVED(ctx_) (*(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF) != q2_iep ? (e_ep_exit = 1, 1) : 0)\n"
+        "#endif\n\n", getenv("QJS_AOT_NOEPOCHSPLIT") != NULL ? 0 : 4);
     /* A reference taken inline: the count is an int QJS_AOT_RC_BACK bytes before
        the object (the layout publishes the offset), and this is js_dup()'s body,
        so a counted store or a return costs no call into the engine. Release
