@@ -17244,6 +17244,26 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
          a group of cells exists. */
       fprintf(f, "    const uint8_t *const q2_rt = E_RTOF(ctx);\n    uint32_t q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n    (void)q2_rt; (void)q2_ep;\n"
                  "    uint32_t q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF); (void)q2_iep;\n");
+      /* The global-read cells this process has not filled are filled once, here, before the body reads anything under the epochs. A
+         builtin the context makes on first touch (Math) moves the global generation when it is made, which invalidates; made in the
+         middle of the body, the next epoch test handed the rest of the activation to the generic body, and a function called once ran
+         its loop there. The epochs are read again after. The fill in the body stays for a cell emptied later. */
+      if (!g_e_inl && getenv("QJS_AOT_NOGWARMENTRY") == NULL) {
+        int gi, nw = 0;
+        for (gi = 0; gi < fn->ninsns; gi++) {
+          const Q2Insn *gw = &fn->insns[gi];
+          if (gw->rop != ROP_get_global || gw->own != 0 || gw->narg < 4 || gw->arg[3].kind != 's' || gw->arg[1].kind != 'a' ||
+              gw->arg[1].off < 0)
+            continue;
+          if (nw++ == 0)
+            fprintf(f, "    { static uint8_t e_gw_; JSValue _gw;\n      if (__builtin_expect(!e_gw_ && !Q2_FORCE_MISS && pic != NULL, 0)) {\n        e_gw_ = 1;\n");
+          fprintf(f, "        if (!q2_global_hit(ctx, pic, %d, &_gw)) (void)%s, %d, (int)qjs_aot_ld_u32(ecb + %d));\n", (int)gw->arg[3].val,
+                  e_gwarm_call(), (int)gw->arg[3].val, gw->arg[1].off);
+        }
+        if (nw > 0)
+          fprintf(f, "        q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n"
+                     "        q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF);\n      } }\n");
+      }
       if (ngu > 0 || ngf > 0 || g_pm_n > 0) {
         int gk = 0, pk = 0;
         fprintf(
