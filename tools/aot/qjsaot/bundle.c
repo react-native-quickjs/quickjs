@@ -171,6 +171,7 @@ typedef struct BRun {
   BSite *st; int nst;
   BField *fl; int nfl, flcap;
   int *fhash; int fhcap;
+  int *bisite;              /* name id -> the builtin site of that name (one per name), -1 */
   BInst *in; int nin, incap;
   int *ihash; int ihcap;     /* (fn, ctx) -> instance index, -1 empty */
   BSet esc;
@@ -316,6 +317,9 @@ static void nd_site(int d, int s) {
 /* sites */
 static int st_new(int kind, int fn, int afn, int apc, int ctx, const char *label) {
   int i;
+  int bik = kind == SK_BUILTIN && afn == -1 && apc == -1 && ctx == 0 && fn >= 0 && fn < BN_NAMES;
+  if (bik && R->bisite[fn] >= 0) return R->bisite[fn];
+  if (bik) goto add;   /* the index holds every builtin site, so the scan would find none */
   for (i = 0; i < R->nst; i++)
     if (R->st[i].kind == kind && R->st[i].afn == afn && R->st[i].apc == apc && R->st[i].ctx == ctx && R->st[i].fn == fn &&
         (kind != SK_PROTO || 1))
@@ -334,7 +338,9 @@ static int st_new(int kind, int fn, int afn, int apc, int ctx, const char *label
       if (n >= cap) return last;
     }
   }
+add:
   if (R->nst >= BN_MAXSITES) { R->overflow_sites++; return 0; }
+  if (bik) R->bisite[fn] = R->nst;
   memset(&R->st[R->nst], 0, sizeof(BSite));
   R->st[R->nst].kind = kind;
   R->st[R->nst].fn = fn;
@@ -351,32 +357,39 @@ static int st_new(int kind, int fn, int afn, int apc, int ctx, const char *label
 }
 
 /* fields */
+/* the table is a power of two at least four times the entry count, probed linearly under a mask; the key is mixed so that nearby
+   sites and names spread (the analysis looks up a field for every receiver site and prototype on every read, every round) */
+static unsigned fl_hash(int site, int name) {
+  uint64_t k = ((uint64_t)(uint32_t)site << 32 | (uint32_t)name) * 0x9E3779B97F4A7C15ull;
+  return (unsigned)(k >> 32) ^ (unsigned)k;
+}
 static int fl_find(int site, int name, int create) {
-  unsigned h = ((unsigned)site * 2654435761u) ^ ((unsigned)name * 40503u);
+  unsigned m = (unsigned)R->fhcap - 1, h;
   int i;
-  if (R->fhcap > 0) h %= (unsigned)R->fhcap;
-  for (i = 0; i < R->fhcap; i++) {
-    int e = R->fhash[(h + (unsigned)i) % (unsigned)R->fhcap];
-    if (e < 0) break;
-    if (R->fl[e].site == site && R->fl[e].name == name) return e;
+  if (R->fhcap > 0) {
+    for (h = fl_hash(site, name) & m;; h = (h + 1) & m) {
+      int e = R->fhash[h];
+      if (e < 0) break;
+      if (R->fl[e].site == site && R->fl[e].name == name) return e;
+    }
   }
   if (!create) return -1;
   if (R->nfl >= R->flcap) {
     R->flcap = R->flcap ? R->flcap * 2 : 1024;
     R->fl = realloc(R->fl, (size_t)R->flcap * sizeof(BField));
-    /* rehash into a table at least twice the entry count */
     free(R->fhash);
-    R->fhcap = R->flcap * 4 + 1;
+    R->fhcap = R->flcap * 4;
     R->fhash = malloc((size_t)R->fhcap * sizeof(int));
     memset(R->fhash, 0xff, (size_t)R->fhcap * sizeof(int));
+    m = (unsigned)R->fhcap - 1;
     for (i = 0; i < R->nfl; i++) {
-      unsigned hh = (((unsigned)R->fl[i].site * 2654435761u) ^ ((unsigned)R->fl[i].name * 40503u)) % (unsigned)R->fhcap;
-      while (R->fhash[hh] >= 0) hh = (hh + 1) % (unsigned)R->fhcap;
+      unsigned hh = fl_hash(R->fl[i].site, R->fl[i].name) & m;
+      while (R->fhash[hh] >= 0) hh = (hh + 1) & m;
       R->fhash[hh] = i;
     }
   }
-  h = (((unsigned)site * 2654435761u) ^ ((unsigned)name * 40503u)) % (unsigned)R->fhcap;
-  while (R->fhash[h] >= 0) h = (h + 1) % (unsigned)R->fhcap;
+  h = fl_hash(site, name) & m;
+  while (R->fhash[h] >= 0) h = (h + 1) & m;
   memset(&R->fl[R->nfl], 0, sizeof(BField));   /* realloc'd memory: nwrites and the rest were read uninitialised (per-name layer output varied run to run) */
   R->fl[R->nfl].site = site;
   R->fl[R->nfl].name = name;
@@ -738,9 +751,7 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
       } else if (R->phase == 0 && R->st[s].kind != SK_ARR) {
         /* misses settle at the end of the first phase */
       } else if (R->st[s].kind == SK_ARR) {
-        int b, bi = -1;
-        for (b = 0; b < R->nst; b++)
-          if (R->st[b].kind == SK_BUILTIN && R->st[b].fn == name) bi = b;
+        int bi = R->bisite[name];   /* the one builtin site of this name */
         if (bi < 0) {
           char lb[80];
           snprintf(lb, sizeof(lb), "Array.prototype.%s", nm);
@@ -2437,6 +2448,8 @@ static void do_instance(int ii) {
   g_cur_inst = ii;
   const BFn *F = &g_bfn[I.fn];
   int bi, k;
+  static int rdbg = -1;
+  if (rdbg < 0) rdbg = getenv("QJS_AOT_BUNDLE_ROUNDDBG") != NULL && getenv("QJS_AOT_BUNDLE_ROUNDDBG")[0] == '2';
   for (k = 0; k < F->q.nvalues; k++)
     if (F->q.values[k].is_const) nd_cls(I.base + k, cls_of_const(&F->q.values[k]));
   if (CELLS_ON && F->cap_arg != NULL)
@@ -2447,7 +2460,7 @@ static void do_instance(int ii) {
     if (F->q.rpo_pos != NULL && F->q.rpo_pos[bi] < 0) continue;
     for (j = 0; j < B->ninsns; j++) {
       do_insn(&I, B->first_insn + j, bi, il);
-      if (getenv("QJS_AOT_BUNDLE_ROUNDDBG") != NULL && getenv("QJS_AOT_BUNDLE_ROUNDDBG")[0] == '2' && !R->pts && R->phase == 0 && R->nin > 0 && ii == 30) {
+      if (rdbg && !R->pts && R->phase == 0 && R->nin > 0 && ii == 30) {
         unsigned long long h = 1469598103934665603ull; int q; char rn_[40];
         for (q = 0; q < R->nnd; q++) { h = (h ^ (unsigned)R->nd[q].cls) * 1099511628211ull; h = (h ^ (unsigned)bs_count(&R->nd[q].pts)) * 1099511628211ull; }
         e_rop_name((uint16_t)F->q.insns[B->first_insn + j].rop, rn_, sizeof(rn_));
@@ -2665,6 +2678,8 @@ static void run_fixpoint(BRun *run) {
   R->globals = malloc(sizeof(int) * BN_NAMES);
   for (i = 0; i < BN_NAMES; i++) R->globals[i] = -1;
   R->st = calloc(BN_MAXSITES, sizeof(BSite));
+  R->bisite = malloc(sizeof(int) * BN_NAMES);
+  for (i = 0; i < BN_NAMES; i++) R->bisite[i] = -1;
   R->fhcap = 0;
   R->nst = 0;
   {
@@ -2808,7 +2823,7 @@ static int assigned_add(int afn, int apc, int ctx) {
 }
 
 static void run_free(BRun *r) {
-  free(r->nd); free(r->st); free(r->fl); free(r->fhash); free(r->in); free(r->ihash); free(r->globals); free(r->ed); free(r->cs); free(r->acc); free(r->ev); free(r->rcv); free(r->rt); free(r->cellk); free(r->celln);
+  free(r->nd); free(r->st); free(r->fl); free(r->fhash); free(r->bisite); free(r->in); free(r->ihash); free(r->globals); free(r->ed); free(r->cs); free(r->acc); free(r->ev); free(r->rcv); free(r->rt); free(r->cellk); free(r->celln);
   memset(r, 0, sizeof(*r));
 }
 
