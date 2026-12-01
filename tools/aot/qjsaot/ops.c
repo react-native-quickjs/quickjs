@@ -16701,15 +16701,21 @@ static int e_emit_spec_body_pass(FILE *f, const Q2Func *fn, char hex[33]) {
    group's cells for the object it met (qjs_aot_group_fill) and adopts its shape when every cell then says what the entry would have
    required. Only a group of plain own reads whose shape the entry reads from the cells, with no method value cached from it: a
    prototype read, a store or a cached method was validated at entry by more than the cells. QJS_AOT_NOGRECAP=1 turns it off. */
+/* The code offset of the atom a site reads: the atom operand that comes before the site's own operand. An instruction with two
+   reads (`get_field_chain`: atom1 site1 ... atom2 site2) holds one atom per site; filling a site's cell with the other read's atom
+   would leave the interpreter a cell for the wrong property. -1 when the instruction holds no such pair. */
 static int e_site_atom_off(int site) {
   int z, a;
   for (z = 0; z < g_e_facts->nsites; z++)
     if (g_e_facts->sites[z].site == site) {
       const Q2Insn *in;
+      int aoff = -1;
       if (g_e_fn == NULL || g_e_facts->sites[z].insn < 0 || g_e_facts->sites[z].insn >= g_e_fn->ninsns) return -1;
       in = &g_e_fn->insns[g_e_facts->sites[z].insn];
-      for (a = 0; a < in->narg; a++)
-        if (in->arg[a].kind == 'a') return in->arg[a].off;
+      for (a = 0; a < in->narg; a++) {
+        if (in->arg[a].kind == 'a') aoff = in->arg[a].off;
+        else if (in->arg[a].kind == 's' && (int)in->arg[a].val == site) return aoff;
+      }
       return -1;
     }
   return -1;

@@ -11,6 +11,9 @@
 # each entered with no exit and no exit site, and the output must equal the interpreter's. `math` also needs its cache fills not to
 # end the activation: a fill of an empty cell leaves the invalidation epoch the body tests (it continues), Math is made at entry, and
 # the group of Math reads takes its shape at the first read instead of exiting on the unfilled group.
+# `chain` reads o.p.q, one instruction with two sites, on its first call: taking the unfilled shapes there fills each site's cell
+# for the property that site reads. Filling the second site for p left the interpreter a cell mapping Inner's shape to p's slot,
+# and every later o.p.q gave 5 instead of 7, so the output must equal the interpreter's.
 #
 # Usage: tools/aot/first-call-test.sh
 set -u
@@ -47,6 +50,15 @@ var a = [];
 for (var k = 0; k < 256; k++) a.push(k * 0.37 + 0.11);
 print(math(400000, a));
 print(calls(2000000));
+function Inner() {}
+Inner.p = 5;
+Inner.q = 7;
+function Outer() {}
+Outer.p = Inner;
+function chain(o) { return o.p.q; }
+var cs = 0;
+for (var w = 0; w < 2000; w++) cs += chain(Outer);
+print(cs);
 EOF
 
 log "build generator + engine + profiling engine"
