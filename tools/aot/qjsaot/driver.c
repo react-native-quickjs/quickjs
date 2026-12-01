@@ -7559,10 +7559,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "return 0;\n"
         "  slot = &(*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i];\n"
         "  if (JS_VALUE_GET_TAG(*slot) == JS_TAG_UNINITIALIZED) return 0;\n"
-        "  old = *slot;\n"
-        "  q2_dupn(v);\n"
-        "  *slot = v;\n"
-        "  if (JS_VALUE_HAS_REF_COUNT(old)) JS_FreeValue(ctx, old);\n"
+        /* a young array holds its elements uncounted, as a young object's slots do */
+        "  { Q2YD_R(arr);\n"
+        "    old = *slot;\n"
+        "    Q2Y_DUP(v);\n"
+        "    *slot = v;\n"
+        "    if (JS_VALUE_HAS_REF_COUNT(old)) Q2Y_REL(JS_FreeValue(ctx, old)); }\n"
         "  return 1;\n"
         "}\n\n");
     /* The inline own-slot store hit: the interpreter's REG_PIC_OWN_W test on
