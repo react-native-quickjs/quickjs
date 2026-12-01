@@ -8,7 +8,7 @@
    Types come from rg_ty_decide, a monotone fixpoint over all instances (it runs between the two walks, next to rg_sr_decide). Loads are typed from their profile record and
    guarded at the definition (an I32 site that meets anything but an int, an F64 site that meets a non-number, leaves before the instruction); arithmetic follows its operands; a
    phi is the join of its edges (I32 and F64 join to F64, anything with an ANY is ANY). Knobs: QJS_AOT_REGION_NOF64 (everything ANY, today's code), QJS_AOT_REGION_F64DBG (dump). */
-enum { RT_BOT = 0, RT_I32 = 1, RT_F64 = 2, RT_ANY = 3 };
+/* (the type enum RT_BOT / RT_I32 / RT_F64 / RT_ANY is in region.c, before the fragments) */
 
 static int rg_f64_on(void) {
   static int v = -1;

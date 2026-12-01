@@ -2464,6 +2464,8 @@ static void rg_res_decl(FILE *o, const RInst *I);
 static void rg_res_set(FILE *o, const RInst *I, int u0);
 static void rg_res_get(FILE *o, const RInst *P, int dv, const char *resvar, const RInst *J);
 static int rg_math_site(RCtx *c, RInst *I, const Q2Insn *call, const char *method, int *id, int *magic);   /* region_fn_native.inc */
+enum { RT_BOT = 0, RT_I32 = 1, RT_F64 = 2, RT_ANY = 3 };   /* a region value's type (region_fn_var.inc) */
+static int rg_tyof(const RInst *I, int v);   /* region_fn_var.inc */
 static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc, int id, int magic);   /* region_fn_native.inc */
 /* QJS_AOT_REGION_NOINL=a-b,c-d (generator, a measurement knob): a callee whose source line lies in a listed range is not expanded; its call is made out of line like any call
    the bundle resolves to nothing. */

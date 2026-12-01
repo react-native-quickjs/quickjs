@@ -241,8 +241,19 @@ static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call,
   if (!c->emit) { c->cpi[q] = id + 1; c->cpm[q] = magic; return 1; }
   rg_xlabel(c, rg_xit(c, ii, exit_pc), call->pc, "math-arg", xr, sizeof(xr));
   if (call->win_n > 1) snprintf(b, sizeof(b), "q2_numv(%sv%u)", I->pfx, (unsigned)call->win_val[1]); else snprintf(b, sizeof(b), "(Q2Num){3, 0, 0}");
+  {
+    /* a typed number argument and a typed result (the load conversion below unboxes it): the operation on the double, one IEEE operation equal to the engine's
+       (sqrt is correctly rounded, abs/floor/ceil exact), handed over as a double the conversion takes without a test */
+    const char *cf_ = id == QJS_AOT_INTR_SQRT ? "__builtin_sqrt" : id == QJS_AOT_INTR_ABS ? "__builtin_fabs" : id == QJS_AOT_INTR_FLOOR ? "__builtin_floor" : id == QJS_AOT_INTR_CEIL ? "__builtin_ceil" : NULL;
+    int av_ = (int)call->win_val[0], at_ = rg_tyof(I, av_);
+    if (cf_ != NULL && call->win_n == 1 && rg_tyof(I, (int)call->def[0]) == RT_F64 && (at_ == RT_F64 || at_ == RT_I32) && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
+      if (at_ == RT_F64) fprintf(o, "    %s = __JS_NewFloat64(%s(%sd%d));   /* Math.%s() at pc %d on a typed double */\n", resvar, cf_, I->pfx, av_, method, call->pc);
+      else fprintf(o, "    %s = __JS_NewFloat64(%s((double)%si%d));   /* Math.%s() at pc %d on a typed int */\n", resvar, cf_, I->pfx, av_, method, call->pc);
+    } else {
   fprintf(o, "    { /* Math.%s() at pc %d: the engine's builtin, inline */\n      JSValue o_;\n", method, call->pc);
   fprintf(o, "      if (__builtin_expect(!q2_intr(%d, q2_numv(%sv%u), %s, &o_), 0)) goto %s;\n      %s = rg_numnorm(o_);\n    }\n", id, I->pfx, (unsigned)call->win_val[0], b, xr, resvar);
+    }
+  }
   reg = I->q.values[call->def[0]].reg;
   if (I->cur != NULL && reg >= 0 && reg < 256) snprintf(I->cur[reg], 40, "%s", resvar);
   return 1;
