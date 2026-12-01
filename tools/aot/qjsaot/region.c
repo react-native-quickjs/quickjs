@@ -5012,6 +5012,9 @@ static int sr_acc_target(RSR *s, RInst *A, int n, int idx) {
   return -1;
 }
 static int g_sr_nomat;   /* set during a walk that may not use the moves to the heap */
+/* The moves of stack objects to the heap at rare places are opt-in (QJS_AOT_REGION_MAT=1): the engine's move costs more than the heap object it replaces, now that
+   a region's class instance is a nursery cell (raytrace: 12.5G with moves, 11.7G without). A stack object that would need one is a heap object instead. */
+static int sr_mat_on(void) { return getenv("QJS_AOT_REGION_MAT") != NULL && getenv("QJS_AOT_REGION_NOMAT") == NULL; }
 /* Whether value `pv` is a parameter of the successor that a move on an edge (`mat`: kind 0, block, successor, the value moved) feeds with the moved value: the edge
    passes the heap object there (the migration rewrites the argument), so a use of the parameter after the edge sees the heap object, not the stack one. */
 static int sr_mat_param(const Q2Func *fn, const int mat[5], int pv) {
@@ -5036,7 +5039,7 @@ static int sr_mat_edge(RSR *s, RInst *A, int n, int b, int sidx, int v) {
   int q;
   for (q = 0; q < s->nok && s->okinst[q] != n; q++) {}
   if (q == s->nok) return 0;   /* only where the object is held by this function's values alone: the construct's own instance and the callers it was returned to */
-  if (g_sr_nomat || getenv("QJS_AOT_REGION_NOMAT") != NULL || A->g == NULL || B->ninsns <= 0 || s->nmat >= 4 || A->ool) return 0;
+  if (g_sr_nomat || !sr_mat_on() || A->g == NULL || B->ninsns <= 0 || s->nmat >= 4 || A->ool) return 0;
   cb = qjs_aot_prof_pc_count(A->g->digest, fn->insns[B->first_insn + B->ninsns - 1].pc);
   cc = s->okcnt[q];   /* how often the object arrives in this function */
   if (cb == 0 || cc == 0 || cb * sr_mat_ratio() > cc) return 0;   /* a place the profile never ran is cold code (an exit), its frequency unknown */
@@ -5054,7 +5057,7 @@ static int sr_mat_move(RSR *s, RInst *A, int n, int idx) {
   int q, acc;
   for (q = 0; q < s->nok && s->okinst[q] != n; q++) {}
   if (q == s->nok || in->ndef < 1) return 0;
-  if (g_sr_nomat || getenv("QJS_AOT_REGION_NOMAT") != NULL || A->g == NULL || s->nmat >= 4 || A->ool) return 0;
+  if (g_sr_nomat || !sr_mat_on() || A->g == NULL || s->nmat >= 4 || A->ool) return 0;
   cb = qjs_aot_prof_pc_count(A->g->digest, in->pc);
   if (cb == 0 && getenv("QJS_AOT_REGION_NOMOVEBLK") == NULL) {
     /* a register move has no count of its own (the profile counts the instructions that record): the block it sits in runs as often, so its last instruction's count is the move's */
