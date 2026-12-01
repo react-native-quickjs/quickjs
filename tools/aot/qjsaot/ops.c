@@ -5058,8 +5058,7 @@ static void e_emit_resume_exit(
       hexc[2 * q + 1] = hx[iv->g->digest[q] & 15];
     }
     hexc[32] = 0;
-    (void)qjs_aot_rx_request(hexc);
-    if (getenv("QJS_AOT_NORXDEP") == NULL) qjs_aot_region_dep(hex, hexc);   /* the resume entry of the callee must be in the unit whenever this body is: selection closes over it, and drops this body when the callee is gone */
+    (void)qjs_aot_rx_request(hexc);   /* the callee's resume entry: with its body, or on its own when the unit holds no body for it */
     for (i = 0; i < fn->ninsns; i++)
       if (fn->insns[i].inlg == chain[lvl] + 1) gd = &fn->insns[i];
     if (gd == NULL) { e_fatal("a resumable copy has no guard instruction at its level", hex); free(lb); return; }

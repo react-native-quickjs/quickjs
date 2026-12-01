@@ -3520,6 +3520,18 @@ static void e_emit_regexps(const char *out, double cover) {
   free(path);
 }
 
+/* A function a compiled caller's resumable copy leaves through (its aot_rx_ entry was asked for) but which the unit holds no body for:
+   no member of its run of identical digests is emitted. The last of the run carries the entry. */
+static int rx_standalone(const JSAotGenFunc *funcs, int nfuncs, const char *sel, const EmitBuf *eb, int i) {
+  int j, k;
+  if (g_rx_need == NULL || !g_rx_need[i]) return 0;
+  if (i + 1 < nfuncs && memcmp(funcs[i].digest, funcs[i + 1].digest, 16) == 0) return 0;
+  for (j = i; j > 0 && memcmp(funcs[j - 1].digest, funcs[i].digest, 16) == 0; j--) {}
+  for (k = j; k <= i; k++)
+    if (sel[k] && eb[k].buf) return 0;
+  return 1;
+}
+
 int qjsaot_driver_main(int argc, char **argv) {
   JSRuntime *rt;
   JSContext *ctx;
@@ -4116,22 +4128,6 @@ int qjsaot_driver_main(int argc, char **argv) {
             fprintf(stderr, "qjsaot: QJS_AOT_SEL_RANGE: %ld functions selected before the range\n", total);
           }
         }
-        /* A function with no body (refused by e_fatal at emission, or never emitted) cannot be in the table: the closure rule above selects
-           callees by digest without asking, and the table, the forward declarations and the trampolines name only what has a body. */
-        for (i = 0; i < nfuncs; i++)
-          if (sel[i] && !eb[i].buf) sel[i] = 0;
-        /* a body whose exits name another function's resume or generic body (a region's expanded callees, a resumable copy's callee) cannot stay when that function is not in the unit
-           (not selected, no body, dropped by the budget): drop the body, which then runs through the engine */
-        {
-          int changed2 = 1;
-          while (changed2) {
-            changed2 = 0;
-            for (k = 0; k < g_rgdep_n && getenv("QJS_AOT_NORXDEP") == NULL; k++) {
-              int rj = find_unit(funcs, nfuncs, g_rgdep[k].root), cj = find_unit(funcs, nfuncs, g_rgdep[k].callee);
-              if (rj >= 0 && cj >= 0 && sel[rj] && (!sel[cj] || !eb[cj].buf)) { sel[rj] = 0; changed2 = 1; }
-            }
-          }
-        }
       }
       /* QJS_AOT_SEL_MODEL=1: what the selection costs by the profile, on stderr: the ops of the functions left to the interpreter, and the calls that cross
          between compiled and interpreted code (an edge with exactly one end selected; hits are the profile's call counts) */
@@ -4157,6 +4153,24 @@ int qjsaot_driver_main(int argc, char **argv) {
         fprintf(stderr, "model: dropped_ops=%llu all_ops=%llu cross_out=%llu cross_in=%llu all_calls=%llu\n", dropped_ops, all_ops, cross_out, cross_in, all_calls);
       }
       free(ops);
+    }
+    /* A function with no body (refused by e_fatal at emission, a body that is only a forward to the interpreter, never emitted) cannot
+       be in the table: the profile's closure rule selects callees by digest without asking, --all selects everything, and the table, the
+       forward declarations and the trampolines name only what has a body. Both rules hold in every selection mode: under --all a body
+       whose resumable copies call a callee's resume entry stayed when the callee's body was only a forward, and the unit did not compile. */
+    for (i = 0; i < nfuncs; i++)
+      if (sel[i] && !eb[i].buf) sel[i] = 0;
+    /* a body whose exits name another function's resume or generic body (a region's expanded callees, a resumable copy's callee) cannot stay when that function is not in the unit
+       (not selected, no body, dropped by the budget): drop the body, which then runs through the engine */
+    {
+      int changed2 = 1, k;
+      while (changed2) {
+        changed2 = 0;
+        for (k = 0; k < g_rgdep_n && getenv("QJS_AOT_NORXDEP") == NULL; k++) {
+          int rj = find_unit(funcs, nfuncs, g_rgdep[k].root), cj = find_unit(funcs, nfuncs, g_rgdep[k].callee);
+          if (rj >= 0 && cj >= 0 && sel[rj] && (!sel[cj] || !eb[cj].buf)) { sel[rj] = 0; changed2 = 1; }
+        }
+      }
     }
     for (i = 0; i < nfuncs; i++)
       if (sel[i]) cov_ops += prof_ops_of(g_prof, g_nprof, funcs[i].digest);
@@ -8341,6 +8355,14 @@ int qjsaot_driver_main(int argc, char **argv) {
           fprintf(f, "#define RG_RETSLOT_%s 1\n%sJSValue aot_nr_%s(JSContext *, JSRegRun *, JSObject *, JSValue, JSValue *, int, JSValue *);\n", hex, e_split_on() ? "__attribute__((visibility(\"hidden\"))) " : "static ", hex);
       }
     }
+    /* the resume entries of functions the unit holds no body for (see e_emit_resume_fn_interp) */
+    for (i = 0; i < nfuncs; i++) {
+      char hex[33];
+      if (!rx_standalone(funcs, nfuncs, sel, eb, i)) continue;
+      hex16(funcs[i].digest, hex);
+      fprintf(f, "%sJSValue aot_rx_%s(JSContext *, JSRegRun *, JSObject *, JSValue, JSValue *, const ENx *);\n",
+              e_split_on() ? "__attribute__((visibility(\"hidden\"))) " : "static ", hex);
+    }
     fprintf(f, "\n");
     /* The inline forms of the selected functions that have a native entry, before
        any caller. */
@@ -8425,6 +8447,27 @@ int qjsaot_driver_main(int argc, char **argv) {
       }
       actual_bytes += (long)eb[i].len;
       emitted++;
+    }
+    for (i = 0; i < nfuncs; i++) {
+      char hex[33];
+      if (!rx_standalone(funcs, nfuncs, sel, eb, i)) continue;
+      hex16(funcs[i].digest, hex);
+      if (split_dir != NULL) {
+        char path[4096];
+        FILE *pf;
+        snprintf(path, sizeof(path), "%s/x_%s.c", split_dir, hex);
+        pf = fopen(path, "w");
+        if (!pf) {
+          fprintf(stderr, "qjsaot: cannot write %s\n", path);
+          fclose(f);
+          return 2;
+        }
+        fprintf(pf, "#include \"quickjs-aot-rt.h\"\n#include \"u.h\"\n#ifndef E_TEXT\n#define E_TEXT __attribute__((section(\"aottext\")))\n#endif\n");
+        e_emit_resume_fn_interp(pf, &funcs[i], funcs[i].reg_count, hex);
+        fclose(pf);
+      } else {
+        e_emit_resume_fn_interp(f, &funcs[i], funcs[i].reg_count, hex);
+      }
     }
 
     if (split_dir != NULL) {

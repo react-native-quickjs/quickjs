@@ -280,6 +280,16 @@ void e_emit_resume_fn(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33]) {
   e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", -1);
 }
 
+/* The resume entry of a function the unit holds no body for (its body was only a forward to the interpreter, or it was not selected): the
+   frame it builds resumes in the interpreter (qjs_aot_deopt), which is what that function's generic body does when it has one. A caller
+   that inlined the function keeps its copies, which leave through this entry. */
+static int g_e_rx_interp;
+void e_emit_resume_fn_interp(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33]) {
+  g_e_rx_interp = 1;
+  e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", -1);
+  g_e_rx_interp = 0;
+}
+
 static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33], const char *prefix, int vslot) {
   char varsetup[256], varfill[256];
   const char *varbuf = vslot >= 0 ? "vb" : "NULL";
@@ -377,7 +387,7 @@ static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char
       "    for (k = 0; k < x->n; k++) AOT_REG(regs, x->offs[k]) = x->lv[k];\n"
       "    prev = *(JSRegRun **)(rt + QJS_AOT_OFF_RT_REGVM_CUR);\n"
       "    *(JSRegRun **)(rt + QJS_AOT_OFF_RT_REGVM_CUR) = (JSRegRun *)nf;\n"
-      "    ret = aot_g_%s(realm, (JSRegRun *)nf, regs, (uint32_t)x->pc);\n"
+      "    ret = %s%s(realm, (JSRegRun *)nf, regs, (uint32_t)x->pc%s);\n"
       "    *(JSRegRun **)(rt + QJS_AOT_OFF_RT_REGVM_CUR) = prev;\n"
       "%s"
       "    return ret;\n"
@@ -387,7 +397,8 @@ static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char
       e_nogeneric() && getenv("QJS_AOT_KO_GATEFRAME") == NULL && strcmp(prefix, "aot_nx_") == 0
           ? "    if (x->pc == 0 && x->n == 0) return qjs_aot_call_interp(ctx, co, this_obj, argv, argc);\n"
           : "",
-      g->pic_count > 0 ? "" : "0 && ", varbuf, flagstr, varfill, nregs, hex, release);
+      g->pic_count > 0 ? "" : "0 && ", varbuf, flagstr, varfill, nregs, g_e_rx_interp ? "qjs_aot_deopt" : "aot_g_",
+      g_e_rx_interp ? "" : hex, g_e_rx_interp ? ", QJS_AOT_NO_SITE" : "", release);
 }
 
 /* `aot_f_HEX` for a frameless function: the engine still enters through it with a

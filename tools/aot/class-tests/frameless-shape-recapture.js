@@ -1,6 +1,7 @@
 // A frameless body's group shapes are re-read from the cells after an exit at one of the group's sites: shapes met in a passing
-// phase do not make every later call exit until the function is switched off.
-// expect: fn=rd enters>0 exits>0 off=0
+// phase do not make every later call exit until the function is switched off. The profile sees every phase, so the body covers each
+// shape and takes no exit; what holds is that rd stays compiled (off=0) and the output equals the interpreter's.
+// expect: fn=rd enters>0 off=0
 // groups-shape. After warm-up the object's shape changes between two reads of o.x: a
 // callee adds a property (a new shape), a getter shadows nothing but the receiver set
 // changes, and a differently-shaped object arrives. Every read after a safepoint must
