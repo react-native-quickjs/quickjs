@@ -248,6 +248,7 @@ static int e_pm_flagged(unsigned id) { return g_pm_flag != NULL && id < (unsigne
 static void e_slot_off(char *out, size_t n, int g, int site);
 static int e_group_layout(int g);
 static int e_entry_skip(int g);
+static int e_group_recap(int g);
 static void e_group_test(
     char *out, size_t n, int skip, int cellskip, const char *recv, int g, int site, int write);
 static int emit_hit_result(
@@ -13268,9 +13269,11 @@ static void e_group_test(
   } else if (skip) {
     snprintf(out, n, "%s", cell);
   } else if (cellskip) {
-    snprintf(out, n, "q2_shape_ne(%s, gsh%d)", recv, g);
+    if (e_group_recap(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && !E_GRC%d(%s))", recv, g, g, recv);
+    else snprintf(out, n, "q2_shape_ne(%s, gsh%d)", recv, g);
   } else {
-    snprintf(out, n, "q2_shape_ne(%s, gsh%d) || %s", recv, g, cell);
+    if (e_group_recap(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && !E_GRC%d(%s)) || %s", recv, g, g, recv, cell);
+    else snprintf(out, n, "q2_shape_ne(%s, gsh%d) || %s", recv, g, cell);
   }
   if (skip)
     g_e_n_skip++;
@@ -16693,6 +16696,71 @@ static int e_emit_spec_body_pass(FILE *f, const Q2Func *fn, char hex[33]) {
    names for the static reads rather than locals, so they hold no register or stack slot across the
    body. The statics hold for the whole activation: another activation refills them only at a later
    cache epoch, and every read follows a test of the epoch. */
+
+/* A group whose shape the entry found unfilled (E_NO_SHAPE) may take it at its first access instead of exiting: the access fills the
+   group's cells for the object it met (qjs_aot_group_fill) and adopts its shape when every cell then says what the entry would have
+   required. Only a group of plain own reads whose shape the entry reads from the cells, with no method value cached from it: a
+   prototype read, a store or a cached method was validated at entry by more than the cells. QJS_AOT_NOGRECAP=1 turns it off. */
+static int e_site_atom_off(int site) {
+  int z, a;
+  for (z = 0; z < g_e_facts->nsites; z++)
+    if (g_e_facts->sites[z].site == site) {
+      const Q2Insn *in;
+      if (g_e_fn == NULL || g_e_facts->sites[z].insn < 0 || g_e_facts->sites[z].insn >= g_e_fn->ninsns) return -1;
+      in = &g_e_fn->insns[g_e_facts->sites[z].insn];
+      for (a = 0; a < in->narg; a++)
+        if (in->arg[a].kind == 'a') return in->arg[a].off;
+      return -1;
+    }
+  return -1;
+}
+static int e_group_recap(int g) {
+  const EGroup *gr;
+  int q, z;
+  if (g_e_inl || g_e_facts == NULL || g < 0 || g >= g_e_facts->ngroups || !g_e_group_used[g] || e_entry_skip(g) ||
+      e_group_layout(g) != 0 || e_group_ret(g) != 0 || getenv("QJS_AOT_NOGRECAP") != NULL)
+    return 0;
+  gr = &g_e_facts->groups[g];
+  if (gr->nsites <= 0) return 0;
+  for (q = 0; q < gr->nsites; q++) {
+    if (e_facts_site_proto(g_e_facts, gr->sites[q]) != 0 || e_mc_index(gr->sites[q]) >= 0 || e_site_atom_off(gr->sites[q]) < 0) return 0;
+    for (z = 0; z < g_e_facts->nsites; z++)
+      if (g_e_facts->sites[z].site == gr->sites[q] && g_e_facts->sites[z].write) return 0;
+  }
+  return 1;
+}
+static void e_group_recap_macro(FILE *f, int g) {
+  const EGroup *gr = &g_e_facts->groups[g];
+  int q, z;
+  fprintf(f, "#define E_GRC%d(r_) ({ int ok_ = 0;"
+             "  if (gsh%d == E_NO_SHAPE && JS_VALUE_GET_TAG(r_) == JS_TAG_OBJECT) {"
+             "    static const uint16_t s_[%d] = {", g, g, gr->nsites);
+  for (q = 0; q < gr->nsites; q++) fprintf(f, "%s%d", q ? ", " : "", gr->sites[q]);
+  fprintf(f, "};    static const uint32_t a_[%d] = {", gr->nsites);
+  for (q = 0; q < gr->nsites; q++) fprintf(f, "%s%du", q ? ", " : "", e_site_atom_off(gr->sites[q]));
+  fprintf(f, "};    const void *sh_ = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(r_) + QJS_AOT_OFF_JSOBJECT_SHAPE);"
+             "    qjs_aot_group_fill(ctx, %s, r_, s_, a_, %d);    ok_ = 1;",
+          g_e_fl ? "NULL, (struct JSFunctionBytecode *)cb" : "f, NULL", gr->nsites);
+  for (q = 0; q < gr->nsites; q++) {
+    int hot = 0, ks = e_site_const_slot_at(g, gr->sites[q], 0);
+    char ci[24];
+    for (z = 0; z < g_e_facts->nsites; z++)
+      if (g_e_facts->sites[z].site == gr->sites[q]) hot = g_e_facts->sites[z].hot;
+    e_cellidx(ci, sizeof(ci), gr->sites[q]);
+    fprintf(f, "    { const void *c_ = q2_cell_shape(pic, %s); if (%sc_ != sh_", ci, hot ? "" : "c_ != NULL && ");
+    if (ks >= 0) fprintf(f, " || q2_cell_off(pic, %s) != %uu * QJS_AOT_SIZEOF_JSPROPERTY", ci, (unsigned)ks);
+    fprintf(f, ") ok_ = 0; }");
+  }
+  fprintf(f, "    if (ok_) gsh%d = sh_;  } ok_; })\n", g);
+}
+static void e_grc_macros(FILE *f, int define) {
+  int g, ng = g_e_facts != NULL && g_e_group_used != NULL ? g_e_facts->ngroups : 0;
+  for (g = 0; g < ng; g++)
+    if (e_group_recap(g)) {
+      if (define) e_group_recap_macro(f, g);
+      else fprintf(f, "#undef E_GRC%d\n", g);
+    }
+}
 static int g_e_sm_stat, g_e_sm_on;
 static void e_sm_macros(FILE *f, int define) {
   int g, gk = 0, ng = g_e_facts != NULL ? g_e_facts->ngroups : 0;
@@ -17571,6 +17639,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   }
   g_e_sm_on = getenv("QJS_AOT_NOSTATICSH") == NULL && g_e_facts != NULL && g_e_group_used != NULL;
   if (g_e_sm_on) e_sm_macros(f, 1);
+  e_grc_macros(f, 1);
   if (g_e_fl && g_e_fl_calls && !g_e_inl) e_pure_emit_entry(f);
   /* Counted only now: everything that could refuse the entry has been passed, so
      this measures speculative bodies that ACTUALLY RAN. */
@@ -18432,6 +18501,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   fprintf(f, "    }\n");
   fprintf(f, "}\n");
   if (g_e_sm_on) e_sm_macros(f, 0);
+  e_grc_macros(f, 0);
   g_e_sm_on = 0;
     if (qjs_aot_rat_mode()) fputs("#line 1 \"NOFRAME\"\n", f);
   if ((osr_n > 0 || g_e_spec_fb) && !g_e_fl && !g_e_inl)

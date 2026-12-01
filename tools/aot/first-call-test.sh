@@ -8,7 +8,9 @@
 # `calls` makes two objects it keeps as their fields (never made), then loops over their fields: replaying the constructor needs its
 # add-transition cells, which only a construct had filled, so the call left at the first `new`. The generator is run with --all, so
 # the constructor, called only twice, is in the unit. The unit's counters must show
-# each entered with no exit, and the output must equal the interpreter's.
+# each entered with no exit and no exit site, and the output must equal the interpreter's. `math` also needs its cache fills not to
+# end the activation: a fill of an empty cell leaves the invalidation epoch the body tests (it continues), Math is made at entry, and
+# the group of Math reads takes its shape at the first read instead of exiting on the unfilled group.
 #
 # Usage: tools/aot/first-call-test.sh
 set -u
@@ -83,7 +85,10 @@ for fn in math calls; do
   st=$(grep -m1 "^unit-stats fn=$fn " "$O/stats.out")
   en=$(echo "$st" | sed -n 's/.* enters=\([0-9]*\).*/\1/p')
   ex=$(echo "$st" | sed -n 's/.* exits=\([0-9]*\).*/\1/p')
-  if [ "${en:-0}" -gt 0 ] && [ "${ex:-1}" -eq 0 ]; then
+  hx=$(echo "$st" | sed -n 's/.* hex=\([0-9a-f]*\).*/\1/p')
+  # an exit to the generic body that the exit counter leaves out (an epoch test after a fill) is a site of its own
+  xs=1; [ -n "$hx" ] && xs=$(grep -c "^unit-exit-site fn=$hx" "$O/stats.out")
+  if [ "${en:-0}" -gt 0 ] && [ "${ex:-1}" -eq 0 ] && [ "${xs:-1}" -eq 0 ]; then
     echo "PASS $fn entered with no exit ($st)"
   else
     echo "FAIL $fn: ${st:-never entered}"; grep "^unit-xt\|^unit-exit-site" "$O/stats.out" | head -5; fail=1
