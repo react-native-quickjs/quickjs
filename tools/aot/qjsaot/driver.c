@@ -3100,7 +3100,7 @@ static int e_bodies_have_fused_site(const EmitBuf *eb, const EmitBuf *inl, const
     if (!sel[i]) continue;
     if (eb[i].buf && eb[i].len && memmem(eb[i].buf, eb[i].len, "static Q2Fz fz_", 15) != NULL) return 1;
     /* a region that makes class instances on the heap makes them as nursery cells (q2_new_from_shape_cap under Q2_REGION_YOUNG) */
-    if (eb[i].buf && eb[i].len && getenv("QJS_AOT_REGION_NOYOUNG") == NULL && memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_cap(ctx, rgc_s_", 33) != NULL) return 1;
+    if (eb[i].buf && eb[i].len && getenv("QJS_AOT_REGION_NOYOUNG") == NULL && (memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_cap(ctx, rgc_s_", 33) != NULL || memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_k(ctx, rgc_s_", 31) != NULL)) return 1;
     if (inl && inl[i].buf && inl[i].len && memmem(inl[i].buf, inl[i].len, "static Q2Fz fz_", 15) != NULL) return 1;
   }
   return 0;
@@ -7160,6 +7160,29 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    }\n"
         "  }\n"
         "  return qjs_aot_new_from_shape_cap(ctx, shape, cap);\n"
+        "}\n"
+        "/* q2_new_from_shape_cap for a construct whose room the generator knows (kr, a constant at the call): the nursery class, the tables and the undefined fill are\n"
+        "   then constants (an unrolled fill); a shape whose room is another takes the general form */\n"
+        "static inline __attribute__((always_inline)) JSValue q2_new_from_shape_k(JSContext *ctx, void *shape, unsigned cap, unsigned kr)\n"
+        "{\n"
+        "  const unsigned char *sh = (const unsigned char *)shape;\n"
+        "  unsigned n = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT), size = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
+        "  if (__builtin_expect(cap <= n && ((size > n && size <= 8u) ? size : n) == kr && kr - 1u < 8u, 1)) {\n"
+        "    unsigned char *p;\n"
+        "    unsigned i;\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "    p = q2_yalloc(ctx, sh, kr);\n"
+        "    if (__builtin_expect(p == 0, 0))\n"
+        "#endif\n"
+        "    p = q2_alloc_plain(ctx, sh, kr);\n"
+        "    if (__builtin_expect(p != 0, 1)) {\n"
+        "      JSValue *pr = (JSValue *)(p + QJS_AOT_OFF_OBJECT_U);\n"
+        "      for (i = 0; i < kr; i++) pr[i] = JS_UNDEFINED;\n"
+        "      return JS_MKPTR(JS_TAG_OBJECT, p);\n"
+        "    }\n"
+        "    return qjs_aot_new_from_shape_cap(ctx, shape, cap);\n"
+        "  }\n"
+        "  return q2_new_from_shape_cap(ctx, shape, cap);\n"
         "}\n"
         "");
     /* The cache-block (old-form) constructor fill, for builds with the nursery: the nursery's refusal (paused window, class not ready, region exhausted) goes

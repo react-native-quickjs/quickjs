@@ -4006,8 +4006,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             {
               /* the fields the class's objects gain after the construction walk (stores in the code that fills them) get room in the object, so that their adds are made in place:
                  a property array that has to grow is the engine's to grow, and the add leaves the region */
-              fprintf(o, "        { JSValue t_ = %s(ctx, rgc_s_%s_%d, %du);\n"
-                         "          if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n", getenv("QJS_AOT_NOINLALLOC") == NULL ? "q2_new_from_shape_cap" : "qjs_aot_new_from_shape_cap", c->hex, ki, rg_cons_cap(K), xl, rel_, ki);
+              /* the room the engine's shape reaches (rg_stack_room) is passed as a constant: the allocation's fill is then unrolled (another room takes the general form) */
+              char kr_[24] = "";
+              if (getenv("QJS_AOT_NOINLALLOC") == NULL && getenv("QJS_AOT_REGION_NOKROOM") == NULL) snprintf(kr_, sizeof kr_, ", %uu", rg_stack_room(K));
+              fprintf(o, "        { JSValue t_ = %s(ctx, rgc_s_%s_%d, %du%s);\n"
+                         "          if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n",
+                      getenv("QJS_AOT_NOINLALLOC") != NULL ? "qjs_aot_new_from_shape_cap" : kr_[0] ? "q2_new_from_shape_k" : "q2_new_from_shape_cap", c->hex, ki, rg_cons_cap(K), kr_, xl, rel_, ki);
             }
             else if (c->emit) {
               fprintf(o, "        { JSValue t_; int rc_ = qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(rgc_f_%s_%d), &t_, %du);\n"
