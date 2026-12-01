@@ -17027,14 +17027,18 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     /* the gate: the function is not used from now on (the engine drops its binding) and this call is made in the interpreter */
     fprintf(
         f,
-        "    if (__builtin_expect(e_gate[%d], 0))\n"
-        "        return qjs_aot_gated_call(ctx_in, co, this_obj, argv, argc);\n",
+        "    if (__builtin_expect(e_gate[%d], 0)) {\n"
+        "        E_REC_DROP(ctx_in, rec_);\n"
+        "        return qjs_aot_gated_call(ctx_in, co, this_obj, argv, argc);\n"
+        "    }\n",
         fi);
   else if (g_e_fl)
     fprintf(
         f,
-        "    if (__builtin_expect(e_gate[%d], 0))\n"
-        "        return %s;\n",
+        "    if (__builtin_expect(e_gate[%d], 0)) {\n"
+        "        E_REC_DROP(ctx_in, rec_);\n"
+        "        return %s;\n"
+        "    }\n",
         fi, gen0);
   else if (osr_n > 0) {
     int h;
@@ -17053,8 +17057,10 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     /* the constant globals this body reads are validated before its first run, and a broken fact word hands the call to the cold path */
     fprintf(
         f,
-        "    if (__builtin_expect(!q2_kw[%d], 0))\n"
-        "        return q2_kentry(ctx_in, %d, aot_e_%s, caller_f, co, this_obj, argv, argc, %d);\n",
+        "    if (__builtin_expect(!q2_kw[%d], 0)) {\n"
+        "        E_REC_DROP(ctx_in, rec_);\n"
+        "        return q2_kentry(ctx_in, %d, aot_e_%s, caller_f, co, this_obj, argv, argc, %d);\n"
+        "    }\n",
         fi, fi, hex, g_e_kfast ? (e_pic_sites(fn) > 0) : e_pic_sites(fn) > 0 && getenv("QJS_AOT_NOPICDEFER") == NULL && getenv("QJS_AOT_NOSTATICSH") == NULL ? 0 : (e_pic_sites(fn) > 0));
   /* The index must be inside the switch-off arrays; the generator sized them from the
      function count, so this can only fail if the two disagree. */

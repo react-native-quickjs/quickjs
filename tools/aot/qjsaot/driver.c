@@ -5212,6 +5212,15 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#define E_FL_PUSH(c_, r_) (E_FL_TOP(c_) = &(r_))\n"
         "#define E_FL_POP(c_, r_) (E_FL_TOP(c_) = (r_).prev)\n"
         "#endif\n"
+        /* A frameless body that hands its whole call to the interpreter at entry (the gate, the first run's fact check) drops its
+           activation record first, as an exit does: the interpreter's frame stands for the call, and the record would list it twice. */
+        "#if defined(QJS_AOT_RAT)\n"
+        "#define E_REC_DROP(c_, r_) ((void)(r_))\n"
+        "#elif defined(QJS_AOT_RECSCAN)\n"
+        "#define E_REC_DROP(c_, r_) do { if ((r_) != NULL) *(JSAotFlRec *volatile *)&((JSAotFlRec *)(r_))->prev = NULL; } while (0)\n"
+        "#else\n"
+        "#define E_REC_DROP(c_, r_) do { if ((r_) != NULL && (r_)->linked) { E_FL_TOP(c_) = (r_)->prev; ((JSAotFlRec *)(r_))->linked = 0; } } while (0)\n"
+        "#endif\n"
         "static inline __attribute__((always_inline)) uintptr_t q2_sp_(void)\n"
         "{ uintptr_t s_; __asm__ volatile(\"mov %%%%rsp, %0\" : \"=r\"(s_)); return s_; }\n"
         "#define E_RLINK(rec_) ((void)0)\n"
