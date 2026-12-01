@@ -4973,8 +4973,8 @@ static int sr_lend_ok(RSR *s, int j, int idx, int n, int kidx, int v) {
 /* An edge where the object may be moved to the heap instead of being an escape: the block runs rarely against the construct (a quarter or less of its count in the profile). The
    value must also be dead after the edge (checked once the whole object is known). */
 unsigned long long qjs_aot_prof_pc_count(const uint8_t dg[16], int pc);
-/* a moved object costs more than a heap one: only a place the profile reaches 1 in this many times as often as the object is made */
-static unsigned long long sr_mat_ratio(void) { const char *e = getenv("QJS_AOT_REGION_MATRATIO"); return e != NULL ? (unsigned long long)atoi(e) : 8ull; }
+/* a moved object costs about a heap one plus the copy: a place the profile reaches a quarter of the times the object is made or less (raytrace's closest-hit `best = info`, 22%) */
+static unsigned long long sr_mat_ratio(void) { const char *e = getenv("QJS_AOT_REGION_MATRATIO"); return e != NULL ? (unsigned long long)atoi(e) : 4ull; }
 static int sr_accum_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_ACCUM") != NULL && getenv("QJS_AOT_REGION_NOACCUM") == NULL; return v; }
 /* The accumulator a move assigns into: a stack object of the root that the root returns, whose value the move's result joins (it flows over an edge into a parameter the accumulator reaches), with
    none of the accumulator's values used after the move. -1 when there is none. */
@@ -5012,6 +5012,23 @@ static int sr_acc_target(RSR *s, RInst *A, int n, int idx) {
   return -1;
 }
 static int g_sr_nomat;   /* set during a walk that may not use the moves to the heap */
+/* Whether value `pv` is a parameter of the successor that a move on an edge (`mat`: kind 0, block, successor, the value moved) feeds with the moved value: the edge
+   passes the heap object there (the migration rewrites the argument), so a use of the parameter after the edge sees the heap object, not the stack one. */
+static int sr_mat_param(const Q2Func *fn, const int mat[5], int pv) {
+  const Q2Block *B;
+  const Q2Block *S;
+  int k, sb;
+  if (mat[1] != 0 || getenv("QJS_AOT_REGION_NOMATPARAM") != NULL) return 0;
+  if (mat[2] < 0 || mat[2] >= fn->nblocks) return 0;
+  B = &fn->blocks[mat[2]];
+  if (mat[3] < 0 || mat[3] >= B->nsucc) return 0;
+  sb = B->succ_block[mat[3]];
+  if (sb < 0 || sb >= fn->nblocks || B->edge_arg == NULL || B->edge_arg[mat[3]] == NULL) return 0;
+  S = &fn->blocks[sb];
+  for (k = 0; k < S->nparams && k < B->nedge_args[mat[3]]; k++)
+    if ((int)S->param_val[k] == pv && (int)B->edge_arg[mat[3]][k] == mat[4]) return 1;
+  return 0;
+}
 static int sr_mat_edge(RSR *s, RInst *A, int n, int b, int sidx, int v) {
   const Q2Func *fn = &A->q;
   const Q2Block *B = &fn->blocks[b];
@@ -5039,6 +5056,14 @@ static int sr_mat_move(RSR *s, RInst *A, int n, int idx) {
   if (q == s->nok || in->ndef < 1) return 0;
   if (g_sr_nomat || getenv("QJS_AOT_REGION_NOMAT") != NULL || A->g == NULL || s->nmat >= 4 || A->ool) return 0;
   cb = qjs_aot_prof_pc_count(A->g->digest, in->pc);
+  if (cb == 0 && getenv("QJS_AOT_REGION_NOMOVEBLK") == NULL) {
+    /* a register move has no count of its own (the profile counts the instructions that record): the block it sits in runs as often, so its last instruction's count is the move's */
+    int b_;
+    for (b_ = 0; b_ < fn->nblocks; b_++) {
+      const Q2Block *B_ = &fn->blocks[b_];
+      if (idx >= B_->first_insn && idx < B_->first_insn + B_->ninsns && B_->ninsns > 0) { cb = qjs_aot_prof_pc_count(A->g->digest, fn->insns[B_->first_insn + B_->ninsns - 1].pc); break; }
+    }
+  }
   cc = s->okcnt[q];
   acc = sr_acc_target(s, A, n, idx);
   if (cb == 0 || cc == 0 || (acc < 0 && cb * sr_mat_ratio() > cc)) return 0;   /* a place the profile never ran is cold code (an exit), its frequency unknown */
@@ -5780,8 +5805,9 @@ static void rg_sr_decide(RCtx *c) {
           const Q2Func *fq = &c->in[s.mat[m][0]]->q;
           int from = s.mat[m][1] == 1 ? s.mat[m][2] + 1 : fq->blocks[fq->blocks[s.mat[m][2]].succ_block[s.mat[m][3]]].first_insn;
           for (w = 0; ok && w < s.nvis; w++)
-            if (s.vis[w][0] == s.mat[m][0] && rg_live_walk(fq, from, (Q2ValueId)s.vis[w][1], -1)) { ok = 0; if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "stackobj: root %.8s cons %d value %d is used after the place that moves it\n", c->hex, ki, s.vis[w][1]); }
-          if (!ok && K->rslot && !tried_nomat) { tried_nomat = 1; goto sr_again; }   /* a call result: followed to its uses instead of moved at a rare edge */
+            if (s.vis[w][0] == s.mat[m][0] && !sr_mat_param(fq, s.mat[m], s.vis[w][1]) && rg_live_walk(fq, from, (Q2ValueId)s.vis[w][1], -1)) { ok = 0; if (getenv("QJS_AOT_REGION_WHY")) { const Q2Value *vv_ = &fq->values[s.vis[w][1]]; char rn_[32] = "param"; if (vv_->insn >= 0) e_rop_name(fq->insns[vv_->insn].rop, rn_, sizeof(rn_));
+              fprintf(stderr, "stackobj: root %.8s cons %d value %d (%s, block %d, param %d, reg %d) is used after the place that moves it (mat kind %d block %d succ %d value %d)\n", c->hex, ki, s.vis[w][1], rn_, vv_->block, vv_->param_of, vv_->reg, s.mat[m][1], s.mat[m][2], s.mat[m][3], s.mat[m][4]); } }
+          if (!ok && !tried_nomat && getenv("QJS_AOT_REGION_NORETRYNOMAT") == NULL) { tried_nomat = 1; goto sr_again; }   /* the moves the profile chose leave a use of the moved object (a loop variable a rare back edge would move): followed to its uses instead, no move */
         }
       }
       if (ok && s.retmat) {
