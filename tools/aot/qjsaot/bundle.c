@@ -616,12 +616,37 @@ static int builtin_site(const char *what, const char *name) {
 }
 
 
+/* Whether another live instance of `fn` has something at the point `node` names in the current instance (its `this`, or one of its values): the profile counts
+   an instruction per function, not per instance, so the run that executed it may have been that instance's. */
+static int seal_other_has(int node, int fn) {
+  const BInst *C;
+  int j, off = -1;
+  if (g_cur_inst < 0 || g_cur_inst >= R->nin) return 0;
+  C = &R->in[g_cur_inst];
+  if (C->fn != fn) return 0;
+  if (node != C->thisn) {
+    if (node < C->base || node >= C->base + g_bfn[fn].q.nvalues) return 0;
+    off = node - C->base;
+  }
+  for (j = 0; j < R->nin; j++) {
+    const BInst *O = &R->in[j];
+    int on;
+    if (j == g_cur_inst || !O->live || O->fn != fn) continue;
+    on = off < 0 ? O->thisn : O->base + off;
+    if (R->nd[on].cls != 0 || bs_count(&R->nd[on].pts) != 0) return 1;
+  }
+  return 0;
+}
+
 /* The profile as a soundness oracle: an instruction the profiled run executed whose receiver set is EMPTY lost a flow in the analysis (an object was there). In the sealing rounds (after the
-   fixpoint) such a receiver becomes unknown (top), never "no sites". Primitive-only receivers (a class but no sites) are left alone. */
+   fixpoint) such a receiver becomes unknown (top), never "no sites". Primitive-only receivers (a class but no sites) are left alone. The profile's count is per function: when another
+   live instance of the function has a receiver there (a class constructor's own instance next to the instances each `new` site makes), that instance can have made the count, so
+   the empty one is not a lost flow. Sealing it would make `this` unknown, and every object the constructor stores into `this` would escape, by how the profile's sampling fell. */
 static void seal_recv(int node, int fn, int pc) {
   if (!R->seal || !R->pts || node < 0 || node == R->sink_node) return;
   if (R->nd[node].cls != 0 || bs_count(&R->nd[node].pts) != 0) return;
   if (fn < 0 || !g_bfn[fn].g || qjs_aot_prof_pc_count(g_bfn[fn].g->digest, pc) == 0) return;
+  if (getenv("QJS_AOT_BUNDLE_SEALANY") == NULL && seal_other_has(node, fn)) return;
   nd_cls(node, K_UNK); nd_site(node, 0);
   R->nseal++; R->changed = 1;
 }
