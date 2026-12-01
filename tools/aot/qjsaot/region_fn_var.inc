@@ -510,6 +510,17 @@ static void rg_ty_decide(RCtx *c) {
           uint8_t nr = I->ty[in->use[0]] == RT_F64 ? I->rw[in->use[0]] : 0;
           if (nr != I->rw[in->def[0]]) { I->rw[in->def[0]] = nr; changed = 1; }
         }
+        /* an inlined callee's argument is the parent's value: raw when that is */
+        if ((in->rop == ROP_get_arg || in->rop == ROP_get_arg2) && I->id != 0 && getenv("QJS_AOT_REGION_NOARGRAW") == NULL) {
+          int d_;
+          for (d_ = 0; d_ < in->ndef && d_ < 2; d_++) {
+            int dv_ = (int)in->def[d_], s0_ = d_ == 0 ? (in->narg > 1 ? (int)in->arg[1].val : 0) : (in->narg > 3 ? (int)in->arg[3].val : -1), pi_, pv_;
+            uint8_t nr = 0;
+            if (dv_ < 0 || dv_ >= fn->nvalues || I->ty[dv_] != RT_F64) continue;
+            if (s0_ >= 0 && s0_ < I->nargs && rg_ty_parse(c, I->arg[s0_], &pi_, &pv_) && c->in[pi_] != NULL && c->in[pi_]->rw != NULL && rg_tyof(c->in[pi_], pv_) == RT_F64) nr = c->in[pi_]->rw[pv_];
+            if (nr != I->rw[dv_]) { I->rw[dv_] = nr; changed = 1; }
+          }
+        }
       }
       for (b = 0; b < fn->nblocks; b++) {
         const Q2Block *B = &fn->blocks[b];
@@ -536,6 +547,9 @@ static void rg_ty_macro(FILE *o, const RInst *I, int v) {
   if (t == RT_F64 && rg_f64_knob("QJS_AOT_REGION_F64BOXINT"))
     /* the vkit knock-out: the boxed view of a double is an int cast when the run sets the twin (no -0, no fraction) */
     fprintf(o, "#define %sv%d (" RG_KN("BOXINT") " ? JS_MKVAL(JS_TAG_INT, (int32_t)%sd%d) : qjs_aot_box_num(%sd%d, qjs_aot_fitsi(%sd%d)))\n", I->pfx, v, I->pfx, v, I->pfx, v, I->pfx, v);
+  else if (t == RT_F64 && I->rw != NULL && I->rw[v] && getenv("QJS_AOT_REGION_NORAWBOX") == NULL)
+    /* a double made by + - * neg inc dec (or a move / phi of only such values): the engine keeps it a double, so its boxed view is the double, with no int-fit test */
+    fprintf(o, "#define %sv%d (__JS_NewFloat64(%sd%d))\n", I->pfx, v, I->pfx, v);
   else if (t == RT_F64) fprintf(o, "#define %sv%d (qjs_aot_box_num(%sd%d, qjs_aot_fitsi(%sd%d)))\n", I->pfx, v, I->pfx, v, I->pfx, v);
   else if (t == RT_I32) fprintf(o, "#define %sv%d (JS_MKVAL(JS_TAG_INT, %si%d))\n", I->pfx, v, I->pfx, v);
 }
