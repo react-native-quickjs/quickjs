@@ -10502,15 +10502,19 @@ static int emit_inl_sel(
 
 /* The construct of an object that is never made (see Q2VWeb): the constructor must be the one the
    web was planned for, and the engine's own caches must say that constructing it stores each
-   field with no side effect. A miss leaves to the construct itself. The object is a name only. */
+   field with no side effect. Caches a fresh process has not filled yet (no construct of it ran) are
+   filled from the constructor's code (qjs_aot_ctor_prime). A miss leaves to the construct itself.
+   The object is a name only. */
 static int emit_virt_def(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int have_types) {
   const Q2VWeb *vw = &fn->vweb[in->vweb - 1];
   char callee[33], cexp[64];
-  int cc, q, dreg;
+  int cc, q, dreg, primable = 1;
   Q2ValueId cv, dv;
   static const char *const hx = "0123456789abcdef";
   if (!have_types || t == NULL || cur == NULL || in->ndef < 1 || in->narg < 2) return 0;
+  for (q = 0; q < vw->nfields; q++)
+    if (vw->aoff[q] < 0) primable = 0;   /* a field whose name the constructor's code does not hold at a known place */
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues || t->lb[dv] != E_LB_TAG) return 0;
   dreg = fn->values[dv].reg;
@@ -10537,6 +10541,8 @@ static int emit_virt_def(
       "    { static const uint16_t sites_[%d] = {",
       callee, e_cc_fnv(fn, in, cexp, callee), cexp, callee, e_cc_ixv(fn, in, cexp, callee), in->pc, vw->nfields);
   for (q = 0; q < vw->nfields; q++) fprintf(f, "%s%d", q ? ", " : "", vw->site[q]);
+  fprintf(f, "};\n      static const uint32_t aoffs_[%d] = {", vw->nfields);
+  for (q = 0; q < vw->nfields; q++) fprintf(f, "%s%du", q ? ", " : "", vw->aoff[q] >= 0 ? vw->aoff[q] : 0);
   fprintf(
       f,
       "};\n"
@@ -10549,14 +10555,16 @@ static int emit_virt_def(
       "                              QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH) != cc_.sfe ||\n"
       "          JS_VALUE_GET_PTR(*(const JSValue *)(*(const unsigned char *const *)(co_ + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
       "                                              (size_t)cc_.slot * QJS_AOT_SIZEOF_JSPROPERTY)) != cc_.proto, 0))\n"
-      "        if (!qjs_aot_ctor_replayable(ctx, (JSObject *)co_, sites_, %d, &cc_)) E_GOTO(vx, %d);\n"
+      "        if (!qjs_aot_ctor_replayable(ctx, (JSObject *)co_, sites_, %d, &cc_) &&\n"
+      "            (!%s(ctx, (JSObject *)co_, sites_, aoffs_, %d) ||\n"
+      "             !qjs_aot_ctor_replayable(ctx, (JSObject *)co_, sites_, %d, &cc_))) E_GOTO(vx, %d);\n"
       "      if (__builtin_expect(vsh%d != NULL && vsh%d != cc_.final_shape, 0)) E_GOTO(vx, %d);\n"
       "      vsh%d = cc_.final_shape; }\n"
       "#else\n"
       "    E_GOTO(vx, %d);\n"
       "#endif\n"
       "    v%u = JS_UNDEFINED;\n",
-      cexp, vw->nfields, in->pc, in->vweb, in->vweb, in->pc, in->vweb, in->pc, (unsigned)dv);
+      cexp, vw->nfields, primable ? "qjs_aot_ctor_prime" : "0 && qjs_aot_ctor_prime", vw->nfields, vw->nfields, in->pc, in->vweb, in->vweb, in->pc, in->vweb, in->pc, (unsigned)dv);
   cur[dreg] = dv;
   g_e_miss_exit_seen = 1;
   return 1;
