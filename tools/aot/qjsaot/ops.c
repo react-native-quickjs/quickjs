@@ -19113,6 +19113,20 @@ static int e_emit_inline_body_v(
     snprintf(why, whyn, "%d instructions", fn->ninsns);
     return 0;
   }
+  /* No loop: a callee's loop gains nothing from running in its caller (the loop pays for the call many times over), and a copy runs it
+     with the caller's register pressure: a caller holding several copies (one call site reaching many functions) ran the loops slower
+     than the callee's own body. QJS_AOT_INL_LOOPS=1 copies them as before. */
+  if (getenv("QJS_AOT_INL_LOOPS") == NULL) {
+    int lb, sx;
+    for (lb = 0; lb < fn->nblocks; lb++)
+      for (sx = 0; sx < fn->blocks[lb].nsucc && sx < 2; sx++) {
+        int sb = fn->blocks[lb].succ_block[sx];
+        if (sb >= 0 && sb < fn->nblocks && q2_is_back_edge(fn, lb, sb)) {
+          snprintf(why, whyn, "a loop");
+          return 0;
+        }
+      }
+  }
   for (i = 0; i < fn->ninsns; i++) {
     const Q2Insn *in = &fn->insns[i];
     char nm[64];
