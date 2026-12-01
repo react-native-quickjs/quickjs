@@ -6480,8 +6480,14 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
              "  RG_SKF_(0) RG_SKF_(1) RG_SKF_(2) RG_SKF_(3) RG_SKF_(4) RG_SKF_(5) RG_SKF_(6) RG_SKF_(7)\n"
              "  { int *rc_ = (int *)((uint8_t *)*shp_ - QJS_AOT_RC_BACK);\n"
              "    if (__builtin_expect(*rc_ > 1, 1)) { --*rc_; *shp_ = NULL; } else qjs_aot_stack_release_m(ctx, v, 0u); }\n}\n#undef RG_SKF_\n"
-             "static inline __attribute__((always_inline)) void rg_img_copy(uint64_t *d, const uint64_t *img, unsigned nw)\n{\n"
-             "  memcpy(d, img, (size_t)nw * 8);\n  d[1] = d[2] = (uint64_t)(uintptr_t)(d + 1);\n  d[RG_IMGPW] = (uint64_t)((uintptr_t)d + RG_IMGPU);\n}\n#endif\n");
+             "static inline __attribute__((always_inline)) void rg_img_fix(uint64_t *d)\n{\n"
+             "  d[1] = d[2] = (uint64_t)(uintptr_t)(d + 1);\n  d[RG_IMGPW] = (uint64_t)((uintptr_t)d + RG_IMGPU);\n}\n"
+             "/* the copy is made in line, in constant pieces of at most 128 bytes (the width is a constant at every use), which the compiler makes vector moves: a library call or a\n"
+             "   string move costs more than the dozen-odd moves */\n"
+             "#define RG_IMGC_(n_, k_) if ((n_) > 16u * (k_)) memcpy(dd_ + 16u * (k_), is_ + 16u * (k_), ((n_) - 16u * (k_) < 16u ? (n_) - 16u * (k_) : 16u) * 8u);\n"
+             "#define rg_img_copy(d_, img_, nw_) do { uint64_t *dd_ = (d_); const uint64_t *is_ = (img_); _Static_assert((nw_) <= 64u, \"the image fits four pieces\"); "
+             "RG_IMGC_(nw_, 0) RG_IMGC_(nw_, 1) RG_IMGC_(nw_, 2) RG_IMGC_(nw_, 3) rg_img_fix(dd_); } while (0)\n"
+             "#endif\n");
   fprintf(o, "#ifndef RG_EQV_T\n#define RG_EQV_T 1\n/* a == b (strict: ===) when the tags decide it with no code run: 1 with the answer, 0 to leave */\n");
   fprintf(o, "static inline __attribute__((always_inline)) int rg_eqv(JSValue a, JSValue b, int strict, int *out)\n{\n  int ta = JS_VALUE_GET_TAG(a), tb = JS_VALUE_GET_TAG(b);\n");
   fprintf(o, "  int na = ta == JS_TAG_NULL || ta == JS_TAG_UNDEFINED, nb = tb == JS_TAG_NULL || tb == JS_TAG_UNDEFINED;\n");
