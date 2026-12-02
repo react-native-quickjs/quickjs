@@ -10975,6 +10975,9 @@ static int emit_copy_real_call(
     fprintf(f, "      if (JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n");
   } else {
     fprintf(f, "      if (JS_VALUE_HAS_REF_COUNT(_o)) qjs_aot_set_reg_p(ctx, rfr_, %d, _o);\n      else AOT_SET_B(ctx, rfr_, %d, _o);\n", off, off);
+    /* A way out right after the call reads the result from the copy's own frame (`fr` here), as for any register the call wrote:
+       the same value, whose reference the body's frame holds. */
+    fprintf(f, "      AOT_REG(fr, %d) = _o;\n", off);
     fprintf(f, "      v%u = _o;\n", (unsigned)dv);
     cur[dreg] = dv;
   }

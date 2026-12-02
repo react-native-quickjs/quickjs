@@ -1859,6 +1859,8 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           m->rop = ROP_move;
           m->pc = d.pc + q;
           m->next = q + 1 == pairs ? d.next : d.pc + q + 1;
+          m->opc = s.pc;
+          m->onext = s.next;
           m->bpc = m->pc;
           m->ppc = m->pc;
           m->xpc = iv->call_pc;
@@ -1959,6 +1961,9 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         memset(m, 0, sizeof(*m));
         m->pc = d.pc;
         m->next = d.pc + 1;
+        /* the callee's return: a way out here resumes the callee at it, not at its start */
+        m->opc = s.pc;
+        m->onext = s.next;
         m->bpc = m->pc;
         m->ppc = m->pc;
         m->xpc = iv->call_pc;
