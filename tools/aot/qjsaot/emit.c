@@ -466,7 +466,8 @@ static int e_inline_typed_ok(const Q2Func *fn) {
     /* a forwarded load is a copy of a value already held: no access, nothing to miss */
     if (facts.fwd != NULL && facts.fwd[i] != Q2_NO_VALUE) continue;
     /* a field read of a copy has to be a grouped access whose miss exits */
-    if (in->op == Q2_OP_GET_FIELD && !facts.miss_exits[i] && !e_copy_arm_this_read(fn, in) && !e_copy_tbl_read(fn, in)) {
+    if (in->op == Q2_OP_GET_FIELD && !facts.miss_exits[i] && !e_copy_arm_this_read(fn, in) && !e_copy_tbl_read(fn, in) &&
+        !e_copy_tbl_chain(fn, in)) {
       if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: field read at clone pc %d (orig %d) is not a grouped exit\n", in->pc, in->opc);
       ok = 0;
       continue;
@@ -482,7 +483,7 @@ static int e_inline_typed_ok(const Q2Func *fn) {
       int sa;
       for (sa = 0; sa < in->narg; sa++)
         if (in->arg[sa].kind == 's' && (unsigned)in->arg[sa].val != 0xffff && e_facts_site_poly(&facts, (int)in->arg[sa].val) &&
-            !e_copy_arm_this_read(fn, in) && !e_copy_tbl_read(fn, in) && getenv("QJS_AOT_POLYFIELD") == NULL) {
+            !e_copy_arm_this_read(fn, in) && !e_copy_tbl_read(fn, in) && !e_copy_tbl_chain(fn, in) && getenv("QJS_AOT_POLYFIELD") == NULL) {
           if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: polymorphic field access at clone pc %d\n", in->pc);
           ok = 0;
         }

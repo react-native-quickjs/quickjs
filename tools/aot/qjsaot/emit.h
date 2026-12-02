@@ -73,6 +73,7 @@ void e_emit_frameless_exit_fn(FILE *f, const struct Q2Func *fn, char hex[33]);
 int e_copy_resumable(const struct Q2Func *fn, int k);
 struct Q2Insn;
 int e_copy_tbl_read(const struct Q2Func *fn, const struct Q2Insn *in);
+int e_copy_tbl_chain(const struct Q2Func *fn, const struct Q2Insn *in);
 int e_copy_arm_this_read(const struct Q2Func *fn, const struct Q2Insn *in);
 void e_emit_resume_fn(FILE *f, const struct JSAotGenFunc *g, int nregs, char hex[33]);
 void e_emit_resume_fn_interp(FILE *f, const struct JSAotGenFunc *g, int nregs, char hex[33]);

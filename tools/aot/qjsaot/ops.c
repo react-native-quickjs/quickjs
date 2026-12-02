@@ -2979,6 +2979,17 @@ int e_copy_tbl_read(const Q2Func *fn, const Q2Insn *in) {
   return in->own > 0 && in->op == Q2_OP_GET_FIELD && (in->rop == ROP_get_field || in->rop == ROP_get_field_own || in->rop == ROP_get_field2) &&
          in->narg >= 4 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_COPYTBL") != NULL;
 }
+/* A chained read of a copy (`this.task.run`) that no pair of cache groups serves: each link is read through the unit's tables, an own
+   field by shape -> slot and anything else (a method on a prototype) by shape -> value, and a miss of either leaves at the read. */
+int e_copy_tbl_chain(const Q2Func *fn, const Q2Insn *in) {
+  /* the tables serve objects: a first link the profile saw hold anything else (a string's method) would miss every time */
+  if (in->ndef >= 1 && in->def[0] < (Q2ValueId)fn->nvalues && fn->values[in->def[0]].has_prof &&
+      (fn->values[in->def[0]].ptypes & ~Q2_T_OBJ) != 0)
+    return 0;
+  return in->own > 0 && in->op == Q2_OP_GET_FIELD && (in->rop == ROP_get_field_chain || in->rop == ROP_get_field_chain_own) && in->narg >= 8 &&
+         in->arg[2].kind == 'a' && in->arg[2].off >= 0 && in->arg[6].kind == 'a' && in->arg[6].off >= 0 && in->arg[3].kind == 's' &&
+         in->arg[7].kind == 's' && getenv("QJS_AOT_COPYTBLCHAIN") != NULL;
+}
 static int e_lmt_site(const Q2Insn *in, int fvlb) {
   /* A frameless body's entry validates the cells of every grouped site, which a method called on receivers of several shapes fails at each call: opt-in only. */
   if (g_e_fl) {
@@ -12205,6 +12216,36 @@ static int emit_typed_field_chain(
     if (g1 >= 0 && g2 >= 0)
       return emit_group_chain(
           f, fn, in, t, cur, g1, s1, g2, s2, rv, d0v, d1v, d0reg, d1reg);
+    if (e_copy_tbl_chain(fn, in) && g_e_facts != NULL && !g_e_facts->miss_exits[e_insn_idx(fn, in)] && t->lb[d1v] == E_LB_TAG) {
+      int ik = in->own - 1, l;
+      e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+      e_group_exit_stub(f, in, cur, rv);
+      fprintf(f, "    { JSValue _c0, _c1; uint32_t _o; const void *_pe;\n");
+      fprintf(f, "      if (Q2_FORCE_MISS) E_GOTO(vx, %d);\n", in->pc);
+      for (l = 0; l < 2; l++) {
+        /* link 1 reads the receiver, link 2 the first link's value; neither is written to a register before both hit */
+        const char *rcv = l == 0 ? NULL : "_c0", *out = l == 0 ? "_c0" : "_c1";
+        char rb[24];
+        if (rcv == NULL) {
+          snprintf(rb, sizeof(rb), "v%u", (unsigned)rv);
+          rcv = rb;
+        }
+        fprintf(
+            f,
+            "      { static Q2Slt cslt_%d_%d; static Q2Lmt clmt_%d_%d;\n"
+            "        if (__builtin_expect(q2_slt_off(ctx, &cslt_%d_%d, %s, qjs_aot_ld_u32(icode_%d + %d), &_o), 1)) %s = *q2_slotp(%s, _o);\n"
+            "        else if (!q2_lmt_hit(ctx, &clmt_%d_%d, %s, qjs_aot_ld_u32(icode_%d + %d), &%s, &_pe)) E_GOTO(vx, %d); }\n",
+            in->pc, l, in->pc, l, in->pc, l, rcv, ik, in->arg[l == 0 ? 2 : 6].off, out, rcv, in->pc, l, rcv, ik,
+            in->arg[l == 0 ? 2 : 6].off, out, in->pc);
+      }
+      fprintf(f, "      v%u = _c0;\n      v%u = _c1;\n    }\n", (unsigned)d0v, (unsigned)d1v);
+      if (cur != NULL) {
+        cur[d0reg] = d0v;
+        cur[d1reg] = d1v;
+      }
+      g_e_miss_exit_seen = 1;
+      return 1;
+    }
     /* Classed as a miss-exit by the facts but not groupable here: decline, so
        the block hands off (an exit) rather than emit the wrapper. */
     if (e_must_exit(fn, in)) return 0;
