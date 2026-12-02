@@ -1744,10 +1744,11 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
             ch = w;
             if (nch < 4) chs[nch++] = w;
           }
-        if (nch > 1) {
+        if (nch > 1 || (nch == 1 && req[chs[0]].fallback)) {
           /* several callees: one guard per arm, as for a call of the function. Every guard but the last carries a branch to its copy and
-             falls through to the next; the last leaves when its callee is not the one either. */
-          int j;
+             falls through to the next; the last leaves when its callee is not the one either. With a fall-back (callees the arms do not
+             cover), every guard carries its branch and the last falls through to the call itself, a real call of the copy. */
+          int j, fb = req[chs[0]].fallback;
           for (j = 0; j < nch; j++) {
             Q2Insn *gd2 = &out[nout++];
             Q2Inl *cv2 = &f->inl[chs[j]];
@@ -1755,7 +1756,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
             gd2->pc = d.pc + j;
             gd2->bpc = gd2->pc;
             gd2->cont = d.next;
-            gd2->next = j == nch - 1 ? d.next : gd2->pc + 1;
+            gd2->next = j == nch - 1 && !fb ? d.next : gd2->pc + 1;
             gd2->op = Q2_OP_INL_GUARD;
             gd2->inlg = (uint8_t)(chs[j] + 1);
             gd2->ndef = 0;
@@ -1764,7 +1765,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
             cv2->nkeep = 0;
             for (w = 0; w < gd2->nuse && cv2->nkeep < 10; w++) cv2->keep[cv2->nkeep++] = (int32_t)gd2->use[w];
             for (w = 0; w < gd2->win_n && cv2->nkeep < 10; w++) cv2->keep[cv2->nkeep++] = gd2->win_reg + w;
-            if (j < nch - 1) {
+            if (j < nch - 1 || fb) {
               gd2->arg[gd2->narg].kind = 't';
               gd2->arg[gd2->narg].val = (int64_t)cv2->pcbase - (int64_t)gd2->next;
               gd2->arg[gd2->narg].off = -1;
@@ -1785,6 +1786,13 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
               br2->arg[0].off = -1;
               q2_decode_roles(g, br2);
             }
+          }
+          if (fb) {
+            Q2Insn *rc = &out[nout++];
+            *rc = d;
+            rc->pc = d.pc + nch;
+            rc->bpc = rc->pc;
+            rc->extcall = 3;
           }
           continue;
         }

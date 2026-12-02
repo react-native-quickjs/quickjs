@@ -2792,13 +2792,28 @@ static int plan_copy(
         for (jj = ci_ix + 1; jj < cf.ninsns; jj++)
           if (cf.insns[jj].rop == ROP_put_field) lift2 = 1;
         if (lift2 && getenv("QJS_AOT_NOMIDEXIT") != NULL) ok = 0;
+        unsigned long long hit_all = 0, hit_armed = 0;
+        int partial = getenv("QJS_AOT_PARTARMS") != NULL;
+        for (k2 = 0; k2 < cnt; k2++) hit_all += hits[k2];
         for (k2 = 0; ok && k2 < cnt; k2++) {
           const JSAotGenFunc *ca = qjs_aot_unit_func(hex[ord[k2]]);
           int save_thru = g_plan_thru;
           g_plan_thru = 0;
           g_plan_poly = 1;
-          if (ca == NULL || !plan_copy(ca, calls[c].rop == ROP_call_method, calls[c].pc, idx, depth + 1, out, n, copied, chain, nchain + 1, pfreq)) ok = 0;
+          if (ca != NULL && plan_copy(ca, calls[c].rop == ROP_call_method, calls[c].pc, idx, depth + 1, out, n, copied, chain, nchain + 1, pfreq))
+            hit_armed += hits[ord[k2]];
+          else if (!partial)
+            ok = 0;
           g_plan_thru = save_thru;
+        }
+        /* A callee that gets no arm is called: the call stays, after the last guard (see q2_apply_inlines). */
+        int realfb = partial && hit_armed < hit_all;
+        if (ok && partial && *n == n0) ok = 0;
+        if (ok && realfb) {
+          int rq;
+          for (rq = n0; rq < *n; rq++)
+            if ((*out)[rq].parent == idx && (*out)[rq].call_pc == calls[c].pc) (*out)[rq].fallback = 1;
+          lift2 = 1;
         }
         if (ok) {
           if (lift2) (*out)[idx].lifted = 1;
