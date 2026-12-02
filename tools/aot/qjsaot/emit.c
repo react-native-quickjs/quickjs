@@ -431,15 +431,20 @@ void e_emit_frameless_forward(FILE *f, const Q2Func *fn, char hex[33]) {
 
 /* Whether every arithmetic instruction of a copied callee is typed: a copy has no step engine
    behind it, so an operation on a value of unknown type could not fall back. */
+/* The outermost copy of the first nest e_inline_typed_ok refused, or -1 when the refusal is not one nest's. */
+static int e_inl_bad_root;
+
 static int e_inline_typed_ok(const Q2Func *fn) {
   EFacts facts;
   ETypes types;
   int i, k, ok = 1;
+  e_inl_bad_root = -1;
   if (fn->ninl == 0) return 1;
   /* A copy planned with a store after a nested copy's call is only sound if its nest leaves by resuming. */
   for (k = 0; k < fn->ninl; k++)
     if (fn->inl[k].lifted && !e_copy_resumable(fn, k)) {
       if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: nest of copy %d has a store after a nested call and cannot resume\n", k);
+      e_inl_bad_root = fn->inl[k].root;
       return 0;
     }
   memset(&facts, 0, sizeof(facts));
@@ -523,6 +528,8 @@ static int e_inline_typed_ok(const Q2Func *fn) {
         ok = 0;
       }
   }
+  /* the loop stops after the instruction that refused the set */
+  if (!ok && i > 0 && fn->insns[i - 1].own > 0) e_inl_bad_root = fn->inl[fn->insns[i - 1].own - 1].root;
   if (!ok && getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: not typed\n");
   if (!ok && getenv("QJS_AOT_DUMP_INL")) e_analysis_dump(stderr, fn, "inl", 0.0);
   e_facts_free(&facts);
@@ -579,6 +586,28 @@ static void e_alias_copy_moves(Q2Func *fn) {
   free(sub);
 }
 
+/* Drops the copies of the call whose nest `root` is (every arm of it, and every copy nested in them) from the plan, renumbering
+   the parents of the rest. Returns the new count. */
+static int e_drop_nest(Q2InlReq *ir, int nir, int root) {
+  int *map = malloc(sizeof(int) * (size_t)(nir > 0 ? nir : 1)), k, n = 0;
+  int32_t cpc = ir[root].call_pc;
+  if (map == NULL) return 0;
+  for (k = 0; k < nir; k++) {
+    int r = k;
+    while (ir[r].parent >= 0) r = ir[r].parent;
+    if (ir[r].call_pc == cpc) {
+      map[k] = -1;
+      continue;
+    }
+    map[k] = n;
+    ir[n] = ir[k];
+    if (ir[n].parent >= 0) ir[n].parent = map[ir[n].parent];
+    n++;
+  }
+  free(map);
+  return n;
+}
+
 static int e_build_spec_fn(
     const JSAotGenFunc *g, Q2Func *fn, int allow_ctor, Q2Func *out, char *msg, size_t msglen) {
   Q2Extra *ex = NULL;
@@ -600,9 +629,20 @@ retry_plan:
       qjs_aot_note_frame_regs(qjs_aot_cur_func_idx(), fn2.nregs);
     }
     if (!have2) {
+      int bad = st == 3 ? e_inl_bad_root : -1;
       if (getenv("QJS_AOT_DEBUG_LICM") != NULL)
         fprintf(stderr, "licm %s: stage %d failed: %s %s\n", g->name, st, fn2.why ? fn2.why : "-", msg);
       q2_free(&fn2);
+      /* The type check refused one nest: the copies of the other calls may still stand without it. */
+      if (bad >= 0 && bad < nir && getenv("QJS_AOT_NODROPNEST") == NULL) {
+        int32_t bad_pc = ir[bad].call_pc, nir2 = e_drop_nest(ir, nir, bad);
+        if (nir2 < nir) {
+          if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: nest at pc %d dropped, %d of %d copies left\n", bad_pc, nir2, nir);
+          nir = nir2;
+          if (nir == 0) nex = e_plan_licm(fn, &ex);
+          goto retry_plan;
+        }
+      }
       /* The copies of a function with a polymorphic call are refused as a set (one copy that is not typed refuses all). Plan again
          without the arms: the copies of its single-callee calls may still stand. */
       if (e_plan_used_poly && !e_plan_nopoly) {
