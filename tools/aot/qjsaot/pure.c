@@ -179,7 +179,7 @@ static void p_insn(PCtx *c, const Q2Insn *in) {
       } else if (in->rop == ROP_load_const && in->narg >= 3 && in->arg[2].kind == 'c') {
         double pv;
         uint32_t idx = (uint32_t)in->arg[2].val;
-        if (!qjs_aot_pool_num(fn->g, idx, &pv) || qjs_aot_pool_tag(fn->g, idx) != E_POOL_INT) {
+        if (!qjs_aot_pool_num(q2_insn_g(fn, in), idx, &pv) || qjs_aot_pool_tag(q2_insn_g(fn, in), idx) != E_POOL_INT) {
           p_fail(c);
           return;
         }

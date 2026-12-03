@@ -6446,8 +6446,8 @@ static int emit_typed_load_const(
   if (in->ndef < 1 || in->narg < 3) return 0;
   if (in->arg[2].kind != 'c') return 0;  /* "rbc": the pool index */
   idx = (uint32_t)in->arg[2].val;
-  if (!qjs_aot_pool_num(fn->g, idx, &c)) return 0;
-  tag = qjs_aot_pool_tag(fn->g, idx);
+  if (!qjs_aot_pool_num(q2_insn_g(fn, in), idx, &c)) return 0;
+  tag = qjs_aot_pool_tag(q2_insn_g(fn, in), idx);
   if (tag != E_POOL_INT && tag != E_POOL_DOUBLE) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;

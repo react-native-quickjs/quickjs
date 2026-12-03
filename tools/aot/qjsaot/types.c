@@ -380,7 +380,7 @@ int q2_infer(Q2Func *fn) {
               int sb = (int)in->arg[1].val;
               lb = LB_TAG;
               if (in->arg[3].val == REG_CONST_CPOOL &&
-                  qjs_aot_pool_num(fn->g, (uint32_t)in->arg[4].val, &c) &&
+                  qjs_aot_pool_num(q2_insn_g(fn, in), (uint32_t)in->arg[4].val, &c) &&
                   (ua == LB_I32 || ua == LB_F64) &&
                   (sb == REG_BIN_ADD || sb == REG_BIN_SUB ||
                    sb == REG_BIN_MUL || sb == REG_BIN_DIV))
