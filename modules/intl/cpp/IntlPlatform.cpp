@@ -1078,7 +1078,7 @@ class StubPlatform final : public PlatformDefaults {
    */
   std::string displayName(
       const std::string &, const std::string &, const std::string &,
-      const std::string &) override {
+      const std::string &, const std::string &) override {
     return {};
   }
 

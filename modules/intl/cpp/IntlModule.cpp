@@ -822,11 +822,12 @@ JSValue js_lfResolved(
 
 JSValue js_displayName(
     JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-  if (argc < 4) return JS_NULL;
+  if (argc < 5) return JS_NULL;
   return emitOptional(
       ctx, platform()->displayName(
                utf8Arg(ctx, argv[0]), utf8Arg(ctx, argv[1]),
-               utf8Arg(ctx, argv[2]), utf8Arg(ctx, argv[3])));
+               utf8Arg(ctx, argv[2]), utf8Arg(ctx, argv[3]),
+               utf8Arg(ctx, argv[4])));
 }
 
 /*
@@ -951,7 +952,7 @@ const JSCFunctionListEntry kNativeFuncs[] = {
     JS_CFUNC_DEF("lfOpen", 1, js_lfOpen),
     JS_CFUNC_DEF("lfFormat", 2, js_lfFormat),
     JS_CFUNC_DEF("lfResolved", 2, js_lfResolved),
-    JS_CFUNC_DEF("displayName", 4, js_displayName),
+    JS_CFUNC_DEF("displayName", 5, js_displayName),
     JS_CFUNC_DEF("segment", 3, js_segment),
     JS_CFUNC_DEF("caseMap", 3, js_caseMap),
     JS_CFUNC_DEF("currencyDigits", 1, js_currencyDigits),

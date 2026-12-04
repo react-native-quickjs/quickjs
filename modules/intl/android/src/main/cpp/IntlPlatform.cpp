@@ -830,7 +830,8 @@ class AndroidPlatform final : public PlatformDefaults {
 
   std::string displayName(
       const std::string &locale, const std::string &type,
-      const std::string &style, const std::string &code) override {
+      const std::string &style, const std::string &code,
+      const std::string &) override {
     jni::Env env;
     if (!env.valid() || !g_m.ready) return {};
     jni::LocalFrame frame(env, 8);

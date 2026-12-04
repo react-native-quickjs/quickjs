@@ -2178,7 +2178,8 @@ class ApplePlatform final : public PlatformDefaults {
    */
   std::string displayName(
       const std::string &locale, const std::string &type,
-      const std::string &style, const std::string &code) override {
+      const std::string &style, const std::string &code,
+      const std::string &) override {
     @autoreleasepool {
       NSLocale *loc =
           [NSLocale localeWithLocaleIdentifier:fromStd(foundationBase(locale))];

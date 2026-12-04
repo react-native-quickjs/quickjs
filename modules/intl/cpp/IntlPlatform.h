@@ -710,10 +710,16 @@ class Platform {
    * "calendar", "dateTimeField"), `style` is "long"|"short"|"narrow", and
    * `code` is the already-validated code. Empty return means "the platform has
    * no name for this", which the JS layer turns into the requested `fallback`.
+   *
+   * `languageDisplay` is "dialect" or "standard" for type "language" and empty
+   * otherwise: "en-US" is "American English" as a dialect name and "English
+   * (United States)" as a standard one. A backend that cannot choose ignores it
+   * and answers with the names it has.
    */
   virtual std::string displayName(
       const std::string &locale, const std::string &type,
-      const std::string &style, const std::string &code) = 0;
+      const std::string &style, const std::string &code,
+      const std::string &languageDisplay) = 0;
 
   /**
    * Intl.Segmenter.
@@ -803,7 +809,7 @@ class PlatformDefaults : public Platform {
   }
   std::string displayName(
       const std::string &, const std::string &, const std::string &,
-      const std::string &) override {
+      const std::string &, const std::string &) override {
     return {};
   }
   std::vector<Segment> segment(

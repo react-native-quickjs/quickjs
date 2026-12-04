@@ -544,6 +544,93 @@ function ok(label, cond, detail) {
 })();
 
 /* ------------------------------------------------------------------------ */
+/* Locale resolution, aliases and Intl.Locale info                           */
+/* ------------------------------------------------------------------------ */
+
+(function () {
+  /* A `nu` or `ca` the platform does not support is ignored, from the
+     extension and from the options bag alike (test262
+     ignore-invalid-unicode-ext-values). */
+  var plain = new Intl.DateTimeFormat('en').resolvedOptions();
+  ['en-u-nu-invalid', 'en-u-nu-native', 'en-u-ca-invalid'].forEach(function (tag) {
+    var r = new Intl.DateTimeFormat(tag).resolvedOptions();
+    ok('unsupported keyword ignored: ' + tag,
+       r.locale === plain.locale && r.numberingSystem === plain.numberingSystem &&
+           r.calendar === plain.calendar,
+       JSON.stringify([r.locale, r.numberingSystem, r.calendar]));
+  });
+  var nuOpt = new Intl.NumberFormat('en', { numberingSystem: 'invalid' }).resolvedOptions();
+  ok('unsupported numberingSystem option ignored', nuOpt.numberingSystem === 'latn',
+     nuOpt.numberingSystem);
+
+  /* "islamic" and "islamic-rgsa" resolve to a supported calendar and are not
+     reported in the locale (test262 constructor-options-calendar-islamic-fallback). */
+  var calendars = Intl.supportedValuesOf('calendar');
+  [['en', { calendar: 'islamic' }], ['en', { calendar: 'islamic-rgsa' }],
+   ['en-u-ca-islamic', {}], ['en-u-ca-islamic-rgsa', {}]].forEach(function (c) {
+    var r = new Intl.DateTimeFormat(c[0], c[1]).resolvedOptions();
+    ok('islamic falls back: ' + c[0] + ' ' + JSON.stringify(c[1]),
+       r.calendar !== 'islamic' && r.calendar !== 'islamic-rgsa' &&
+           calendars.indexOf(r.calendar) >= 0 && r.locale.indexOf('-ca-') < 0,
+       r.locale + ' ' + r.calendar);
+  });
+
+  /* A keyword on an Intl.Locale is the whole answer of its info getter
+     (test262 getCollations/collation-keyword). */
+  var kl = new Intl.Locale('en-u-ca-hebrew-co-phonebk-nu-arab');
+  ok('getCollations with co', JSON.stringify(kl.getCollations()) === '["phonebk"]',
+     JSON.stringify(kl.getCollations()));
+  ok('getCalendars with ca', JSON.stringify(kl.getCalendars()) === '["hebrew"]',
+     JSON.stringify(kl.getCalendars()));
+  ok('getNumberingSystems with nu',
+     JSON.stringify(kl.getNumberingSystems()) === '["arab"]',
+     JSON.stringify(kl.getNumberingSystems()));
+
+  /* getWeekInfo has the Intl Locale Info shape: no minimalDays, and -u-fw-
+     sets the first day. */
+  var wi = new Intl.Locale('en-US').getWeekInfo();
+  ok('getWeekInfo has no minimalDays', !('minimalDays' in wi) && 'firstDay' in wi &&
+     Array.isArray(wi.weekend), JSON.stringify(wi));
+  ok('getWeekInfo honours -u-fw-',
+     new Intl.Locale('en-US-u-fw-mon').getWeekInfo().firstDay === 1 &&
+         new Intl.Locale('de-u-fw-sun').getWeekInfo().firstDay === 7);
+
+  /* CLDR language, region, sign-language and variant aliases. */
+  [['cmn', 'zh'], ['sgn-GR', 'gss'], ['sgn-DE', 'gsg'], ['sgn-DD', 'gsg'],
+   ['sgn-BE', 'sgn-BE'], ['sh', 'sr-Latn'], ['sh-RS', 'sr-Latn-RS'],
+   ['sh-Cyrl', 'sr-Cyrl'], ['cnr', 'sr-ME'], ['cnr-BA', 'sr-BA'],
+   ['arb', 'ar'], ['iw', 'he'], ['und-004', 'und-AF'], ['und-CT', 'und-KI'],
+   ['en-SU', 'en-RU'], ['hy-arevmda', 'hyw'], ['no-bokmal', 'nb'],
+   ['sv-aaland', 'sv-AX'], ['ja-Latn-hepburn-heploc', 'ja-Latn-alalc97'],
+   ['art-lojban', 'jbo']].forEach(function (c) {
+    var got;
+    try { got = Intl.getCanonicalLocales(c[0])[0]; } catch (e) { got = e.name; }
+    ok('alias ' + c[0] + ' -> ' + c[1], got === c[1], got);
+  });
+
+  /* languageDisplay reaches the backend: with real names, "standard" and
+     "dialect" differ for en-US; without them both fall back to the code. */
+  var dialect = new Intl.DisplayNames('en', { type: 'language' }).of('en-US');
+  var standard = new Intl.DisplayNames('en', { type: 'language', languageDisplay: 'standard' }).of('en-US');
+  ok('languageDisplay standard is honoured',
+     dialect === 'en-US' ? standard === 'en-US' : standard !== dialect,
+     dialect + ' / ' + standard);
+
+  /* Bidi marks inside a locale's sign or currency symbol are literal parts of
+     their own, as ICU and V8 report them. */
+  [['ar-EG', { style: 'currency', currency: 'USD' }], ['fa-IR', { style: 'currency', currency: 'USD' }],
+   ['ar-EG', {}]].forEach(function (c) {
+    var parts = new Intl.NumberFormat(c[0], c[1]).formatToParts(-1234.5);
+    var bad = parts.filter(function (p) {
+      return /[\u200e\u200f\u061c]/.test(p.value) &&
+             (p.type !== 'literal' || /[^\u200e\u200f\u061c]/.test(p.value));
+    });
+    ok('bidi marks are literal parts: ' + c[0] + ' ' + JSON.stringify(c[1]),
+       bad.length === 0, JSON.stringify(bad));
+  });
+})();
+
+/* ------------------------------------------------------------------------ */
 
 print('');
 print(failures === 0 ? 'PASS ' + checks + ' checks'

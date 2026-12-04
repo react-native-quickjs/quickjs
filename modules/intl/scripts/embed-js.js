@@ -123,11 +123,16 @@ function parseArgs(argv) {
      * `toLocaleUpperCase` against a German locale (10x). The source cost
      * is ~1.7 KB; the blob cost is the number to watch (`maxBlob` below).
      *
+     * RAISED FROM 220 KB TO 228 KB ON 2026-12-04, for data the rule above
+     * admits: the CLDR language, territory and sign-language alias tables in
+     * full (434 + 335 + 19 entries, as V8 applies them), packed as "from>to"
+     * pairs, ~5.8 KB against the ~1.8 KB partial tables they replace.
+     *
      * If this gate fires again on comments, raise it again and write down why.
      * The gate that must not be raised without a data-versus-code argument is
      * `maxBlob` below.
      */
-    max: 220 * 1024,
+    max: 228 * 1024,
     /*
      * The blob budget. 100 KB of QuickJS bytecode — the bytes that ship.
      *

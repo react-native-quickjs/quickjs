@@ -67,6 +67,21 @@ bool isSpace(char16_t c) {
          c == 0x0009 || c == 0x000A;
 }
 
+/// LEFT-TO-RIGHT MARK, RIGHT-TO-LEFT MARK and ARABIC LETTER MARK. Locale data
+/// puts them inside symbols (ar's minus sign is U+061C U+002D); ICU and V8
+/// report each as a literal part of its own, beside the sign or currency.
+bool isBidiMark(char16_t c) {
+  return c == 0x200E || c == 0x200F || c == 0x061C;
+}
+
+std::u16string withoutBidiMarks(const std::u16string &t) {
+  std::u16string out;
+  for (char16_t c : t) {
+    if (!isBidiMark(c)) out.push_back(c);
+  }
+  return out;
+}
+
 /// Matches `needle` at `pos`. Empty needles never match, which is what keeps an
 /// unset symbol from matching everywhere.
 bool matchAt(const std::u16string &text, size_t pos, const std::u16string &n) {
@@ -95,8 +110,14 @@ class Builder {
 }  // namespace
 
 void numberFormatToParts(
-    const std::u16string &text, const NumberSymbols &s, const NumberOptions &o,
-    FormattedParts &out) {
+    const std::u16string &text, const NumberSymbols &symbols,
+    const NumberOptions &o, FormattedParts &out) {
+  NumberSymbols s = symbols;
+  for (std::u16string *t :
+       {&s.decimal, &s.group, &s.minusSign, &s.plusSign, &s.percent,
+        &s.exponential, &s.nan, &s.infinity, &s.currency}) {
+    *t = withoutBidiMarks(*t);
+  }
   out.text = text;
   out.parts.clear();
   Builder b(out);
@@ -152,6 +173,13 @@ void numberFormatToParts(
   };
 
   while (i < text.size()) {
+    if (isBidiMark(text[i])) {
+      flushLiteral(i);
+      b.add(PartType::Literal, i, i + 1);
+      literalBegin = ++i;
+      continue;
+    }
+
     // Currency text first: it can contain characters that would otherwise look
     // like symbols ("US$", "kr.", and in some locales a digit-bearing name).
     if (currencyStyle && matchAt(text, i, s.currency)) {
