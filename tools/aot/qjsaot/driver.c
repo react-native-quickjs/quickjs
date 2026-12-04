@@ -173,6 +173,16 @@ static int select_allows(const uint8_t *digest) {
   return g_select == NULL || bsearch(digest, g_select, (size_t)g_nselect, 16, select_cmp) != NULL;
 }
 
+/* --min-calls / --min-loop-iters: selection by repetition. A function is hot
+   when the profile saw it called at least g_hot_calls times or saw one of its
+   loops run at least g_hot_iters iterations; every hot function is selected
+   (no share-of-work cutoff), and a call site that ran at least g_hot_calls
+   times brings its callee. 0 for both: the share-of-work rule (--hot-cover). */
+static unsigned long long g_hot_calls, g_hot_iters;
+/* Per function index, set for a hot function, so the build can name the hot
+   functions the unit does not compile. */
+static char *g_hot;
+
 /* --- refusal census ------------------------------------------------------ */
 
 static const char *reason_name(int r) {
@@ -3807,6 +3817,10 @@ int qjsaot_driver_main(int argc, char **argv) {
       hot_cover = strtod(argv[++i], NULL);
     } else if (strcmp(argv[i], "--self-weights") == 0 && i + 1 < argc) {
       g_self_weights = argv[++i];
+    } else if (strcmp(argv[i], "--min-calls") == 0 && i + 1 < argc) {
+      g_hot_calls = strtoull(argv[++i], NULL, 10);
+    } else if (strcmp(argv[i], "--min-loop-iters") == 0 && i + 1 < argc) {
+      g_hot_iters = strtoull(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
       if (select_load(argv[++i]) != 0) {
         free(inputs);
@@ -3861,6 +3875,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         stderr,
         "usage: qjsaot --out aot_unit.c [--all] [--budget N] "
         "[--hot-cover F] [--min-ops N] [--profile app.qjsprof] "
+        "[--min-calls N] [--min-loop-iters N] "
         "[--select digests.txt] [--list-functions out.txt] "
         "[--from-source] bundle.bc ...\n");
     free(inputs);
@@ -4209,7 +4224,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         wt[uniq[k]] = g_self_weights ? self_weight_of(g_self_weights, funcs[uniq[k]].digest) : ops[uniq[k]];
         total_wt += wt[uniq[k]];
       }
-      if (total_ops == 0) {
+      if (total_ops == 0 && !(g_hot_calls > 0 || g_hot_iters > 0)) {
         for (k = 0; k < nuniq; k++) {
           sel[uniq[k]] = 1;
           est_bytes += (long)eb[uniq[k]].len;
@@ -4219,7 +4234,23 @@ int qjsaot_driver_main(int argc, char **argv) {
         unsigned long long cum = 0;
         unsigned long long target =
             (unsigned long long)(hot_cover * (double)total_wt);
-        if (order) {
+        if (g_hot_calls > 0 || g_hot_iters > 0) {
+          g_hot = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), 1);
+          for (k = 0; k < nuniq; k++) {
+            int idx = uniq[k], l;
+            const ProfEntry *pe = prof_entry(g_prof, g_nprof, funcs[idx].digest);
+            int hot = 0;
+            if (pe == NULL || !select_allows(funcs[idx].digest)) continue;
+            if (g_hot_calls > 0 && pe->entries >= g_hot_calls) hot = 1;
+            for (l = 0; !hot && g_hot_iters > 0 && l < pe->nloops; l++)
+              if (pe->loops[l].iters >= 0 && (unsigned long long)pe->loops[l].iters >= g_hot_iters) hot = 1;
+            if (hot) {
+              sel[idx] = 1;
+              if (g_hot) g_hot[idx] = 1;
+            }
+          }
+          free(order);
+        } else if (order) {
           for (k = 0; k < nuniq; k++) order[k] = uniq[k];
           /* QJS_AOT_SEL_DENSITY=1: rank by weight per byte of generated C (the cover is still counted in weight), so a large function with a thin
              share is the first to stay interpreted */
@@ -4243,9 +4274,10 @@ int qjsaot_driver_main(int argc, char **argv) {
           }
           free(order);
         }
-        /* drop startup-only noise */
+        /* drop startup-only noise (the share-of-work rule; the repetition
+           rule's thresholds already exclude it) */
         for (k = 0; k < nuniq; k++)
-          if (sel[uniq[k]] && ops[uniq[k]] < (unsigned long long)min_ops)
+          if (!g_hot && sel[uniq[k]] && ops[uniq[k]] < (unsigned long long)min_ops)
             sel[uniq[k]] = 0;
         /* close over compiled callees */
         {
@@ -4253,7 +4285,8 @@ int qjsaot_driver_main(int argc, char **argv) {
           /* census / what-if knobs: QJS_AOT_SEL_LOG=1 prints why each function is selected; the closure follows only the call sites that ran at least
              QJS_AOT_CLOSE_MIN_CALLS times (default 1000; 0 follows every call site, the old behaviour; a callee below the minimum stays interpreted); QJS_AOT_CLOSE_MIN_PCT=P only those whose calls are at least P percent of the caller's profiled ops;
              QJS_AOT_NO_RGDEP_CLOSURE=1 drops the region-dependency closure */
-          unsigned long long close_min = getenv("QJS_AOT_CLOSE_MIN_CALLS") ? strtoull(getenv("QJS_AOT_CLOSE_MIN_CALLS"), NULL, 10) : 1000;
+          unsigned long long close_min = getenv("QJS_AOT_CLOSE_MIN_CALLS") ? strtoull(getenv("QJS_AOT_CLOSE_MIN_CALLS"), NULL, 10)
+                                         : g_hot_calls > 0 ? g_hot_calls : 1000;
           double close_pct = getenv("QJS_AOT_CLOSE_MIN_PCT") ? strtod(getenv("QJS_AOT_CLOSE_MIN_PCT"), NULL) : 0.0;
           int no_rgdep = getenv("QJS_AOT_NO_RGDEP_CLOSURE") != NULL;
           unsigned long long edge_min = getenv("QJS_AOT_EDGE_MIN") ? strtoull(getenv("QJS_AOT_EDGE_MIN"), NULL, 10) : 0;
@@ -4366,6 +4399,9 @@ int qjsaot_driver_main(int argc, char **argv) {
               }
             }
             if (best < 0) break;
+            if (g_hot && g_hot[best])
+              fprintf(stderr, "qjsaot: hot function %s (%s:%d) not compiled: over --budget\n",
+                      funcs[best].name[0] ? funcs[best].name : "<anonymous>", funcs[best].file, funcs[best].line);
             sel[best] = 0;
             est_bytes -= (long)eb[best].len;
           }
@@ -4429,6 +4465,12 @@ int qjsaot_driver_main(int argc, char **argv) {
        then drops a body that relied on it. */
     for (i = 0; i < nfuncs; i++)
       if (sel[i] && !select_allows(funcs[i].digest)) sel[i] = 0;
+    /* A hot function without a body: the generator refused it (the reason is
+       in the report); it runs in the interpreter. */
+    for (i = 0; i < nfuncs; i++)
+      if (g_hot && g_hot[i] && !eb[i].buf)
+        fprintf(stderr, "qjsaot: hot function %s (%s:%d) not compiled: refused by the generator\n",
+                funcs[i].name[0] ? funcs[i].name : "<anonymous>", funcs[i].file, funcs[i].line);
     for (i = 0; i < nfuncs; i++)
       if (sel[i] && !eb[i].buf) sel[i] = 0;
     /* a body whose exits name another function's resume or generic body (a region's expanded callees, a resumable copy's callee) cannot stay when that function is not in the unit
