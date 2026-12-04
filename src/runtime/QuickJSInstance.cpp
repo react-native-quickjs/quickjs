@@ -9,6 +9,12 @@
 
 #include "QuickJSRuntimeFactory.h"
 
+#if defined(RNQJS_AOT_PROFILE) && RNQJS_AOT_PROFILE
+#include <cxxreact/MessageQueueThread.h>
+#include "QuickJSAotProfile.h"
+#include "QuickJSRuntime.h"
+#endif
+
 #if defined(RNQJS_ENABLE_CDP) && RNQJS_ENABLE_CDP
 #include "QuickJSInspector.h"
 #endif
@@ -16,10 +22,23 @@
 namespace facebook::react {
 
 std::unique_ptr<JSRuntime> QuickJSInstance::createJSRuntime(
-    std::shared_ptr<MessageQueueThread> /*msgQueueThread*/) noexcept {
-  // The message queue thread is unused: the debugger work that has to happen on
-  // the JS thread is routed through React Native's RuntimeExecutor instead.
+    std::shared_ptr<MessageQueueThread> msgQueueThread) noexcept {
+  // The debugger's work on the JS thread is routed through React Native's
+  // RuntimeExecutor; the message queue thread serves only the AOT profile
+  // service of a profile build.
   auto runtime = qjs::makeQuickJSRuntime(config_);
+
+#if defined(RNQJS_AOT_PROFILE) && RNQJS_AOT_PROFILE
+  if (auto *quickjs = dynamic_cast<qjs::QuickJSRuntime *>(runtime.get());
+      quickjs != nullptr && msgQueueThread != nullptr) {
+    std::weak_ptr<MessageQueueThread> queue = msgQueueThread;
+    qjs::startAotProfileService(*quickjs, [queue](std::function<void()> work) {
+      if (auto q = queue.lock()) q->runOnQueue(std::move(work));
+    });
+  }
+#else
+  (void)msgQueueThread;
+#endif
 
 #if defined(RNQJS_ENABLE_CDP) && RNQJS_ENABLE_CDP
   if (config_.enableDebugger) {
