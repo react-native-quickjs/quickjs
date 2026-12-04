@@ -385,6 +385,9 @@ function enginesFromArgs(args, hermesHost) {
       out.push({ id: "regvm", bin: p, kind: "qjs", extra: [] });
     } else if (e === "node") {
       out.push({ id: "node", bin: process.execPath, kind: "node", extra: [] });
+    } else if (e === "node-jitless") {
+      /* jetstream3 only: the node column's per-workload entry run with V8's JIT off. */
+      out.push({ id: "node-jitless", bin: process.execPath, kind: "node", extra: ["--jitless"] });
     } else if (e === "node-shell") {
       /* jetstream3 only: node through cli.js and shell-node.cjs (each
          workload in a node:vm context, where V8 reaches globals through
