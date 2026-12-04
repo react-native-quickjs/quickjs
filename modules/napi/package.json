@@ -1,0 +1,24 @@
+{
+  "name": "@react-native-quickjs/napi",
+  "version": "0.1.0",
+  "description": "Node-API (node-api / N-API) for react-native-quickjs",
+  "files": [
+    "include", "cpp", "ios", "android", "consumer-test",
+    "CMakeLists.txt", "*.podspec", "!**/build", "!**/.cxx"
+  ],
+  "keywords": ["react-native", "quickjs", "node-api", "napi", "addon"],
+  "license": "MIT",
+  "peerDependencies": {
+    "react": "*",
+    "react-native": "*",
+    "@react-native-quickjs/quickjs": "*"
+  },
+  "//reactNativeQuickJSModule": [
+    "modules/napi is a BASE LAYER, not a leaf module. It installs no JavaScript",
+    "global, so it has no install function for scripts/generate-module-registry.js",
+    "to call and deliberately does NOT declare `reactNativeQuickJSModule`.",
+    "Declaring one would make the autolinker emit a call to a function that does",
+    "not exist. What this package exports is a C ABI plus headers, consumed by",
+    "OTHER modules -- see README.md, section 'Consuming this from another module'."
+  ]
+}

@@ -509,6 +509,11 @@ QuickJSRuntime::~QuickJSRuntime() {
   // that top has to be this thread's: another thread's top makes the scan walk
   // across the gap between the two stacks and fault.
   adoptCurrentThread();
+  while (!teardownHooks_.empty()) {
+    auto hook = std::move(teardownHooks_.back());
+    teardownHooks_.pop_back();
+    hook();
+  }
   drainPendingReleases();
   releaseNativePayloads();
   JS_FreeValue(context_, enumeratePropertyNames_);

@@ -9,6 +9,7 @@
 
 #include <jsi/jsi.h>
 
+#include <functional>
 #include <vector>
 
 struct JSContext;
@@ -88,6 +89,13 @@ const std::vector<ModuleRegistration> &registeredModules();
  * module has no reason to see.
  */
 JSContext *contextFromRuntime(jsi::Runtime &runtime) noexcept;
+
+/**
+ * Runs `hook` when `runtime` is destroyed, before its context is freed: where
+ * native state tied to the context (a Node-API env) is released. False if the
+ * runtime is not one of ours.
+ */
+bool addRuntimeTeardownHook(jsi::Runtime &runtime, std::function<void()> hook);
 
 /**
  * Registers a module at static-initialization time.

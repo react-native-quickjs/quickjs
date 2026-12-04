@@ -81,4 +81,12 @@ JSContext *contextFromRuntime(jsi::Runtime &runtime) noexcept {
   return quickjs != nullptr ? quickjs->context() : nullptr;
 }
 
+bool addRuntimeTeardownHook(jsi::Runtime &runtime,
+                            std::function<void()> hook) {
+  auto *quickjs = dynamic_cast<QuickJSRuntime *>(&runtime);
+  if (quickjs == nullptr) return false;
+  quickjs->addTeardownHook(std::move(hook));
+  return true;
+}
+
 }  // namespace qjs

@@ -55,6 +55,14 @@ class QuickJSRuntime : public jsi::Runtime {
     return context_;
   }
 
+  /// Runs `hook` when this runtime is destroyed, before the context is freed
+  /// and while JavaScript can still run, so state an embedder keeps next to
+  /// the context (a Node-API env) is released first. Hooks run in reverse
+  /// order of addition.
+  void addTeardownHook(std::function<void()> hook) {
+    teardownHooks_.push_back(std::move(hook));
+  }
+
   /**
    * Serialises access to the engine so more than one embedder can run
    * JavaScript on different threads. Lock where native enters JavaScript,
@@ -531,6 +539,7 @@ class QuickJSRuntime : public jsi::Runtime {
   JSContext *context_{nullptr};
   std::function<void(const std::string &, const std::string &)>
       onScriptEvaluated_;
+  std::vector<std::function<void()>> teardownHooks_;
 
   // Atomic because ownership moves while other threads read it to route their
   // releases. Recursive so a host function called from JavaScript can lock

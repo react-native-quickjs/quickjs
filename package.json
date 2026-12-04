@@ -72,6 +72,8 @@
     "!android/build",
     "!android/.cxx",
     "!**/__tests__",
+    "modules/napi/include",
+    "modules/napi/cpp",
     "!**/.*"
   ],
   "workspaces": [
