@@ -667,6 +667,43 @@ TEST(Bytecode, CorruptBytecodeIsRejectedCleanly) {
       jsi::JSIException);
 }
 
+/// The message `evaluateJavaScript` throws for `bytes`, or "" if it runs.
+static std::string loadFailure(std::vector<uint8_t> bytes) {
+  auto runtime = qjs::makeQuickJSRuntime();
+  try {
+    runtime->evaluateJavaScript(
+        std::make_shared<VectorBuffer>(std::move(bytes)), "index.qbc");
+  } catch (const jsi::JSIException &e) {
+    return e.what();
+  }
+  return "";
+}
+
+TEST(Bytecode, LoadFailuresNameTheirCause) {
+  // A truncated file is damaged, not built by another engine: the message
+  // quotes the reader's reason and says to rebuild the bundle.
+  auto truncated = compileToBytecode("globalThis.answer = 6 * 7;");
+  truncated.resize(truncated.size() / 2);
+  std::string what = loadFailure(truncated);
+  EXPECT_NE(what.find("truncated or corrupt"), std::string::npos) << what;
+  EXPECT_EQ(what.find("different build"), std::string::npos) << what;
+
+  // The payload's first byte is the engine's BC_VERSION.
+  auto otherBuild = compileToBytecode("globalThis.answer = 6 * 7;");
+  otherBuild[qjs::kBytecodeHeaderSize] ^= 0x01;
+  what = loadFailure(otherBuild);
+  EXPECT_NE(what.find("different build"), std::string::npos) << what;
+  EXPECT_NE(what.find("invalid version"), std::string::npos) << what;
+
+  // A container format this runtime does not read is named as such, not
+  // handed to the parser as source.
+  auto otherContainer = compileToBytecode("globalThis.answer = 6 * 7;");
+  otherContainer[qjs::kBytecodeMagicSize] ^= 0x7f;
+  what = loadFailure(otherContainer);
+  EXPECT_NE(what.find("container format"), std::string::npos) << what;
+  EXPECT_NE(what.find("index.qbc"), std::string::npos) << what;
+}
+
 TEST(Bytecode, ModuleLoaderRejectsMalformedEntryCounts) {
   // Module sections whose declared entry count is above INT32_MAX or negative. The loader used to record the count before it
   // allocated the table, so freeing the half-built module walked entries nothing backed. Each input must fail with an exception

@@ -1031,6 +1031,18 @@ namespace {
 
 void throwIfHermesBytecode(
     const uint8_t *data, size_t size, const std::string &sourceURL) {
+  // A QuickJS container in a format this runtime does not read would otherwise
+  // reach the parser as binary and fail as a syntax error at byte zero.
+  if (data != nullptr && size >= kBytecodeHeaderSize &&
+      std::memcmp(data, kBytecodeMagic, kBytecodeMagicSize) == 0) {
+    throw jsi::JSINativeException(
+        "QuickJSRuntime: " +
+        (sourceURL.empty() ? std::string("this bundle") : sourceURL) +
+        " is QuickJS bytecode in container format " +
+        std::to_string(bytecodeFormatVersion(data)) + ", but this runtime reads "
+        "format " + std::to_string(kBytecodeFormatVersion) +
+        ". Recompile it with the qjsc that matches this engine.");
+  }
   if (!isHermesBytecode(data, size)) {
     return;
   }
@@ -1157,13 +1169,23 @@ jsi::Value QuickJSRuntime::evaluateBytecode(
 #endif
   JSValue function = JS_ReadObject(context_, payload, size, readFlags);
   if (JS_IsException(function)) {
-    // Almost always an engine mismatch. quickjs bytecode loads only in the
-    // build that wrote it, and "bytecode function expected" does not say so.
-    JS_FreeValue(context_, JS_GetException(context_));
+    // The engine's reason, quoted, with what to do about it: bytecode loads
+    // only into the engine build that wrote it (the reader then reports an
+    // invalid version), and any other failure means the file is damaged.
+    JSValue error = JS_GetException(context_);
+    std::string reason = "unknown error";
+    if (const char *text = JS_ToCString(context_, error)) {
+      reason = text;
+      JS_FreeCString(context_, text);
+    }
+    JS_FreeValue(context_, error);
+    const bool otherBuild = reason.find("invalid version") != std::string::npos;
     throw jsi::JSINativeException(
-        "QuickJSRuntime: could not load bytecode. It was most likely compiled "
-        "by a different build of the engine -- recompile it with the qjsc "
-        "from this checkout.");
+        "QuickJSRuntime: could not load bytecode (" + reason + "). " +
+        (otherBuild
+             ? "It was compiled by a different build of the engine; recompile "
+               "it with the qjsc that matches this engine."
+             : "The file is truncated or corrupt; rebuild the bundle."));
   }
   return createValue(JS_EvalFunction(context_, function));
 }
