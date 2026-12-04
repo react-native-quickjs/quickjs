@@ -101,6 +101,54 @@ parser is now faster than the lazy one was. A `react-native-quickjs.lazyJson`
 key in `package.json` is ignored, and `JS_SetJSONLazyEnabled()` remains as a
 no-op for API compatibility.
 
+## Options
+
+The app's `package.json` configures the engine on every platform, under the
+`react-native-quickjs` key. Every key is optional; an unknown key or a value of
+the wrong type fails the build. Options are read at build time, so rebuild
+after changing them.
+
+```json
+"react-native-quickjs": {
+  "vm": "stack",
+  "debugger": "auto",
+  "hermesCompat": true,
+  "runtime": {
+    "memoryLimit": 0,
+    "stackSize": 0,
+    "gc": { "defer": true, "idleGapMs": 120, "maxDeferralMs": 2000, "pressureBytes": 0 }
+  }
+}
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `vm` | `"stack"` or `"register"`. `"register"` is desktop only for now, and needs clang. | `"stack"` |
+| `debugger` | `"auto"` (debug builds only), `true`, `false`: the DevTools backend (Android, iOS) | `"auto"` |
+| `featureFlags` | React Native feature flags by name (desktop), see below | `{}` |
+| `hermesCompat` | The [Hermes compatibility](#hermes-compatibility) shim (Android, iOS) | `true` |
+| `runtime.memoryLimit` | Heap limit in bytes, `0` for none | `0` |
+| `runtime.stackSize` | JavaScript stack limit in bytes, `0` for the engine default | `0` |
+| `runtime.gc.defer` | Defer collections to idle time | `true` |
+| `runtime.gc.idleGapMs` | Idle gap before a deferred collection runs | `120` |
+| `runtime.gc.maxDeferralMs` | Longest a collection is deferred | `2000` |
+| `runtime.gc.pressureBytes` | Heap size past which a deferred collection stops waiting for idle, `0` to derive it | `0` |
+
+`featureFlags` sets React Native feature flags on desktop (react-native-gpui),
+by name, over the ones react-native-gpui sets itself:
+
+```json
+"react-native-quickjs": {
+  "featureFlags": { "enableBridgelessArchitecture": true }
+}
+```
+
+A name React Native does not declare, or a value of the wrong type, fails the
+build. On Android and iOS the app sets feature flags in its own native code.
+
+`RNQJS_HERMES_COMPAT=0|1` (iOS) and `-PrnqjsHermesCompat`, `-PrnqjsEnableCdp`
+(Android) still override the file, for CI and local experiments.
+
 ## Android
 
 **1. `android/gradle.properties`**
@@ -183,8 +231,8 @@ those libraries build and run unmodified. `makeHermesRuntime()` returns a QuickJ
 runtime; on Android the library is named `libhermesvm.so`, which is the name they
 look for. It is about 100 KB and contains no second engine.
 
-This is on by default. `RNQJS_HERMES_COMPAT=0` (iOS) or `-PrnqjsHermesCompat=false`
-(Android) turns it off, which is worth doing only if nothing in the app wants
+This is on by default. `"hermesCompat": false` in the app's [options](#options),
+`RNQJS_HERMES_COMPAT=0` (iOS) or `-PrnqjsHermesCompat=false` (Android) turns it off, which is worth doing only if nothing in the app wants
 Hermes: with it on, any library that feature-detects `__has_include(<hermes/hermes.h>)`
 takes its Hermes path, and gets this engine.
 

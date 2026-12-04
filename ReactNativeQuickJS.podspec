@@ -6,12 +6,16 @@ package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 # package's own manifest describes the library, so read from CocoaPods'
 # installation root rather than __dir__ here.
 consumer_roots = [Pathname.new(Pod::Config.instance.installation_root.to_s)]
-consumer_roots << consumer_roots[0].parent
-consumer_roots << consumer_roots[0].parent.parent
-consumer_manifest = consumer_roots.map { |root| root.join("package.json") }
-  .find { |manifest| manifest.file? }
-consumer_package = consumer_manifest ? JSON.parse(File.read(consumer_manifest)) : {}
-# react-native-quickjs.lazyJson in package.json is ignored: lazy JSON parsing was removed (engine patch 0600).
+# The app's options: the "react-native-quickjs" key of its package.json,
+# resolved and checked by the script Android and desktop use as well.
+app_config_json = `node "#{File.join(__dir__, "scripts", "app-config.js")}" "#{consumer_roots[0]}"`
+raise "[ReactNativeQuickJS] invalid \"react-native-quickjs\" options in package.json" unless $?.success?
+app_config = JSON.parse(app_config_json)
+if app_config["vm"] == "register"
+  # The same refusal cmake/quickjs.cmake makes for Android: production mobile
+  # builds are stack-VM only for now.
+  raise "[ReactNativeQuickJS] \"vm\": \"register\" is not supported on iOS yet"
+end
 
 # The engine compiled here is engine/quickjs-ng: the submodule, our fork of quickjs-ng (branch develop, see engine/README.md). The npm
 # package ships the files of it the build needs (package.json "files").
@@ -115,7 +119,7 @@ Pod::Spec.new do |s|
     # RNQJS_ENABLE_CDP is absent on purpose: undefined means no DevTools
     # backend, and react_native_quickjs_post_install defines it for debug only.
     "GCC_PREPROCESSOR_DEFINITIONS" =>
-      "$(inherited) _GNU_SOURCE=1 JS_ENABLE_DEBUGGER=1",
+      (["$(inherited) _GNU_SOURCE=1 JS_ENABLE_DEBUGGER=1"] + app_config["defines"]).join(" "),
     "USE_HEADERMAP" => "YES",
   }
 
@@ -130,13 +134,18 @@ Pod::Spec.new do |s|
   #
   # On by default: react-native-worklets does not build without it, and neither
   # does react-native-reanimated, which is most apps. RNQJS_HERMES_COMPAT=0 in
-  # the Podfile turns it off.
+  # the Podfile, or "hermesCompat": false in package.json, turns it off.
   #
   # react_native_quickjs_post_install puts these headers on every pod's header
   # search path, so any library feature-detecting with
   # __has_include(<hermes/hermes.h>) believes this is a Hermes app -- which is
   # the point: what it then calls is this engine.
-  hermes_compat = ENV["RNQJS_HERMES_COMPAT"] != "0"
+  hermes_compat =
+    if ENV.key?("RNQJS_HERMES_COMPAT")
+      ENV["RNQJS_HERMES_COMPAT"] != "0"
+    else
+      app_config["hermesCompat"] != false
+    end
 
   # The shim is source-compatible with Hermes, not ABI-compatible. With the
   # hermes-engine pod also installed the target has two <hermes/hermes.h> on one

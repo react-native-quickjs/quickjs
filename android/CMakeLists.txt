@@ -100,6 +100,13 @@ else()
   target_compile_definitions(quickjsinstancejni PRIVATE RNQJS_BYTECODE_LAZY=0)
 endif()
 
+# The app's runtime options (package.json "react-native-quickjs".runtime), as
+# RNQJS_CFG_* defines that QuickJSInstance applies; build.gradle passes them.
+set(RNQJS_APP_DEFINES "" CACHE STRING "RNQJS_CFG_* definitions from the app's options")
+if(RNQJS_APP_DEFINES)
+  target_compile_definitions(quickjsinstancejni PRIVATE ${RNQJS_APP_DEFINES})
+endif()
+
 target_include_directories(quickjsinstancejni PRIVATE
   "${RNQJS_ROOT}/src/bytecode"
   "${RNQJS_ROOT}/src/module"

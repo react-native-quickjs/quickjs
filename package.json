@@ -60,6 +60,7 @@
     "modules/cdp/react",
     "modules/hermes-compat/include",
     "modules/hermes-compat/src",
+    "scripts/app-config.js",
     "scripts/postinstall.js",
     "scripts/bytecode",
     "scripts/generate-module-registry.js",

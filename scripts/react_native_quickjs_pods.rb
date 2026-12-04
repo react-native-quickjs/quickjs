@@ -20,6 +20,26 @@
 require "json"
 require "pathname"
 
+# The app's options: the "react-native-quickjs" key of its package.json, read
+# by scripts/app-config.js, which Android and desktop use as well. The Podfile
+# runs from the app's ios/ directory, so the search starts there.
+def react_native_quickjs_app_config
+  @react_native_quickjs_app_config ||= begin
+    script = File.expand_path("app-config.js", __dir__)
+    json = `node "#{script}" "#{Pod::Config.instance.installation_root}"`
+    raise "[ReactNativeQuickJS] invalid \"react-native-quickjs\" options in package.json" unless $?.success?
+    JSON.parse(json)
+  end
+end
+
+# The Hermes compatibility shim: RNQJS_HERMES_COMPAT=0|1 decides, else the
+# app's "hermesCompat", else on.
+def react_native_quickjs_hermes_compat?
+  return ENV["RNQJS_HERMES_COMPAT"] != "0" if ENV.key?("RNQJS_HERMES_COMPAT")
+
+  react_native_quickjs_app_config["hermesCompat"] != false
+end
+
 # react-native-worklets and react-native-reanimated declare
 # `s.dependency 'React-hermes'` unconditionally, and use_quickjs! never declares
 # that pod, so `pod install` cannot resolve it. Neither uses anything from it:
@@ -33,7 +53,7 @@ require "pathname"
 # Only done when the shim is installed, so that without it a library asking for
 # the real Hermes still fails loudly rather than silently losing it.
 def react_native_quickjs_drop_react_hermes
-  return if ENV["RNQJS_HERMES_COMPAT"] == "0"
+  return unless react_native_quickjs_hermes_compat?
 
   dependency = Pod::Specification.instance_method(:dependency)
   Pod::Specification.send(:define_method, :dependency) do |*args, &block|
@@ -145,13 +165,18 @@ def react_native_quickjs_post_install(installer)
     installer, "GCC_PREPROCESSOR_DEFINITIONS", "USE_QUICKJS=1"
   ) if ENV['USE_QUICKJS'] == '1'
 
-  # Debug only, matching the gate React Native puts on its own inspector.
-  # QuickJSInstance::debuggerEnabledByDefault() already refuses to attach in a
-  # release build, so this keeps the compiled surface in agreement.
-  react_native_quickjs_append(
-    installer, "ReactNativeQuickJS", "GCC_PREPROCESSOR_DEFINITIONS",
-    "RNQJS_ENABLE_CDP=1", :debug_only => true
-  )
+  # Debug only by default, matching the gate React Native puts on its own
+  # inspector. QuickJSInstance::debuggerEnabledByDefault() already refuses to
+  # attach in a release build, so this keeps the compiled surface in agreement.
+  # The app's "debugger": true|false compiles it into every configuration or
+  # none.
+  debugger = react_native_quickjs_app_config["debugger"]
+  unless debugger == false
+    react_native_quickjs_append(
+      installer, "ReactNativeQuickJS", "GCC_PREPROCESSOR_DEFINITIONS",
+      "RNQJS_ENABLE_CDP=1", :debug_only => debugger != true
+    )
+  end
 
   # RCTCxxBridge.mm imports Hermes under `#if !defined(USE_HERMES)`, and
   # js_engine_flags() never defines it in the non-Hermes case.
@@ -174,7 +199,7 @@ def react_native_quickjs_post_install(installer)
   # resolve <hermes/hermes.h> -- react-native-worklets decides which engine it
   # is built for with __has_include on exactly that path. The headers cannot be
   # published as public headers of this pod; see the HermesCompat subspec.
-  if ENV["RNQJS_HERMES_COMPAT"] != "0"
+  if react_native_quickjs_hermes_compat?
     shim = File.expand_path("../modules/hermes-compat/include", __dir__)
     react_native_quickjs_append_all(installer, "HEADER_SEARCH_PATHS", "\"#{shim}\"")
     react_native_quickjs_append_all(

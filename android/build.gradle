@@ -56,15 +56,25 @@ android {
                   "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                   "-DREACT_NATIVE_DIR=${reactNativeDir()}",
                   "-DRNQJS_BYTECODE_LAZY=${quickjsLazyEnabled() ? 'ON' : 'OFF'}"
+        def appConfig = quickjsAppConfig()
+        if (appConfig.vm == 'register') {
+          arguments "-DQJS_REGVM=ON"
+        }
+        if (!appConfig.defines.isEmpty()) {
+          arguments "-DRNQJS_APP_DEFINES=${appConfig.defines.join(';')}"
+        }
         if (quickjsModuleDirs().size() > 0) {
           arguments "-DRNQJS_QUICKJS_MODULES=${quickjsModuleDirs().join(';')}"
         }
 
         // Left unset, CMakeLists.txt takes the DevTools backend from the build
-        // type. -PrnqjsEnableCdp=true|false forces it either way.
+        // type. "debugger": true|false in package.json, or
+        // -PrnqjsEnableCdp=true|false, forces it either way.
         if (project.hasProperty('rnqjsEnableCdp')) {
           def on = project.property('rnqjsEnableCdp').toString() != 'false'
           arguments "-DRNQJS_ENABLE_CDP=${on ? 'ON' : 'OFF'}"
+        } else if (appConfig.debugger instanceof Boolean) {
+          arguments "-DRNQJS_ENABLE_CDP=${appConfig.debugger ? 'ON' : 'OFF'}"
         }
 
         // Ships the Hermes compatibility shim as libhermesvm.so, so libraries
@@ -123,6 +133,10 @@ def hermesCompatEnabled() {
   if (project.hasProperty('rnqjsHermesCompat')) {
     return project.property('rnqjsHermesCompat').toString() != 'false'
   }
+  def fromApp = quickjsAppConfig().hermesCompat
+  if (fromApp != null) {
+    return fromApp
+  }
   return rootProject.findProperty('hermesEnabled')?.toString() == 'false'
 }
 
@@ -142,11 +156,21 @@ def reactNativeArchitectures() {
   return value ? value.split(",") : ["armeabi-v7a", "x86", "x86_64", "arm64-v8a"]
 }
 
-// The app's existing package.json is the single cross-platform opt-in. A
-// Gradle property remains useful for CI and local experiments without adding
-// another project file.
-// The package.json option react-native-quickjs.lazyJson is ignored: lazy JSON
-// parsing was removed (engine patch 0600).
+// The app's options: the "react-native-quickjs" key of its package.json, the
+// one place Android, iOS and desktop read them from (scripts/app-config.js
+// documents the keys). A Gradle property still overrides the file, for CI and
+// local experiments.
+def quickjsAppConfig() {
+  if (!project.ext.has('rnqjsAppConfig')) {
+    def script = new File(projectDir, '../scripts/app-config.js').canonicalPath
+    def json = providers.exec {
+      workingDir(rootDir)
+      commandLine("node", script, rootDir.absolutePath)
+    }.standardOutput.asText.get()
+    project.ext.rnqjsAppConfig = new groovy.json.JsonSlurper().parseText(json)
+  }
+  return project.ext.rnqjsAppConfig
+}
 
 def quickjsLazyEnabled() {
   if (project.hasProperty('rnqjsLazy')) {

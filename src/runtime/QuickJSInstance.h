@@ -39,9 +39,7 @@ class QuickJSInstance : public JSRuntimeFactory {
    * is therefore a build-time question, and the honest default is yes in debug
    * and no in release -- matching where React Native enables its own inspector.
    */
-  QuickJSInstance() {
-    config_.enableDebugger = debuggerEnabledByDefault();
-  }
+  QuickJSInstance() : config_(appConfig()) {}
 
   explicit QuickJSInstance(qjs::QuickJSRuntimeConfig config)
       : config_(std::move(config)) {}
@@ -62,6 +60,33 @@ class QuickJSInstance : public JSRuntimeFactory {
 #else
     return false;
 #endif
+  }
+
+  /// The config the app asked for: the "react-native-quickjs".runtime options
+  /// of its package.json, which the build passes in as RNQJS_CFG_* defines,
+  /// over the engine defaults, and the debugger default above.
+  static qjs::QuickJSRuntimeConfig appConfig() {
+    qjs::QuickJSRuntimeConfig config;
+    config.enableDebugger = debuggerEnabledByDefault();
+#ifdef RNQJS_CFG_MEMORY_LIMIT
+    config.memoryLimit = RNQJS_CFG_MEMORY_LIMIT;
+#endif
+#ifdef RNQJS_CFG_STACK_SIZE
+    config.stackSize = RNQJS_CFG_STACK_SIZE;
+#endif
+#ifdef RNQJS_CFG_GC_DEFER
+    config.deferGC = RNQJS_CFG_GC_DEFER != 0;
+#endif
+#ifdef RNQJS_CFG_GC_IDLE_GAP_MS
+    config.gcIdleGapMs = RNQJS_CFG_GC_IDLE_GAP_MS;
+#endif
+#ifdef RNQJS_CFG_GC_MAX_DEFERRAL_MS
+    config.gcMaxDeferralMs = RNQJS_CFG_GC_MAX_DEFERRAL_MS;
+#endif
+#ifdef RNQJS_CFG_GC_PRESSURE_BYTES
+    config.gcPressureBytes = RNQJS_CFG_GC_PRESSURE_BYTES;
+#endif
+    return config;
   }
 
   std::unique_ptr<JSRuntime> createJSRuntime(
