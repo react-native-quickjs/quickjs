@@ -502,6 +502,12 @@ JSValue QuickJSRuntime::evalInternal(const char *source) noexcept {
 }
 
 QuickJSRuntime::~QuickJSRuntime() {
+  // A runtime may be destroyed on a thread that never entered it (React
+  // Native's host destroys it on its reload thread). The teardown GC scans the
+  // stack between the current frame and the stack top the engine recorded, so
+  // that top has to be this thread's: another thread's top makes the scan walk
+  // across the gap between the two stacks and fault.
+  adoptCurrentThread();
   drainPendingReleases();
   releaseNativePayloads();
   JS_FreeValue(context_, enumeratePropertyNames_);

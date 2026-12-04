@@ -24,6 +24,16 @@
 
 #include "QuickJSRuntime.h"
 
+#include <cstdlib>
+
+namespace {
+// The engine scans the native stack conservatively when AOT code or the young
+// interpreter owns the runtime, as on desktop; QJS_STACKSCAN turns the scan on
+// here so the tests run the collector the way an app does. It is read once per
+// process, so it is set before any test runs.
+const bool kStackScan = (setenv("QJS_STACKSCAN", "1", 0), true);
+}  // namespace
+
 using namespace facebook;
 using clock_type = std::chrono::steady_clock;
 
@@ -134,6 +144,34 @@ TEST(RuntimeThread, EvaluateAdoptsTheCallingThread) {
   });
   worker.join();
   EXPECT_TRUE(adopted);
+}
+
+TEST(RuntimeThread, DestroyingOnAnotherThreadScansOnlyThatThreadsStack) {
+  // React Native's host destroys the runtime on its reload thread. The
+  // teardown GC scans the stack up to the top the engine recorded; left at the
+  // creating thread's top, a destroyer whose stack lies below it walks across
+  // the guard gap between the two stacks and faults.
+  std::unique_ptr<qjs::QuickJSRuntime> runtime;
+  std::atomic<bool> created{false};
+  std::atomic<bool> destroyed{false};
+  std::thread creator([&] {
+    runtime = std::make_unique<qjs::QuickJSRuntime>(qjs::QuickJSRuntimeConfig{});
+    eval(*runtime, "globalThis.kept = [{a: 1}, {b: 2}]; kept.length");
+    created = true;
+    // Alive while the runtime is destroyed, so its stack stays mapped above
+    // the destroyer's.
+    while (!destroyed) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  while (!created) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::thread destroyer([&] { runtime.reset(); });
+  destroyer.join();
+  destroyed = true;
+  creator.join();
+  EXPECT_EQ(runtime, nullptr);
 }
 
 TEST(RuntimeThread, PrepareJavaScriptAdoptsTheCallingThread) {
