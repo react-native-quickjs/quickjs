@@ -45,6 +45,12 @@
 #include "IntlModuleC.h"
 #include "quickjs.h"
 
+#ifdef RNQJS_INTL_DESKTOP_ICU
+/* desktop/IntlPlatformICU.cpp: installs the system-ICU backend, or nothing
+   when no ICU loads. */
+void rnqjs_intl_install_desktop_platform(void);
+#endif
+
 static JSValue js_print(
     JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   (void)this_val;
@@ -134,6 +140,9 @@ int main(int argc, char **argv) {
   JS_SetPropertyStr(ctx, global, "console", console);
   JS_FreeValue(ctx, global);
 
+#ifdef RNQJS_INTL_DESKTOP_ICU
+  rnqjs_intl_install_desktop_platform();
+#endif
   rnqjs_intl_install(ctx);
 
   if (eager || print_backend) {

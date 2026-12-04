@@ -28,9 +28,17 @@
 #include "QuickJSModule.h"
 #include "QuickJSModuleNative.h"
 
+#ifdef RNQJS_INTL_DESKTOP_PLATFORM
+/* The desktop ICU backend (desktop/), installed before Intl is. */
+extern "C" void rnqjs_intl_install_desktop_platform();
+#endif
+
 namespace rnqjs::intl {
 
 void install(jsi::Runtime &rt) {
+#ifdef RNQJS_INTL_DESKTOP_PLATFORM
+  rnqjs_intl_install_desktop_platform();
+#endif
   /*
    * This module requires the engine escape hatch. On a foreign jsi::Runtime it
    * installs nothing rather than installing something that cannot work — JSI

@@ -18,7 +18,8 @@
     "CMakeLists.txt",
     "*.podspec",
     "!**/build",
-    "!**/.cxx"
+    "!**/.cxx",
+    "desktop"
   ],
   "keywords": [
     "react-native",

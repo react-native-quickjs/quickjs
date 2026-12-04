@@ -61,6 +61,7 @@
     "modules/hermes-compat/include",
     "modules/hermes-compat/src",
     "scripts/app-config.js",
+    "tools/bytecode/qjsc.c",
     "scripts/postinstall.js",
     "scripts/bytecode",
     "scripts/generate-module-registry.js",
@@ -73,8 +74,11 @@
     "!android/build",
     "!android/.cxx",
     "!**/__tests__",
+    "desktop",
+    "react-native.config.js",
     "modules/napi/include",
     "modules/napi/cpp",
+    "!desktop/build",
     "!**/.*"
   ],
   "workspaces": [

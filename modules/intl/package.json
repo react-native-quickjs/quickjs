@@ -23,7 +23,8 @@
     "*.podspec",
     "!**/build",
     "!**/.cxx",
-    "!cpp/generated"
+    "!cpp/generated",
+    "desktop"
   ],
   "keywords": [
     "react-native",

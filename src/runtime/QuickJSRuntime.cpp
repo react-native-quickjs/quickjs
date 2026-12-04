@@ -5,6 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "QuickJSRuntime.h"
 
 #include <cstdint>
@@ -610,6 +616,11 @@ size_t QuickJSRuntime::remainingNativeStackBytes() noexcept {
   }
   const auto lowest = reinterpret_cast<uintptr_t>(high) - size;
   return sp > lowest ? static_cast<size_t>(sp - lowest) : 0;
+#elif defined(_WIN32)
+  ULONG_PTR low = 0;
+  ULONG_PTR high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  return low != 0 && sp > low ? static_cast<size_t>(sp - low) : 0;
 #else
   (void)sp;
   return 0;

@@ -228,6 +228,26 @@ if(RNQJS_INTL_BUILD_CLI)
   target_compile_features(intl-bench PRIVATE cxx_std_20)
   target_link_libraries(intl-bench quickjs)
 
+  # intl-cli-icu — the same shell with the desktop backend, which loads the
+  # system ICU at run time (desktop/). Nothing is linked but the loader.
+  option(RNQJS_INTL_BUILD_CLI_ICU "Build intl-cli-icu with the system-ICU backend" OFF)
+  if(RNQJS_INTL_BUILD_CLI_ICU)
+    add_executable(intl-cli-icu
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/intl-cli.c
+      ${RNQJS_INTL_CORE_SOURCES}
+      ${CMAKE_CURRENT_SOURCE_DIR}/desktop/ICULoader.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/desktop/IntlPlatformICU.cpp)
+    add_dependencies(intl-cli-icu rnqjs_intl_generate)
+    target_include_directories(intl-cli-icu PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/desktop
+      ${RNQJS_INTL_GENERATED}
+      ${REACT_NATIVE_QUICKJS_DIR}/engine/quickjs-ng)
+    target_compile_definitions(intl-cli-icu PRIVATE RNQJS_INTL_DESKTOP_ICU=1)
+    target_compile_features(intl-cli-icu PRIVATE cxx_std_20)
+    target_link_libraries(intl-cli-icu quickjs ${CMAKE_DL_LIBS})
+  endif()
+
   # intl-cli-apple — the same shell with the Apple backend linked. The backend
   # is chosen at link time (ios/IntlPlatform.mm registers itself from +load;
   # the stub is what you get when it is absent), and --print-backend says which

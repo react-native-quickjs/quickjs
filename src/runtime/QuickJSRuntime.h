@@ -8,7 +8,9 @@
 #pragma once
 
 #include <jsi/jsi.h>
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <quickjs.h>
 
 #include <atomic>
