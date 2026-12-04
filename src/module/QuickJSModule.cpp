@@ -27,12 +27,17 @@ std::vector<ModuleRegistration> &registry() {
 
 }  // namespace
 
-// Weak default: linking quickjs_jsi without the generated registry TU still
-// links, and a target that compiles that TU overrides this (clang/gcc).
+// A build that generates the registry (RNQJS_GENERATED_MODULES) defines it
+// there and nowhere else. A weak default would satisfy the reference on its
+// own, and when the glue is linked from a static archive the linker then never
+// pulls in the member holding the real registry, so no module installs.
+// Without a generated registry the weak default lets quickjs_jsi link alone.
+#if !RNQJS_GENERATED_MODULES
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((weak)) void registerGeneratedModules() {}
 #else
 void registerGeneratedModules() {}
+#endif
 #endif
 
 void registerModule(const ModuleRegistration &module) {
