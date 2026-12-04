@@ -8838,6 +8838,9 @@ static void e_steal_build(const Q2Func *fn) {
       }
       if (getenv("QJS_AOT_DEBUG_STEAL")) fprintf(stderr, "steal: %s construct pc %d arg %d: trace %s (v%u steps %d crossed %d)\n", fn->g->name, C->pc, j, ok ? "ok" : "no", (unsigned)v, steps, crossed);
       if (!ok) continue;
+      /* Only a boxed value holds a reference to take over; a value kept unboxed (an int, a double) has no
+         JSValue local and nothing to free. */
+      if (e_rep_prefix(v)[0] != 'v') continue;
       /* position: the call is the last instruction of its block (or in C's block) and nothing but moves and constants lies
          between it and the construct */
       {
