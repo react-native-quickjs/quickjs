@@ -126,6 +126,53 @@ static void hex16(const uint8_t *d, char out[33]) {
   out[32] = '\0';
 }
 
+/* --select: the digests the unit may compile (an app's include/exclude rules,
+   resolved to functions by the build). NULL: every function may be compiled. */
+static uint8_t (*g_select)[16];
+static int g_nselect;
+
+static int select_cmp(const void *a, const void *b) { return memcmp(a, b, 16); }
+
+/* Reads one 32-digit hex digest per line; blank lines and lines starting with
+   '#' are skipped. */
+static int select_load(const char *path) {
+  char line[256];
+  int cap = 0;
+  FILE *f = fopen(path, "r");
+  if (f == NULL) {
+    fprintf(stderr, "qjsaot: cannot read --select file %s\n", path);
+    return -1;
+  }
+  while (fgets(line, sizeof(line), f)) {
+    uint8_t d[16];
+    int k;
+    if (line[0] == '#' || line[0] == '\n' || line[0] == '\r' || line[0] == 0) continue;
+    for (k = 0; k < 16; k++) {
+      unsigned v;
+      if (sscanf(line + 2 * k, "%2x", &v) != 1) break;
+      d[k] = (uint8_t)v;
+    }
+    if (k != 16) {
+      fprintf(stderr, "qjsaot: malformed digest in %s: %s", path, line);
+      fclose(f);
+      return -1;
+    }
+    if (g_nselect == cap) {
+      cap = cap ? cap * 2 : 256;
+      g_select = realloc(g_select, sizeof(*g_select) * (size_t)cap);
+      if (g_select == NULL) { fclose(f); return -1; }
+    }
+    memcpy(g_select[g_nselect++], d, 16);
+  }
+  fclose(f);
+  if (g_nselect > 0) qsort(g_select, (size_t)g_nselect, 16, select_cmp);
+  return 0;
+}
+
+static int select_allows(const uint8_t *digest) {
+  return g_select == NULL || bsearch(digest, g_select, (size_t)g_nselect, 16, select_cmp) != NULL;
+}
+
 /* --- refusal census ------------------------------------------------------ */
 
 static const char *reason_name(int r) {
@@ -3723,6 +3770,7 @@ int qjsaot_driver_main(int argc, char **argv) {
   long budget = -1; /* -1 = unlimited */
   double hot_cover = 0.95;
   long min_ops = 1000;
+  const char *list_functions = NULL;
   int all = 0;
   int i, fails = 0;
   JSValue *keep = NULL;
@@ -3759,6 +3807,14 @@ int qjsaot_driver_main(int argc, char **argv) {
       hot_cover = strtod(argv[++i], NULL);
     } else if (strcmp(argv[i], "--self-weights") == 0 && i + 1 < argc) {
       g_self_weights = argv[++i];
+    } else if (strcmp(argv[i], "--select") == 0 && i + 1 < argc) {
+      if (select_load(argv[++i]) != 0) {
+        free(inputs);
+        return 2;
+      }
+      if (g_select == NULL) g_select = malloc(16); /* an empty list allows nothing */
+    } else if (strcmp(argv[i], "--list-functions") == 0 && i + 1 < argc) {
+      list_functions = argv[++i];
     } else if (strcmp(argv[i], "--min-ops") == 0 && i + 1 < argc) {
       min_ops = strtol(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "--layout-header") == 0 && i + 1 < argc) {
@@ -3805,6 +3861,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         stderr,
         "usage: qjsaot --out aot_unit.c [--all] [--budget N] "
         "[--hot-cover F] [--min-ops N] [--profile app.qjsprof] "
+        "[--select digests.txt] [--list-functions out.txt] "
         "[--from-source] bundle.bc ...\n");
     free(inputs);
     return 2;
@@ -3848,6 +3905,31 @@ int qjsaot_driver_main(int argc, char **argv) {
   for (i = 0; i < nkeep; i++) JS_FreeValue(ctx, keep[i]);
   free(keep);
   qsort(funcs, (size_t)nfuncs, sizeof(*funcs), digest_cmp);
+
+  /* --list-functions: every function of the input with its digest and source
+     position (`<digest> <line> <col> <file> <name>`), for a build that maps
+     positions to modules; nothing is generated. */
+  if (list_functions != NULL) {
+    FILE *lf = strcmp(list_functions, "-") == 0 ? stdout : fopen(list_functions, "w");
+    int rc = 0;
+    if (lf == NULL) {
+      fprintf(stderr, "qjsaot: cannot write %s\n", list_functions);
+      rc = 2;
+    } else {
+      for (i = 0; i < nfuncs; i++) {
+        char hex[33];
+        if (i > 0 && memcmp(funcs[i].digest, funcs[i - 1].digest, 16) == 0) continue;
+        hex16(funcs[i].digest, hex);
+        fprintf(lf, "%s %d %d %s %s\n", hex, funcs[i].line, funcs[i].col,
+                funcs[i].file[0] ? funcs[i].file : "-", funcs[i].name[0] ? funcs[i].name : "-");
+      }
+      if (lf != stdout && fclose(lf) != 0) rc = 2;
+    }
+    js_aot_gen_free(rt, funcs, nfuncs);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return rc;
+  }
 
   if (check_unfused_input(funcs, nfuncs) != 0) {
     js_aot_gen_free(rt, funcs, nfuncs);
@@ -4119,6 +4201,9 @@ int qjsaot_driver_main(int argc, char **argv) {
       unsigned long long *wt = calloc((size_t)(nfuncs > 0 ? nfuncs : 1), sizeof(*wt));
       unsigned long long total_wt = 0;
       for (k = 0; k < nuniq; k++) {
+        /* A function --select excludes has no weight: the cover is taken over
+           the functions the unit may compile. */
+        if (!select_allows(funcs[uniq[k]].digest)) continue;
         ops[uniq[k]] = prof_ops_of(g_prof, g_nprof, funcs[uniq[k]].digest);
         total_ops += ops[uniq[k]];
         wt[uniq[k]] = g_self_weights ? self_weight_of(g_self_weights, funcs[uniq[k]].digest) : ops[uniq[k]];
@@ -4257,6 +4342,10 @@ int qjsaot_driver_main(int argc, char **argv) {
             free(why);
           }
         }
+        /* the callee closure may have chosen functions --select excludes: drop
+           them before the budget, so they take no share of it */
+        for (k = 0; k < nuniq; k++)
+          if (sel[uniq[k]] && !select_allows(funcs[uniq[k]].digest)) sel[uniq[k]] = 0;
         /* budget: drop the lowest ops/byte until it fits */
         for (k = 0; k < nuniq; k++)
           if (sel[uniq[k]]) est_bytes += (long)eb[uniq[k]].len;
@@ -4335,6 +4424,11 @@ int qjsaot_driver_main(int argc, char **argv) {
        be in the table: the profile's closure rule selects callees by digest without asking, --all selects everything, and the table, the
        forward declarations and the trampolines name only what has a body. Both rules hold in every selection mode: under --all a body
        whose resumable copies call a callee's resume entry stayed when the callee's body was only a forward, and the unit did not compile. */
+    /* --select: whatever chose a function (the cover, the callee closure,
+       --all), one outside the list stays interpreted; the dependency pass below
+       then drops a body that relied on it. */
+    for (i = 0; i < nfuncs; i++)
+      if (sel[i] && !select_allows(funcs[i].digest)) sel[i] = 0;
     for (i = 0; i < nfuncs; i++)
       if (sel[i] && !eb[i].buf) sel[i] = 0;
     /* a body whose exits name another function's resume or generic body (a region's expanded callees, a resumable copy's callee) cannot stay when that function is not in the unit
