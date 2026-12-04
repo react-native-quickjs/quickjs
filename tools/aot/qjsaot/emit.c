@@ -467,7 +467,7 @@ static int e_inline_typed_ok(const Q2Func *fn) {
     if (facts.fwd != NULL && facts.fwd[i] != Q2_NO_VALUE) continue;
     /* a field read of a copy has to be a grouped access whose miss exits */
     if (in->op == Q2_OP_GET_FIELD && !facts.miss_exits[i] && !e_copy_arm_this_read(fn, in) && !e_copy_tbl_read(fn, in) &&
-        !e_copy_tbl_chain(fn, in)) {
+        !e_copy_tbl_chain(fn, in) && !e_copy_absent_read(fn, in)) {
       if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: field read at clone pc %d (orig %d) is not a grouped exit\n", in->pc, in->opc);
       ok = 0;
       continue;
@@ -503,6 +503,26 @@ static int e_inline_typed_ok(const Q2Func *fn) {
       ok = 0;
       continue;
     }
+    /* a strict equality of two tagged values runs no user code: the chain str_eq / mixed_cmp / ident_cmp decides it */
+    if ((in->rop == ROP_strict_eq || in->rop == ROP_strict_neq) && in->nuse == 2 && in->use[0] < (Q2ValueId)types.nvalues &&
+        in->use[1] < (Q2ValueId)types.nvalues && types.lb[in->use[0]] == E_LB_TAG && types.lb[in->use[1]] == E_LB_TAG &&
+        getenv("QJS_AOT_NOCOPYEQ") == NULL)
+      continue;
+    /* `typeof x` is decided inline (emit_typeof_inline): a predefined atom's string, no call */
+    if (in->rop == ROP_unary && in->narg >= 3 && (int)in->arg[1].val == (int)REG_UN_TYPEOF && in->nuse >= 1 && in->ndef >= 1 &&
+        in->use[0] < (Q2ValueId)types.nvalues && types.lb[in->use[0]] != E_LB_BOT && in->def[0] < (Q2ValueId)types.nvalues &&
+        types.lb[in->def[0]] == E_LB_TAG && getenv("QJS_AOT_NOTYPEOFINL") == NULL)
+      continue;
+    /* ... and so does one of a typed value and a tagged one (a number result against undefined): the typed side is boxed */
+    if ((in->rop == ROP_strict_eq || in->rop == ROP_strict_neq) && in->nuse == 2 && in->use[0] < (Q2ValueId)types.nvalues &&
+        in->use[1] < (Q2ValueId)types.nvalues && types.lb[in->use[0]] != E_LB_BOT && types.lb[in->use[1]] != E_LB_BOT &&
+        (types.lb[in->use[0]] == E_LB_TAG) != (types.lb[in->use[1]] == E_LB_TAG) && getenv("QJS_AOT_NOCOPYEQ") == NULL &&
+        getenv("QJS_AOT_NOCOPYEQMIX") == NULL)
+      continue;
+    /* a fused strict compare against undefined tests the tag of its operand, whatever it holds */
+    if ((in->rop == ROP_branch_cmp_reg_reg || in->rop == ROP_branch_cmp_reg_reg_s) && in->narg >= 1 && in->arg[0].kind == 'b' &&
+        ((int)in->arg[0].val & ~REG_CMP_INVERT) >= REG_BIN_IS_UNDEF)
+      continue;
     /* an equality of two tagged values is decided by the chain str_eq / mixed_cmp / ident_cmp, which never leaves: a copy needs no typed operands for it */
     if ((in->rop == ROP_branch_cmp_reg_reg || in->rop == ROP_branch_cmp_reg_reg_s) && in->nuse == 2 && in->narg >= 1 && in->arg[0].kind == 'b' &&
         in->use[0] < (Q2ValueId)types.nvalues && in->use[1] < (Q2ValueId)types.nvalues && getenv("QJS_AOT_NOCOPYEQ") == NULL) {
@@ -516,8 +536,11 @@ static int e_inline_typed_ok(const Q2Func *fn) {
           types.lb[in->use[k]] == E_LB_BOT) {
         if (getenv("QJS_AOT_DEBUG_INL")) {
           const Q2Value *uv = &fn->values[in->use[k]];
-          fprintf(stderr, "  copy: operand v%d of clone pc %d rop %u (orig %d) is not typed (lb=%d); defined at insn %d rop %u pc %d (has_prof=%d ptypes=0x%x ppc=%d)\n",
-                  (int)in->use[k], in->pc, in->rop, in->opc, types.lb[in->use[k]], uv->insn, uv->insn >= 0 ? fn->insns[uv->insn].rop : 0, uv->insn >= 0 ? fn->insns[uv->insn].pc : -1, uv->has_prof, uv->ptypes, uv->insn >= 0 ? fn->insns[uv->insn].ppc : -1);
+          char rn_[40], dn_[40];
+          e_rop_name(in->rop, rn_, sizeof(rn_));
+          e_rop_name(uv->insn >= 0 ? fn->insns[uv->insn].rop : 0, dn_, sizeof(dn_));
+          fprintf(stderr, "  copy: operand v%d of clone pc %d %s (orig %d) is not typed (lb=%d); defined at insn %d %s pc %d (has_prof=%d ptypes=0x%x ppc=%d)\n",
+                  (int)in->use[k], in->pc, rn_, in->opc, types.lb[in->use[k]], uv->insn, dn_, uv->insn >= 0 ? fn->insns[uv->insn].pc : -1, uv->has_prof, uv->ptypes, uv->insn >= 0 ? fn->insns[uv->insn].ppc : -1);
         }
         ok = 0;
       }
@@ -593,13 +616,15 @@ static int e_drop_nest(Q2InlReq *ir, int nir, int root) {
   int *map = malloc(sizeof(int) * (size_t)(nir > 0 ? nir : 1)), k, n = 0;
   int32_t cpc = ir[root].call_pc;
   if (map == NULL) return 0;
+  /* Each request's nest is decided before any is moved: the compaction below overwrites earlier slots, so following a
+     parent link through the array after it has begun would reach another request's copy. */
   for (k = 0; k < nir; k++) {
     int r = k;
     while (ir[r].parent >= 0) r = ir[r].parent;
-    if (ir[r].call_pc == cpc) {
-      map[k] = -1;
-      continue;
-    }
+    map[k] = ir[r].call_pc == cpc ? -1 : 0;
+  }
+  for (k = 0; k < nir; k++) {
+    if (map[k] < 0) continue;
     map[k] = n;
     ir[n] = ir[k];
     if (ir[n].parent >= 0) ir[n].parent = map[ir[n].parent];
@@ -638,7 +663,12 @@ retry_plan:
       if (bad >= 0 && bad < nir && getenv("QJS_AOT_NODROPNEST") == NULL) {
         int32_t bad_pc = ir[bad].call_pc, nir2 = e_drop_nest(ir, nir, bad);
         if (nir2 < nir) {
-          if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: nest at pc %d dropped, %d of %d copies left\n", bad_pc, nir2, nir);
+          if (getenv("QJS_AOT_DEBUG_INL")) {
+            int q_;
+            fprintf(stderr, "  copy: nest at pc %d dropped, %d of %d copies left:", bad_pc, nir2, nir);
+            for (q_ = 0; q_ < nir2; q_++) fprintf(stderr, " [%s@%d parent %d%s]", ir[q_].g->name, ir[q_].call_pc, ir[q_].parent, ir[q_].fallback ? " fallback" : "");
+            fprintf(stderr, "\n");
+          }
           nir = nir2;
           if (nir == 0) nex = e_plan_licm(fn, &ex);
           goto retry_plan;
@@ -712,7 +742,8 @@ retry_plan:
     /* a copy that builds an object nobody removed would run an allocation without a frame behind it */
     int i;
     for (i = 0; i < fn2.ninsns; i++)
-      if (fn2.insns[i].own > 0 && fn2.insns[i].rop == ROP_construct && fn2.insns[i].vk != Q2_VK_DEF) {
+      if (fn2.insns[i].own > 0 && fn2.insns[i].vk != Q2_VK_DEF &&
+          (fn2.insns[i].rop == ROP_construct || fn2.insns[i].rop == ROP_object_template || fn2.insns[i].rop == ROP_object_fill)) {
         if (dbg) fprintf(stderr, "virt %s: a copied constructor call stays; copying without constructors\n", g->name);
         q2_free(&fn2);
         return e_build_spec_fn(g, fn, 0, out, msg, msglen);
@@ -801,9 +832,11 @@ int e_emit_body(FILE *f, const JSAotGenFunc *g, char hex[33]) {
         if (try_region) e_report_fast(hex, "region", rok, rwhy);
       }
       if (rok) e_fl_clear();
-      /* a region root keeps the speculative body as the native fallback of an entry the region cannot serve (its init failed, its facts word is down): aot_fs_, never the generic body */
+      /* a region root keeps the speculative body as the native fallback of an entry the region cannot serve (its init failed, its facts word is down): aot_fs_, never the generic body.
+         An init fails for good when a path it binds is not plain data (`map.size` is a getter), and the function then runs every call through the fallback, so the fallback is compiled code.
+         QJS_AOT_REGION_NOTWIN=1 hands those entries to the interpreter instead (no twin emitted). */
       g_e_spec_fb = rok;
-      if (rok && e_nogeneric() && getenv("QJS_AOT_KO_SPECTWIN") == NULL && getenv("QJS_AOT_KO_GATEFRAME") == NULL) {
+      if (rok && e_nogeneric() && getenv("QJS_AOT_REGION_NOTWIN") != NULL && getenv("QJS_AOT_KO_GATEFRAME") == NULL) {
         /* the interpreter serves an entry the region cannot, as it serves every other exit: the speculative twin of the root is not emitted */
         if (qjs_aot_rat_mode()) fputs("#line 1 \"NOFRAME\"\n", f);
         fprintf(f, "E_TEXT static JSValue aot_fs_%s(JSContext *ctx, JSRegRun *f, JSValue *fr, uint32_t entry_pc)\n{\n"

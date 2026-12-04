@@ -31,8 +31,8 @@ for v in stack-gcs reg-gcs; do
   QJS_GC_STRESS_POLL=1 run ${v}p "$CK/$v/tests/qjs-run" --optimize-compile "$W/g/run.js"; cmpm ${v}p
 done
 if [ -z "$NOAOT" ]; then
-  # The AOT arms run the program as m1's qjsc bytecode, the build their units were generated from.
-  ${M:-$ROOT/.local/m1}/qjsc "$W/g/run.js" "$W/run.bc" > /dev/null 2>&1 || { echo "seed $seed: qjsc failed on run.js"; bad=1; }
+  # The AOT arms run the program as m1's qjsc --aot-input bytecode, the build and form their units were generated from.
+  ${M:-$ROOT/.local/m1}/qjsc --aot-input "$W/g/run.js" "$W/run.bc" > /dev/null 2>&1 || { echo "seed $seed: qjsc failed on run.js"; bad=1; }
   $ROOT/tools/fuzz/aot-build.sh "$W/g/train.js" "$W/aot" > "$W/aot.build" 2>&1 || { echo "seed $seed: aot build: $(cat $W/aot.build | head -1)"; bad=1; }
   [ -x "$W/aot/run" ] && { run aot "$W/aot/run" "$W/run.bc"; cmpm aot; }
   echo "" > "$W/empty.js"

@@ -197,6 +197,7 @@ typedef struct Q2Insn {
   int16_t thru_cc; /* a guard of a `X.call(...)` copy: 1 + the register holding the builtin `call` (the guard's callee operand is X) */
   uint8_t cold_fb; /* a natively lowered instruction the profile never executed, run through the step engine to keep the function small */
   uint8_t cold;   /* a run of a copied callee's instructions the profile never executed, standing as one throw: the copy leaves there */
+  uint64_t cold_live[2]; /* a cold run's callee registers (the callee's numbering) live at its start: the callee resumes there and reads them */
   uint8_t inlret; /* the branch that ends a copied callee's return: its stores are final here */
   /* In a copy: 1 for a call to a function that is not copied (the stores of the nest are final at it),
      2 for the store of its result, which the call makes itself. Nothing after the call can leave. */
@@ -211,7 +212,7 @@ typedef struct Q2Insn {
      the value currently defined for that register, else Q2_NO_VALUE. */
   Q2ValueId argval[8];
   int8_t nuse;
-  Q2ValueId use[24];
+  Q2ValueId use[64];
   /* A call's argument window, if any: the registers the callee reads. Kept
      beside `use` because the count is dynamic (up to 255). */
   int32_t win_reg, win_n;
@@ -282,15 +283,25 @@ static inline int q2_is_sel(const Q2Insn *in) {
   return 0;
 }
 
-enum { Q2_VK_DEF = 1, Q2_VK_GET, Q2_VK_PROTO };
+enum { Q2_VK_DEF = 1, Q2_VK_GET, Q2_VK_PROTO, Q2_VK_PUT, Q2_VK_ABSENT };
 
-/* A set of objects made by one constructor that never escape: each is represented by the arguments
-   it was constructed with, kept in registers `areg[0..nargs)` (all the sites of the web write
-   the same ones), and made a real object only where the generic body takes over. */
+/* A set of objects made by one constructor that never escape: each is represented by its fields, one register per field
+   (`freg`, all the sites of the web write the same ones), and made a real object only where the generic body takes over.
+   A field starts as what the constructor stores into it: one of its arguments (Q2_VF_ARG, `argidx`), a constant of its code
+   (Q2_VF_CONST: the load `crop` with immediate `con`), or a global the profile saw hold one int (Q2_VF_GFOLD: `con`, confirmed
+   at the construct through the atom at `goff` in the constructor's code). A store to the field afterwards writes its register.
+   A web of an object literal (`lit`) is made by `object_template` of template `ti` of the program the literal is in (the function,
+   or copy `own`), its fields start undefined and the literal's `object_fill` writes all of them; `ctor` is that program. */
+#define Q2_VMAXF 32
+enum { Q2_VF_ARG = 0, Q2_VF_CONST, Q2_VF_GFOLD };
 typedef struct Q2VWeb {
   const struct JSAotGenFunc *ctor; /* the constructor's program */
-  int32_t nargs, areg[8], creg;    /* the constructor value is kept in `creg` */
-  int32_t atom[8], aoff[8], argidx[8], site[8], nfields; /* atom: its id here; aoff: where the constructor's code holds it */
+  int32_t nargs, creg;             /* the constructor value is kept in `creg` */
+  int32_t nfields, freg[Q2_VMAXF];
+  int32_t atom[Q2_VMAXF], aoff[Q2_VMAXF], argidx[Q2_VMAXF], site[Q2_VMAXF]; /* atom: its id here; aoff: where the constructor's code holds it */
+  int32_t fkind[Q2_VMAXF], crop[Q2_VMAXF], goff[Q2_VMAXF];
+  int64_t con[Q2_VMAXF];
+  int32_t lit, ti, own;
 } Q2VWeb;
 
 /* ---- functions ----------------------------------------------------------- */
@@ -356,7 +367,7 @@ int q2_build(const struct JSAotGenFunc *g, Q2Func *out);
    `fallthrough`, at the end of the block that falls into `anchor_pc`), and the original becomes a
    copy of it. */
 /* A rewrite of one instruction of the combined program, found by its pc. */
-enum { Q2_RW_CONSTRUCT = 1, Q2_RW_GET, Q2_RW_PROTO };
+enum { Q2_RW_CONSTRUCT = 1, Q2_RW_GET, Q2_RW_PROTO, Q2_RW_PUT, Q2_RW_LIT, Q2_RW_FILL, Q2_RW_CHAIN, Q2_RW_ABSENT };
 typedef struct Q2Rewrite {
   int kind, pc, web, arg;
 } Q2Rewrite;

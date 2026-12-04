@@ -86,6 +86,7 @@ const void *qjs_aot_prof_shape(int id, int *proto, char *digest, int *nfields,
                                const char ***fields, unsigned **flags);
 int qjs_aot_prof_site_proto2(const uint8_t dg[16], int site);
 int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc);
+int qjs_aot_prof_copy_cold(const uint8_t dg[16], int pc);
 int qjs_aot_coldcopy_off(void);
 unsigned long long qjs_aot_prof_pc_count(const uint8_t dg[16], int pc);
 int qjs_aot_prof_pc_hot(const uint8_t dg[16], int pc);
@@ -987,10 +988,24 @@ static int pm_exit_load(const Q2Func *fn, EFacts *f, const Q2Insn *in, const Sit
          e_facts_site_group(f, ref[0].site) < 0 && !e_facts_site_poly(f, ref[0].site);
 }
 
+/* A plain global store of a copied callee (`__SINK__ += v` in a callee) that the profile ran: the store goes through the cell the global
+   cache holds, or the copy leaves before it and the callee resumes there (the generic body stores), so it runs no JavaScript and is no
+   safepoint. QJS_AOT_NOCOPYPUTG=1 turns it off. */
+int e_copy_put_global_ok(const struct JSAotGenFunc *cg, const Q2Insn *in) {
+  return in->rop == ROP_put_global && in->narg >= 3 && in->arg[0].kind == 'a' && in->arg[0].off >= 0 && in->arg[1].kind == 'r' &&
+         (int)in->arg[2].val == 0 && !qjs_aot_prof_unexecuted(cg->digest, in->opc >= 0 ? in->opc : in->pc) &&
+         getenv("QJS_AOT_NOCOPYPUTG") == NULL;
+}
+static int global_store_exit_ok(const Q2Func *fn, const Q2Insn *in) {
+  return in->own > 0 && in->own <= fn->ninl && fn->inl != NULL && e_copy_put_global_ok(fn->inl[in->own - 1].g, in);
+}
+
 static int is_safepoint(const Q2Func *fn, EFacts *f, const Q2Insn *in, int grouped_exit) {
   int kind = insn_kind(in);
   if (grouped_exit && elem_region_ok(fn, in)) return 0;
   if (grouped_exit && global_exit_ok(fn, in)) return 0;
+  if (grouped_exit && global_store_exit_ok(fn, in)) return 0;
+  if (grouped_exit && e_copy_objis_site(fn, in)) return 0;
   if (grouped_exit && pure_call_ok(fn, in)) return 0;
   if (kind == E_SK_FIELD) {
     SiteRef ref[2];
@@ -1163,6 +1178,14 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
   }
 
   if (grouped_exit && global_exit_ok(fn, in)) {
+    kind = E_SK_NOJS;
+    f->miss_exits[insn] = 1;
+  }
+  if (grouped_exit && global_store_exit_ok(fn, in)) {
+    kind = E_SK_NOJS;
+    f->miss_exits[insn] = 1;
+  }
+  if (grouped_exit && e_copy_objis_site(fn, in)) {
     kind = E_SK_NOJS;
     f->miss_exits[insn] = 1;
   }
@@ -2437,8 +2460,12 @@ int qjs_aot_light_need(const char hex[33]);
 
 int e_inline_allow_construct = 1;
 int e_inline_allow_ext = 1;
+/* What a constructor stores into `this`, field by field, in order (see Q2VWeb for the kinds of value). */
 typedef struct CtorSum {
-  int nfields, atom[8], aoff[8], argidx[8], site[8], nparams;
+  int nfields, atom[Q2_VMAXF], aoff[Q2_VMAXF], argidx[Q2_VMAXF], site[Q2_VMAXF], nparams;
+  int fkind[Q2_VMAXF], crop[Q2_VMAXF], goff[Q2_VMAXF];
+  int64_t con[Q2_VMAXF];
+  int lit, ti, own; /* an object literal: template `ti` of copy `own` (0: the function) */
 } CtorSum;
 static int ctor_candidate(const Q2Func *fn, const Q2Insn *ci, const JSAotGenFunc **cg_out, CtorSum *sum);
 
@@ -2511,14 +2538,26 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
   int i, ok = 1, has_back_edge = 0;
   e_inl_why = "ok";
   inl_ncalls = 0;
+  /* the cap counts the bytes a copy holds: with cold copies, the callee's instructions the profile ran (a rare branch is one way out) */
+  int hot_len = inl_hot_on() && !qjs_aot_coldcopy_off() && getenv("QJS_AOT_NOHOTLEN") == NULL;
   if (cg->func_kind != 0 || cg->ctl_count != 0 || cg->light_var_count != 0 || cg->arg_count > 6 ||
-      cg->len > (inl_hot_on() ? inl_callee_cap() : 400)) {
+      (!hot_len && cg->len > (inl_hot_on() ? inl_callee_cap() : 400)) || cg->len > 4 * inl_callee_cap()) {
     e_inl_why = "kind/ctl/vars/args/len";
     return 0;
   }
   if (q2_build(cg, &cf) < 0) {
     q2_free(&cf);
     return 0;
+  }
+  if (hot_len) {
+    long hl = 0;
+    for (i = 0; i < cf.ninsns; i++)
+      if (cf.insns[i].pc >= 0 && !qjs_aot_prof_copy_cold(cg->digest, cf.insns[i].pc)) hl += cf.insns[i].next - cf.insns[i].pc;
+    if (hl > inl_callee_cap()) {
+      e_inl_why = "kind/ctl/vars/args/len";
+      q2_free(&cf);
+      return 0;
+    }
   }
   if (cf.ninsns > (inl_hot_on() ? 1000 : 70)) { ok = 0; e_inl_why = "more than 70 instructions"; }
   for (i = 0; ok && i < cf.ninsns; i++) {
@@ -2529,8 +2568,8 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
   }
   for (i = 0; ok && i < cf.ninsns; i++) {
     const Q2Insn *in = &cf.insns[i];
-    /* an instruction the profile never ran is not copied (the copy leaves there): it cannot refuse the callee */
-    if (inl_hot_on() && !qjs_aot_coldcopy_off() && qjs_aot_prof_unexecuted(cg->digest, in->pc)) continue;
+    /* an instruction the profile never ran, or ran rarely, is not copied (the copy leaves there): it cannot refuse the callee */
+    if (inl_hot_on() && !qjs_aot_coldcopy_off() && qjs_aot_prof_copy_cold(cg->digest, in->pc)) continue;
     /* A copy may build an object of a plain constructor: the copy is kept only if that object is
        never made (see e_plan_virtual), so its constructor must be one that can be. */
     if (in->rop == ROP_get_global) {
@@ -2548,6 +2587,15 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
       if (!e_inline_allow_construct || !ctor_candidate(&cf, in, &cg2, &sm)) ok = 0;
       continue;
     }
+    /* An object literal: like a construct, the copy is kept only if the object is never made (see e_plan_virtual). */
+    if (in->rop == ROP_object_template || in->rop == ROP_object_fill) {
+      if (!e_inline_allow_construct || getenv("QJS_AOT_NOVIRTLIT") != NULL) ok = 0;
+      continue;
+    }
+    /* A constant of the callee's pool or code: the copy reads it through the callee's bytecode (see emit_alloc_op). */
+    if (in->rop == ROP_load_const) continue;
+    /* A plain global store: through the global cell, or the copy leaves before it (see e_copy_put_global_ok). */
+    if (in->rop == ROP_put_global && inl_hot_on() && e_copy_put_global_ok(cg, in)) continue;
     switch (in->op) {
       case Q2_OP_CONST:
       case Q2_OP_MOVE:
@@ -2629,7 +2677,7 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
       static char why[80];
       char nm[48];
       e_rop_name(in->rop, nm, sizeof(nm));
-      snprintf(why, sizeof(why), "instruction %s", nm);
+      snprintf(why, sizeof(why), "instruction %s@%d op %d", nm, in->pc, in->op);
       e_inl_why = why;
     }
   }
@@ -2765,8 +2813,9 @@ static int plan_copy(
         ci = &cf.insns[j];
         ci_ix = j;
       }
-    if (inl_hot_on() && ci != NULL && qjs_aot_prof_site_calls(cg->digest, ci->next) == 0) {
-      /* a call that never ran in the profile: cold, so it is not copied and nothing below it is considered; it stays a call, which the
+    if (inl_hot_on() && ci != NULL &&
+        (qjs_aot_prof_site_calls(cg->digest, ci->next) == 0 || (!qjs_aot_coldcopy_off() && qjs_aot_prof_copy_cold(cg->digest, ci->pc)))) {
+      /* a call that never ran in the profile, or ran rarely: cold, so it is not copied and nothing below it is considered; it stays a call, which the
          copy leaves at (the generic body makes it) */
       if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  nested call at pc %d of %s never ran: left as a call\n", calls[c].pc, cg->name);
       continue;
@@ -2775,6 +2824,11 @@ static int plan_copy(
         qjs_aot_prof_callees(cg->digest, ci->next, &cnt, hex, kind, hits) && cnt == 1 && kind[0] == 2 &&
         ((ci->win_n == 1 && strcmp(hex[0], "js_array_push:0") == 0) || (ci->win_n == 0 && strcmp(hex[0], "js_array_pop:0") == 0))) {
       /* Array.prototype.push: the copy does it in place (see e_arrayop_site) */
+      continue;
+    }
+    if (ci != NULL && ci->win_n == 2 && getenv("QJS_AOT_NOOBJIS") == NULL && (ci->rop == ROP_call || ci->rop == ROP_call_method) &&
+        qjs_aot_prof_callees(cg->digest, ci->next, &cnt, hex, kind, hits) && cnt == 1 && kind[0] == 2 && strcmp(hex[0], "js_object_is:0") == 0) {
+      /* Object.is: the copy decides SameValue in place (see e_copy_objis_site) */
       continue;
     }
     if (ci != NULL && inl_hot_on() && getenv("QJS_AOT_NESTARMS") != NULL && ci->win_n <= 6 && ci->nredef == 0 && ci->ndef == 1 &&
@@ -3046,9 +3100,13 @@ int e_plan_inline(const Q2Func *fn, Q2InlReq **out) {
    `new C(a, b)` where C only stores its parameters into fields of `this` makes an object that is its
    arguments: when every use of it is a read of one of those fields, a copy, or a join with another such
    object, the object is never made. See q2_apply_rewrites. */
+int e_gfold_value(const Q2Func *fn, const Q2Insn *in, int32_t *val);
 static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
   Q2Func cf;
-  int i, ok = 1, kind[512], nreg;
+  /* per register: 1 `this`, 2 + k parameter k, -1 - c constant c of the tables below, 0 anything else */
+  int i, ok = 1, kind[512], nreg, nk = 0, dbg = getenv("QJS_AOT_DEBUG_VIRT") != NULL;
+  int kfk[64], krop[64], kgoff[64];
+  int64_t kcon[64];
   memset(out, 0, sizeof(*out));
   if (cg->func_kind != 0 || cg->ctl_count != 0 || cg->light_var_count != 0 || cg->reg_count > 500) return 0;
   if (q2_build(cg, &cf) < 0) {
@@ -3084,9 +3142,41 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
         s = (int)(in->arg[1].val >> 4);
         if (d < nreg && s < nreg) kind[d] = kind[s]; else ok = 0;
         break;
+      case ROP_load_undefined:
+      case ROP_load_null:
+      case ROP_load_true:
+      case ROP_load_false:
+      case ROP_load_i8:
+      case ROP_load_i8_s:
+      case ROP_load_i32:
+        d = (int)(in->arg[0].val >> 4);
+        if (d >= nreg || nk >= 64) {
+          ok = 0;
+          break;
+        }
+        kfk[nk] = Q2_VF_CONST;
+        krop[nk] = in->rop;
+        kcon[nk] = in->narg >= 2 ? in->arg[1].val : 0;
+        kgoff[nk] = -1;
+        kind[d] = -1 - nk++;
+        break;
+      case ROP_get_global: {
+        int32_t gv;
+        d = (int)(in->arg[0].val >> 4);
+        if (d >= nreg || nk >= 64 || in->narg < 2 || in->arg[1].kind != 'a' || in->arg[1].off < 0 || !e_gfold_value(&cf, in, &gv)) {
+          ok = 0;
+          break;
+        }
+        kfk[nk] = Q2_VF_GFOLD;
+        krop[nk] = ROP_load_i32;
+        kcon[nk] = gv;
+        kgoff[nk] = in->arg[1].off;
+        kind[d] = -1 - nk++;
+        break;
+      }
       case ROP_put_field: {
         int recv = (int)(in->arg[0].val >> 4), val = (int)(in->arg[3].val >> 4), j;
-        if (recv >= nreg || val >= nreg || kind[recv] != 1 || kind[val] < 2 || out->nfields >= 8) {
+        if (recv >= nreg || val >= nreg || kind[recv] != 1 || (kind[val] < 2 && kind[val] >= 0) || out->nfields >= Q2_VMAXF) {
           ok = 0;
           break;
         }
@@ -3108,13 +3198,29 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
         }
         out->atom[out->nfields] = (int)in->arg[1].val;
         out->aoff[out->nfields] = in->arg[1].off;
-        out->argidx[out->nfields] = kind[val] - 2;
+        if (kind[val] >= 2) {
+          out->fkind[out->nfields] = Q2_VF_ARG;
+          out->argidx[out->nfields] = kind[val] - 2;
+          out->goff[out->nfields] = -1;
+        } else {
+          int c = -1 - kind[val];
+          out->fkind[out->nfields] = kfk[c];
+          out->argidx[out->nfields] = -1;
+          out->crop[out->nfields] = krop[c];
+          out->con[out->nfields] = kcon[c];
+          out->goff[out->nfields] = kgoff[c];
+        }
         out->nfields++;
         break;
       }
       case ROP_return_undefined:
         break;
       default:
+        if (dbg) {
+          char nm[64];
+          e_rop_name(in->rop, nm, sizeof(nm));
+          fprintf(stderr, "virt: constructor body: %s at pc %d is not a field store\n", nm, (int)in->pc);
+        }
         ok = 0;
     }
   }
@@ -3130,7 +3236,7 @@ int e_ctor_fields(const char hex[33], int *nf, int aoff[8], int argidx[8]) {
   int i;
   if (cg == NULL || !ctor_summary(cg, &sm) || sm.nfields <= 0 || sm.nfields > 8) return 0;
   for (i = 0; i < sm.nfields; i++) {
-    if (sm.aoff[i] < 0) return 0;
+    if (sm.aoff[i] < 0 || sm.fkind[i] != Q2_VF_ARG) return 0;
     aoff[i] = sm.aoff[i];
     argidx[i] = sm.argidx[i];
   }
@@ -3182,6 +3288,41 @@ static int rw_push(Q2Rewrite **rw, int *nrw, int *caprw, int kind, int pc, int w
   (*rw)[*nrw].arg = arg;
   (*nrw)++;
   return 0;
+}
+
+/* An object literal that could be virtual: `object_template` of a template whose every property the
+   literal's own `object_fill` (the only fill of that value) writes, all in the program the template is in. Its fields are
+   the template's properties, in order. */
+static int lit_candidate(const Q2Func *fn, int ti_insn, const JSAotGenFunc **cg_out, CtorSum *sum) {
+  const Q2Insn *ti = &fn->insns[ti_insn];
+  const JSAotGenFunc *g = q2_insn_g(fn, ti);
+  int t, j, nfill = 0, n = -1;
+  if (getenv("QJS_AOT_NOVIRTLIT") != NULL) return 0;
+  if (ti->rop != ROP_object_template || ti->ndef != 1 || ti->narg < 2) return 0;
+  t = (int)ti->arg[1].val;
+  if (g == NULL || t < 0 || t >= g->objlit_count || g->objlit_atoms == NULL || g->objlit_atoms[t] == NULL) return 0;
+  for (j = 0; j < fn->ninsns; j++) {
+    const Q2Insn *fi = &fn->insns[j];
+    if (fi->rop != ROP_object_fill || fi->nuse < 1 || fi->use[0] != ti->def[0]) continue;
+    if (fi->own != ti->own || fi->narg < 4 || (int)fi->arg[3].val != t || fi->win_val == NULL) return 0;
+    n = (int)fi->arg[2].val;
+    nfill++;
+  }
+  if (nfill != 1 || n < 1 || n != (int)g->objlit_nprops[t] || n > Q2_VMAXF) return 0;
+  memset(sum, 0, sizeof(*sum));
+  sum->nfields = n;
+  for (j = 0; j < n; j++) {
+    sum->atom[j] = (int)g->objlit_atoms[t][j];
+    sum->aoff[j] = -1;
+    sum->site[j] = -1;
+    sum->fkind[j] = Q2_VF_CONST;
+    sum->crop[j] = ROP_load_undefined;
+  }
+  sum->lit = 1;
+  sum->ti = t;
+  sum->own = ti->own;
+  *cg_out = g;
+  return 1;
 }
 
 int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrite **rw_out, int *nrw_out) {
@@ -3276,6 +3417,17 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
   for (c = 0; c < fn->ninsns; c++) {
     const Q2Insn *ci = &fn->insns[c];
     const JSAotGenFunc *cg;
+    if (ci->rop == ROP_object_template && ci->ndef == 1) {
+      if (!lit_candidate(fn, c, &cg, &sums[ncand])) {
+        if (dbg) fprintf(stderr, "virt: literal at pc %d own %d is not a candidate\n", (int)ci->pc, (int)ci->own);
+        continue;
+      }
+      if (dbg) fprintf(stderr, "virt: candidate literal at pc %d own %d (%d fields)\n", (int)ci->pc, (int)ci->own, sums[ncand].nfields);
+      cgs[ncand] = cg;
+      candof[ci->def[0]] = ncand;
+      ncand++;
+      continue;
+    }
     if (ci->rop != ROP_construct || ci->ndef != 1) continue;
     if (!ctor_candidate(fn, ci, &cg, &sums[ncand])) {
       if (dbg) fprintf(stderr, "virt: construct at pc %d own %d is not a candidate\n", (int)ci->pc, (int)ci->own);
@@ -3298,7 +3450,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
   for (c = 0; c < fn->ninsns; c++) {
     const Q2Insn *ci = &fn->insns[c];
     int root, nmem = 0, ok = 1, first_rw = nrw, nc2 = 0, cands[16], cc0 = -1, m;
-    if (ci->rop != ROP_construct || ci->ndef != 1 || candof[ci->def[0]] < 0) continue;
+    if ((ci->rop != ROP_construct && ci->rop != ROP_object_template) || ci->ndef != 1 || candof[ci->def[0]] < 0) continue;
     root = uf_find(uf, (int)ci->def[0]);
     if (claimed_root[root]) continue;
     claimed_root[root] = 1;
@@ -3312,9 +3464,12 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       {
         const Q2Insn *di = &fn->insns[mv->insn];
         if ((di->rop == ROP_move || di->rop == ROP_move_s || di->rop == ROP_move_xfer) && di->vk == 0) continue;
-        if (di->rop == ROP_construct && candof[memlist[j]] >= 0) {
+        if ((di->rop == ROP_construct || di->rop == ROP_object_template) && candof[memlist[j]] >= 0) {
+          const CtorSum *s0, *s1;
           if (cc0 < 0) cc0 = candof[memlist[j]];
-          if (cgs[candof[memlist[j]]] != cgs[cc0] || nc2 >= 16) ok = 0;
+          s0 = &sums[cc0];
+          s1 = &sums[candof[memlist[j]]];
+          if (cgs[candof[memlist[j]]] != cgs[cc0] || nc2 >= 16 || s0->lit != s1->lit || s0->ti != s1->ti || s0->own != s1->own) ok = 0;
           else cands[nc2++] = mv->insn;
         } else {
           ok = 0;
@@ -3342,6 +3497,8 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
           continue;
         } else if (ui->inlg) {
           continue; /* the guard of a copied callee: the copy reads the object as the receiver or an argument */
+        } else if (ui->cold && sums[cc0].lit && getenv("QJS_AOT_NOVIRTCOLD") == NULL) {
+          continue; /* a copy's cold stub: the way out there makes the literal from its fields' registers (e_virt_expr) */
         } else if ((ui->rop == ROP_get_field || ui->rop == ROP_get_field_own || ui->rop == ROP_get_field2 ||
                     ui->rop == ROP_get_field2_own) &&
                    ui->nuse >= 1 && u->slot == 0 && ui->ndef == 1 && ui->narg >= 3) {
@@ -3352,12 +3509,43 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
           for (sa = 0; sa < ui->narg; sa++)
             if (ui->arg[sa].kind == 's') site = (int)ui->arg[sa].val;
           if (found >= 0) {
-            if (rw_push(&rw, &nrw, &caprw, Q2_RW_GET, ui->pc, nweb, sm->argidx[found]) < 0) goto done;
-          } else if (site >= 0 && e_facts_site_group(&facts, site) >= 0 && e_facts_site_proto(&facts, site) == 1) {
+            if (rw_push(&rw, &nrw, &caprw, Q2_RW_GET, ui->pc, nweb, found) < 0) goto done;
+          } else if (!sm->lit && site >= 0 && e_facts_site_group(&facts, site) >= 0 && e_facts_site_proto(&facts, site) == 1) {
             if (rw_push(&rw, &nrw, &caprw, Q2_RW_PROTO, ui->pc, nweb, 0) < 0) goto done;
+          } else if (sm->lit && e_copy_absent_read(fn, ui) && getenv("QJS_AOT_NOVIRTABSENT") == NULL) {
+            /* a property the literal does not make (`config.key`): undefined while no link of its chain has it */
+            if (rw_push(&rw, &nrw, &caprw, Q2_RW_ABSENT, ui->pc, nweb, 0) < 0) goto done;
           } else {
             ok = 0;
           }
+        } else if ((ui->rop == ROP_get_field_chain || ui->rop == ROP_get_field_chain_own) && u->slot == 0 && ui->narg >= 8 &&
+                   ui->arg[0].kind == 'r' && ui->arg[2].kind == 'a' && ui->arg[4].kind == 'r' && ui->arg[6].kind == 'a' &&
+                   ui->arg[7].kind == 's') {
+          /* a chained read whose first link is a field: the field's register, then a read of the second link */
+          int found = -1, sa;
+          const CtorSum *sm = &sums[cc0];
+          for (sa = 0; sa < sm->nfields; sa++)
+            if (sm->atom[sa] == (int)ui->arg[2].val) found = sa;
+          if (found < 0) ok = 0;
+          else if (rw_push(&rw, &nrw, &caprw, Q2_RW_CHAIN, ui->pc, nweb, found) < 0) goto done;
+        } else if (ui->rop == ROP_object_fill && u->slot == 0 && sums[cc0].lit && ui->narg >= 4 &&
+                   (int)ui->arg[3].val == sums[cc0].ti && ui->own == sums[cc0].own && (int)ui->arg[2].val == sums[cc0].nfields) {
+          /* the literal's fill: each field's register takes its value from the window. A value of the web itself would be the
+             object escaping into itself. */
+          int wk;
+          for (wk = 0; wk < ui->win_n; wk++)
+            if (ui->win_val[wk] < (Q2ValueId)nv && uf_find(uf, (int)ui->win_val[wk]) == root) ok = 0;
+          if (ok && rw_push(&rw, &nrw, &caprw, Q2_RW_FILL, ui->pc, nweb, 0) < 0) goto done;
+        } else if (ui->rop == ROP_put_field && ui->narg >= 4 && ui->argval[0] == (Q2ValueId)x && ui->arg[1].kind == 'a' &&
+                   (ui->argval[3] >= (Q2ValueId)nv || uf_find(uf, (int)ui->argval[3]) != root)) {
+          /* a store to one of the fields the constructor made: the field's register takes the value. The value must not be an
+             object of the web (that would be the object escaping into itself). */
+          int found = -1, sa;
+          const CtorSum *sm = &sums[cc0];
+          for (sa = 0; sa < sm->nfields; sa++)
+            if (sm->atom[sa] == (int)ui->arg[1].val) found = sa;
+          if (found < 0) ok = 0;
+          else if (rw_push(&rw, &nrw, &caprw, Q2_RW_PUT, ui->pc, nweb, found) < 0) goto done;
         } else {
           ok = 0;
         }
@@ -3389,6 +3577,17 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
         if (!((lo[r >> 6] >> (r & 63)) & 1) || si->inlg || si->rop == ROP_return || si->rop == ROP_return_undefined)
           continue;
         if (si->rop == ROP_construct && candof[si->def[0]] >= 0 && !isreal[candof[si->def[0]]]) continue;
+        /* An op whose roles the IR does not know reloads every register it may rewrite from the frame, and the frame holds no
+           object for a member: the register would come back without the object. */
+        {
+          int k;
+          for (k = 0; ok && k < si->nredef; k++)
+            if (si->redef_reg[k] == r) {
+              if (dbg) fprintf(stderr, "virt: web at pc %d: reg %d is rewritten by the op at pc %d own %d\n", (int)ci->pc, r, (int)si->pc, (int)si->own);
+              ok = 0;
+            }
+        }
+        if (!ok) break;
         if (is_safepoint(fn, &facts, si, 1)) {
           if (dbg) {
             char nm[64];
@@ -3400,22 +3599,41 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
     }
     /* the objects of the web share its argument registers: at a construct no other object of the
        web may still be needed */
-    for (j = 0; ok && j < nc2; j++) {
-      const Q2Insn *cj = &fn->insns[cands[j]];
+    for (j = 0; ok && j < 2 * nc2; j++) {
+      /* a literal's fields are written at its template (undefined) and at its fill: no other object may be needed at either */
+      int at = cands[j >> 1];
+      const Q2Insn *cj = &fn->insns[at];
       int defreg = fn->values[cj->def[0]].reg;
-      int endi = cands[j];
+      int endi, q4;
       const uint64_t *lo;
       uint8_t over[512];
+      if (j & 1) {
+        if (!sums[cc0].lit) continue;
+        for (q4 = at + 1; q4 < fn->ninsns; q4++)
+          if (fn->insns[q4].rop == ROP_object_fill && fn->insns[q4].nuse >= 1 && fn->insns[q4].use[0] == cj->def[0]) break;
+        if (q4 >= fn->ninsns) {
+          ok = 0;
+          break;
+        }
+        at = q4;
+      }
+      endi = at;
       memset(over, 0, sizeof(over));
-      if (cj->own) {
+      if (cj->own && (!sums[cc0].lit || (j & 1))) {
         /* In a copied callee the registers the call reads stay live to the end of the copy (an exit
            inside it leaves for the call), so the object is judged where the copy ends; nothing after
            the construct in the copy may then leave. */
         int q3;
-        for (q3 = cands[j] + 1; q3 < fn->ninsns && fn->insns[q3].own == cj->own; q3++) {
+        for (q3 = at + 1; q3 < fn->ninsns && fn->insns[q3].own == cj->own; q3++) {
           const Q2Insn *ti = &fn->insns[q3];
-          if (ti->rop != ROP_move && ti->rop != ROP_move_s && ti->rop != ROP_load_undefined && ti->rop != ROP_branch) {
-            if (dbg) fprintf(stderr, "virt: web at pc %d: the copy leaves after the construct at pc %d\n", (int)ci->pc, (int)cj->pc);
+          /* (a never-run instruction resumes the callee there, with the object made from its fields) */
+          if (ti->rop != ROP_move && ti->rop != ROP_move_s && ti->rop != ROP_load_undefined && ti->rop != ROP_branch &&
+              !(sums[cc0].lit && ti->cold)) {
+            if (dbg) {
+              char nm3[48];
+              e_rop_name(ti->rop, nm3, sizeof(nm3));
+              fprintf(stderr, "virt: web at pc %d: the copy leaves after the construct at pc %d (%s at pc %d)\n", (int)ci->pc, (int)cj->pc, nm3, (int)ti->pc);
+            }
             ok = 0;
           }
           for (m = 0; m < ti->ndef; m++) {
@@ -3438,8 +3656,8 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
     }
     if (ok) {
       int regs = 0, w;
-      for (w = 0; w < nweb; w++) regs += webs[w].nargs + 1;
-      if (nweb >= 8 || regs + sums[cc0].nparams + 1 > 20) ok = 0;
+      for (w = 0; w < nweb; w++) regs += webs[w].nfields + 1;
+      if (nweb >= 8 || regs + sums[cc0].nfields + 1 > 48) ok = 0;
     }
     if (!ok) {
       nrw = first_rw;
@@ -3463,10 +3681,17 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
         webs[nweb].aoff[j] = sm->aoff[j];
         webs[nweb].argidx[j] = sm->argidx[j];
         webs[nweb].site[j] = sm->site[j];
+        webs[nweb].fkind[j] = sm->fkind[j];
+        webs[nweb].crop[j] = sm->crop[j];
+        webs[nweb].con[j] = sm->con[j];
+        webs[nweb].goff[j] = sm->goff[j];
       }
       webs[nweb].nfields = sm->nfields;
+      webs[nweb].lit = sm->lit;
+      webs[nweb].ti = sm->ti;
+      webs[nweb].own = sm->own;
       for (j = 0; j < nc2; j++)
-        if (rw_push(&rw, &nrw, &caprw, Q2_RW_CONSTRUCT, fn->insns[cands[j]].pc, nweb, 0) < 0) goto done;
+        if (rw_push(&rw, &nrw, &caprw, sm->lit ? Q2_RW_LIT : Q2_RW_CONSTRUCT, fn->insns[cands[j]].pc, nweb, 0) < 0) goto done;
       nweb++;
     }
   }

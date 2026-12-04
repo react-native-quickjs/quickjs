@@ -52,12 +52,38 @@ static int q2_dominators(Q2Verify *v) {
   const Q2Func *f = v->f;
   int nb = f->nblocks, words = q2_vbits_words(nb);
   uint64_t *tmp = malloc(sizeof(uint64_t) * (size_t)words);
-  int i, changed = 1, pass = 0;
+  /* each block's predecessors (other blocks with an edge to it, ascending), gathered once: finding them by scanning
+     every block for every block on every pass made a large function's check cubic in its block count */
+  int *pstart = calloc((size_t)nb + 1, sizeof(int)), *plist = NULL;
+  int i, b, s, changed = 1, pass = 0, np = 0;
 
-  if (!tmp) return -1;
+  if (!tmp || !pstart) { free(tmp); free(pstart); return -1; }
+  for (b = 0; b < nb; b++)
+    for (s = 0; s < f->blocks[b].nsucc; s++) {
+      int t = f->blocks[b].succ_block[s], dup = 0, s2;
+      if (t < 0 || t >= nb || t == b) continue;
+      for (s2 = 0; s2 < s; s2++) if (f->blocks[b].succ_block[s2] == t) dup = 1;
+      if (!dup) { pstart[t + 1]++; np++; }
+    }
+  for (i = 0; i < nb; i++) pstart[i + 1] += pstart[i];
+  plist = malloc(sizeof(int) * (size_t)(np > 0 ? np : 1));
+  if (!plist) { free(tmp); free(pstart); return -1; }
+  {
+    int *fill = malloc(sizeof(int) * (size_t)(nb > 0 ? nb : 1));
+    if (!fill) { free(tmp); free(pstart); free(plist); return -1; }
+    memcpy(fill, pstart, sizeof(int) * (size_t)nb);
+    for (b = 0; b < nb; b++)
+      for (s = 0; s < f->blocks[b].nsucc; s++) {
+        int t = f->blocks[b].succ_block[s], dup = 0, s2;
+        if (t < 0 || t >= nb || t == b) continue;
+        for (s2 = 0; s2 < s; s2++) if (f->blocks[b].succ_block[s2] == t) dup = 1;
+        if (!dup) plist[fill[t]++] = b;
+      }
+    free(fill);
+  }
   v->dom = malloc(sizeof(uint64_t) * (size_t)words * (size_t)nb);
   if (!v->dom) {
-    free(tmp);
+    free(tmp); free(pstart); free(plist);
     return -1;
   }
   memset(v->dom, 0xff, (size_t)words * (size_t)nb * 8);
@@ -67,37 +93,24 @@ static int q2_dominators(Q2Verify *v) {
     changed = 0;
     for (i = 1; i < nb; i++) {
       uint64_t *d = v->dom + (size_t)i * words;
-      int b, first = 1, w;
-      for (w = 0; w < words; w++) tmp[w] = ~0ull;
-      for (b = 0; b < nb; b++) {
-        int s, has_edge = 0;
-        if (b == i) continue;
-        for (s = 0; s < f->blocks[b].nsucc; s++)
-          if (f->blocks[b].succ_block[s] == i) has_edge = 1;
-        if (!has_edge) continue;
-        if (first) {
-          memcpy(tmp, v->dom + (size_t)b * words, (size_t)words * 8);
-          first = 0;
-        } else {
-          for (w = 0; w < words; w++) tmp[w] &= v->dom[(size_t)b * words + w];
-        }
-      }
-      if (first) { /* unreachable block: only itself */
+      int k, w;
+      if (pstart[i] == pstart[i + 1]) { /* unreachable block: only itself */
         for (w = 0; w < words; w++) tmp[w] = 0;
+      } else {
+        memcpy(tmp, v->dom + (size_t)plist[pstart[i]] * words, (size_t)words * 8);
+        for (k = pstart[i] + 1; k < pstart[i + 1]; k++)
+          for (w = 0; w < words; w++) tmp[w] &= v->dom[(size_t)plist[k] * words + w];
       }
       tmp[i >> 6] |= 1ull << (i & 63);
-      {
-        int same = 1;
-        for (w = 0; w < words; w++)
-          if (tmp[w] != d[w]) same = 0;
-        if (!same) {
-          memcpy(d, tmp, (size_t)words * 8);
-          changed = 1;
-        }
+      if (memcmp(tmp, d, (size_t)words * 8) != 0) {
+        memcpy(d, tmp, (size_t)words * 8);
+        changed = 1;
       }
     }
   }
   free(tmp);
+  free(pstart);
+  free(plist);
   return 0;
 }
 

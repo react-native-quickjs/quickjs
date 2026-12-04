@@ -6,6 +6,7 @@
  */
 #ifndef QJSAOT_REGEXP_H
 #define QJSAOT_REGEXP_H
+#include "genv.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

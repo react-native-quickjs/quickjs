@@ -33,6 +33,7 @@
 #include "quickjs-regvm.h"
 
 int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc);
+int qjs_aot_prof_copy_cold(const uint8_t dg[16], int pc);
 int qjs_aot_coldcopy_off(void);
 /* the distance in pc between two instructions of a copied callee: room for the guards of up to four arms after a call */
 #define CPCM 4
@@ -1352,6 +1353,10 @@ static int q2_fallback_writes(const Q2Insn *in, int m) {
   if (in->rop == ROP_local_uninit || in->rop == ROP_local_check || in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check ||
       in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor)
     return 0;
+  /* the try instructions push or pop the frame's control stack and write no register: the exception a handler receives is
+     written by the unwinder, which enters the handler in the generic body */
+  if (in->rop == ROP_catch_enter || in->rop == ROP_finally_enter || in->rop == ROP_finally_leave)
+    return 0;
   if (in->rop == ROP_iter_next && in->win_n >= 2)
     return m == in->win_reg || m == in->win_reg + 2 || m == in->win_reg + 3;
   if (in->rop == ROP_iter_start && in->win_n >= 1) return m == in->win_reg || m == in->win_reg + 1;
@@ -1508,6 +1513,14 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
     pnext = iv->pcend + 16;
     cins[k] = calloc((size_t)cg->len + 1, sizeof(Q2Insn));
     if (cins[k] == NULL) goto oom;
+    /* the callee's own IR, for the registers live where a cold run starts (at most 128 registers; a larger callee keeps its instructions) */
+    Q2Func lcf;
+    int lcf_ok = 0;
+    memset(&lcf, 0, sizeof(lcf));
+    if (getenv("QJS_AOT_INL_OFF") == NULL && !qjs_aot_coldcopy_off() && cg->reg_count <= 128) {
+      lcf_ok = q2_build(cg, &lcf) == 0 && lcf.ok;
+      if (!lcf_ok) q2_free(&lcf);
+    }
     for (pos = 0; pos < cg->len;) {
       JSAotGenInsn cur;
       Q2Insn *in = &cins[k][ncins[k]];
@@ -1526,8 +1539,15 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         in->arg[n].off = cur.arg[n].off;
       }
       in->xpc = -1;
-      if (getenv("QJS_AOT_INL_OFF") == NULL && !qjs_aot_coldcopy_off() && qjs_aot_prof_unexecuted(cg->digest, pos)) {
-        /* An instruction the profile never ran: the first of a run stands for the run as a throw (an instruction that ends control and
+      int cold_ix = -1;
+      if (lcf_ok && !(ncins[k] > 0 && cins[k][ncins[k] - 1].cold) && qjs_aot_prof_copy_cold(cg->digest, pos)) {
+        int q;
+        for (q = 0; q < lcf.ninsns; q++)
+          if (lcf.insns[q].pc == pos) { cold_ix = q; break; }
+      }
+      if (getenv("QJS_AOT_INL_OFF") == NULL && !qjs_aot_coldcopy_off() && qjs_aot_prof_copy_cold(cg->digest, pos) &&
+          ((ncins[k] > 0 && cins[k][ncins[k] - 1].cold) || cold_ix >= 0)) {
+        /* An instruction the profile never ran, or ran rarely (qjs_aot_prof_copy_cold): the first of a run stands for the run as a throw (an instruction that ends control and
            that no emitter lowers), where the copy leaves for the callee's own generic body at that pc. The rest of the run is dropped. */
         if (ncins[k] > 0 && cins[k][ncins[k] - 1].cold) {
           cins[k][ncins[k] - 1].next = pos + cur.size;
@@ -1542,6 +1562,15 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         in->cold = 1;
         q2_decode_roles(cg, in);
         in->cold = 1;
+        {
+          uint64_t *lv = calloc((size_t)(lcf.lwords > 0 ? lcf.lwords : 1), 8);
+          int r;
+          if (lv == NULL) goto oom;
+          q2_live_before(&lcf, cold_ix, lv);
+          for (r = 0; r < cg->reg_count && r < 128; r++)
+            if ((lv[r >> 6] >> (r & 63)) & 1) in->cold_live[r >> 6] |= 1ull << (r & 63);
+          free(lv);
+        }
         in->next = pos + cur.size;
         ncins[k]++;
         pos += cur.size;
@@ -1551,6 +1580,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
       ncins[k]++;
       pos += cur.size;
     }
+    if (lcf_ok) q2_free(&lcf);
     total += (size_t)ncins[k] * 2 + (size_t)np + 4;
   }
   out = calloc(total + (size_t)nreq * 4 + 16, sizeof(*out));
@@ -1636,7 +1666,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           q2_decode_roles(g, gd);
           gd->op = Q2_OP_INL_GUARD;
           gd->ndef = 0;
-          if (gd->nuse < 24) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
+          if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
         }
         iv->gpc = gd->pc;
         if (j < na - 1) {
@@ -1813,7 +1843,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
             q2_decode_roles(g, gd);
             gd->op = Q2_OP_INL_GUARD;
             gd->ndef = 0;
-            if (gd->nuse < 24) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
+            if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
           }
           cv->gpc = d.pc;
           cv->nkeep = 0;
@@ -1851,6 +1881,9 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
             qjs_aot_prof_callees(cg->digest, s.next, &pn, ph, pk, pht) && pn == 1 && pk[0] == 2 &&
             ((s.win_n == 1 && strcmp(ph[0], "js_array_push:0") == 0) || (s.win_n == 0 && strcmp(ph[0], "js_array_pop:0") == 0))) {
           /* Array.prototype.push / pop: lowered in place by the copy, not a call that stays a call */
+        } else if (getenv("QJS_AOT_NOOBJIS") == NULL && s.win_n == 2 && qjs_aot_prof_callees(cg->digest, s.next, &pn, ph, pk, pht) && pn == 1 &&
+                   pk[0] == 2 && strcmp(ph[0], "js_object_is:0") == 0) {
+          /* Object.is: decided in place by the copy (see e_copy_objis_site) */
         } else if (getenv("QJS_AOT_INL_OFF") == NULL && getenv("QJS_AOT_REALCALL") != NULL && d.win_n <= 6 && s.ndef == 1 && s.nredef == 0) {
           d.extcall = 3; /* a call that stays a real call, anywhere in the copy (see emit_copy_real_call) */
         } else {
@@ -2093,7 +2126,7 @@ static int q2_apply_rewrites(
   int i, k, w, nout = 0;
   Q2Insn *out;
   int32_t synpc = f->exit_pc + 64;
-  size_t cap = (size_t)f->ninsns + (size_t)nrw * 12 + (size_t)nwebs * 10 + 8;
+  size_t cap = (size_t)f->ninsns + (size_t)nrw * (2 * Q2_VMAXF + 4) + (size_t)nwebs * (Q2_VMAXF + 4) + 8;
   f->vweb = calloc((size_t)nwebs, sizeof(*f->vweb));
   out = calloc(cap, sizeof(*out));
   if (f->vweb == NULL || out == NULL) {
@@ -2104,7 +2137,7 @@ static int q2_apply_rewrites(
   f->nvweb = nwebs;
   for (w = 0; w < nwebs; w++) {
     f->vweb[w] = webs[w];
-    for (k = 0; k < webs[w].nargs; k++) f->vweb[w].areg[k] = vreg_base++;
+    for (k = 0; k < webs[w].nfields; k++) f->vweb[w].freg[k] = vreg_base++;
     f->vweb[w].creg = vreg_base++;
   }
 #define Q2_SYN(m_, rop_, pc_, bpc_, nxt_)                                                   \
@@ -2121,9 +2154,9 @@ static int q2_apply_rewrites(
   } while (0)
   /* every web register starts as undefined, at the top of the function */
   for (w = 0; w < nwebs; w++) {
-    for (k = 0; k <= f->vweb[w].nargs; k++) {
+    for (k = 0; k <= f->vweb[w].nfields; k++) {
       Q2Insn *m = &out[nout++];
-      int32_t reg = k < f->vweb[w].nargs ? f->vweb[w].areg[k] : f->vweb[w].creg;
+      int32_t reg = k < f->vweb[w].nfields ? f->vweb[w].freg[k] : f->vweb[w].creg;
       Q2_SYN(m, ROP_load_undefined, synpc, 0, 1);
       synpc++;
       m->narg = 1;
@@ -2147,23 +2180,34 @@ static int q2_apply_rewrites(
       const Q2VWeb *vw = &f->vweb[r->web];
       if (r->kind == Q2_RW_CONSTRUCT) {
         int j;
-        for (j = 0; j < vw->nargs; j++) {
+        /* each field's register takes what the constructor stores into it */
+        for (j = 0; j < vw->nfields; j++) {
           Q2Insn *m = &out[nout++];
           Q2_SYN(m, ROP_move, synpc, in->pc, in->next);
           synpc++;
           m->own = in->own;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->areg[j] * 16;
+          m->arg[0].val = (int64_t)vw->freg[j] * 16;
           m->arg[0].off = -1;
-          if (j < in->win_n) {
+          if (vw->fkind[j] == Q2_VF_ARG && vw->argidx[j] < in->win_n) {
             m->rop = ROP_move;
             m->narg = 2;
             m->arg[1].kind = 'r';
-            m->arg[1].val = (int64_t)(in->win_reg + j) * 16;
+            m->arg[1].val = (int64_t)(in->win_reg + vw->argidx[j]) * 16;
             m->arg[1].off = -1;
-          } else {
+          } else if (vw->fkind[j] == Q2_VF_ARG) {
             m->rop = ROP_load_undefined;
             m->narg = 1;
+          } else {
+            m->rop = (uint16_t)vw->crop[j];
+            m->narg = 1;
+            if (m->rop == ROP_load_i8 || m->rop == ROP_load_i8_s || m->rop == ROP_load_i32) {
+              m->rop = ROP_load_i32;
+              m->narg = 2;
+              m->arg[1].kind = 'i';
+              m->arg[1].val = vw->con[j];
+              m->arg[1].off = -1;
+            }
           }
           q2_decode_roles(g, m);
         }
@@ -2189,6 +2233,91 @@ static int q2_apply_rewrites(
           m->vk = Q2_VK_DEF;
           m->vweb = (uint8_t)(r->web + 1);
         }
+      } else if (r->kind == Q2_RW_LIT) {
+        /* an object literal's template: its fields start undefined, and the object is a name for the web */
+        int j;
+        Q2Insn *m;
+        for (j = 0; j < vw->nfields; j++) {
+          m = &out[nout++];
+          Q2_SYN(m, ROP_load_undefined, synpc, in->pc, in->next);
+          synpc++;
+          m->own = in->own;
+          m->narg = 1;
+          m->arg[0].kind = 'r';
+          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].off = -1;
+          q2_decode_roles(g, m);
+        }
+        m = &out[nout++];
+        *m = *in;
+        m->vk = Q2_VK_DEF;
+        m->vweb = (uint8_t)(r->web + 1);
+      } else if (r->kind == Q2_RW_FILL) {
+        /* the literal's fill: each field's register takes its value from the window, which is left undefined as the fill
+           leaves it */
+        int j, wr = in->win_reg, recv_reg = (int)(in->arg[0].val >> 4);
+        Q2Insn *m;
+        for (j = 0; j < vw->nfields; j++) {
+          m = &out[nout++];
+          Q2_SYN(m, ROP_move, synpc, in->pc, in->next);
+          synpc++;
+          m->own = in->own;
+          m->narg = 2;
+          m->arg[0].kind = 'r';
+          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].off = -1;
+          m->arg[1].kind = 'r';
+          m->arg[1].val = (int64_t)(wr + j) * 16;
+          m->arg[1].off = -1;
+          q2_decode_roles(g, m);
+          if (j == 0) {
+            m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is filled */
+            m->vk = Q2_VK_PUT;
+            m->vweb = (uint8_t)(r->web + 1);
+            m->varg = 0;
+          }
+        }
+        for (j = 0; j < vw->nfields; j++) {
+          m = &out[nout++];
+          Q2_SYN(m, ROP_load_undefined, synpc, in->pc, in->next);
+          synpc++;
+          m->own = in->own;
+          m->narg = 1;
+          m->arg[0].kind = 'r';
+          m->arg[0].val = (int64_t)(wr + j) * 16;
+          m->arg[0].off = -1;
+          q2_decode_roles(g, m);
+        }
+      } else if (r->kind == Q2_RW_CHAIN) {
+        /* a chained read whose first link is a field: the first destination takes the field's register, and the second link is
+           an ordinary read at the chain's pc (a miss there runs the whole chain again, on the object made at the exit) */
+        Q2Insn *m = &out[nout++];
+        int recv_reg = (int)(in->arg[1].val >> 4);
+        Q2_SYN(m, ROP_move, synpc, in->pc, in->next);
+        synpc++;
+        m->own = in->own;
+        m->narg = 2;
+        m->arg[0] = in->arg[0];
+        m->arg[1].kind = 'r';
+        m->arg[1].val = (int64_t)vw->freg[r->arg] * 16;
+        m->arg[1].off = -1;
+        q2_decode_roles(g, m);
+        m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is read */
+        m->vk = Q2_VK_GET;
+        m->vweb = (uint8_t)(r->web + 1);
+        m->varg = (int8_t)r->arg;
+        m = &out[nout++];
+        *m = *in;
+        m->rop = ROP_get_field;
+        m->narg = 4;
+        m->ndef = 0;
+        m->nuse = 0;
+        m->nredef = 0;
+        m->arg[0] = in->arg[4];
+        m->arg[1] = in->arg[0];
+        m->arg[2] = in->arg[6];
+        m->arg[3] = in->arg[7];
+        q2_decode_roles(g, m);
       } else if (r->kind == Q2_RW_GET) {
         Q2Insn *m = &out[nout++];
         int recv_reg = (int)(in->arg[1].val >> 4);
@@ -2201,11 +2330,35 @@ static int q2_apply_rewrites(
         m->win_n = 0;
         m->win_reg = 0;
         m->arg[1].kind = 'r';
-        m->arg[1].val = (int64_t)vw->areg[r->arg] * 16;
+        m->arg[1].val = (int64_t)vw->freg[r->arg] * 16;
         m->arg[1].off = -1;
         q2_decode_roles(g, m);
         m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is read */
         m->vk = Q2_VK_GET;
+        m->vweb = (uint8_t)(r->web + 1);
+        m->varg = (int8_t)r->arg;
+      } else if (r->kind == Q2_RW_PUT) {
+        /* a store to a field: its register takes the value */
+        Q2Insn *m = &out[nout++];
+        int recv_reg = (int)(in->arg[0].val >> 4);
+        int64_t vreg = in->arg[3].val;
+        *m = *in;
+        m->rop = ROP_move;
+        m->narg = 2;
+        m->ndef = 0;
+        m->nuse = 0;
+        m->nredef = 0;
+        m->win_n = 0;
+        m->win_reg = 0;
+        m->arg[0].kind = 'r';
+        m->arg[0].val = (int64_t)vw->freg[r->arg] * 16;
+        m->arg[0].off = -1;
+        m->arg[1].kind = 'r';
+        m->arg[1].val = vreg;
+        m->arg[1].off = -1;
+        q2_decode_roles(g, m);
+        m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is written */
+        m->vk = Q2_VK_PUT;
         m->vweb = (uint8_t)(r->web + 1);
         m->varg = (int8_t)r->arg;
       } else if (r->kind == Q2_RW_PROTO) {
@@ -2213,6 +2366,13 @@ static int q2_apply_rewrites(
         Q2Insn *m = &out[nout++];
         *m = *in;
         m->vk = Q2_VK_PROTO;
+        m->vweb = (uint8_t)(r->web + 1);
+      } else if (r->kind == Q2_RW_ABSENT) {
+        /* a read of a property an object literal that is not made lacks: undefined while its template's shape is the one the
+           read's cache holds (emit_virt_absent) */
+        Q2Insn *m = &out[nout++];
+        *m = *in;
+        m->vk = Q2_VK_ABSENT;
         m->vweb = (uint8_t)(r->web + 1);
       } else {
         out[nout++] = *in;
@@ -2225,13 +2385,13 @@ static int q2_apply_rewrites(
     Q2Insn *in = &out[i];
     if (in->op != Q2_OP_RETURN && in->op != Q2_OP_RETURN_UNDEF) continue;
     for (w = 0; w < nwebs; w++)
-      for (k = 0; k <= f->vweb[w].nargs; k++) {
-        if (in->nuse >= 24) {
+      for (k = 0; k <= f->vweb[w].nfields; k++) {
+        if (in->nuse >= 64) {
           f->why = "too many registers of unmade objects";
           free(out);
           return -1;
         }
-        in->use[in->nuse++] = (Q2ValueId)(k < f->vweb[w].nargs ? f->vweb[w].areg[k] : f->vweb[w].creg);
+        in->use[in->nuse++] = (Q2ValueId)(k < f->vweb[w].nfields ? f->vweb[w].freg[k] : f->vweb[w].creg);
       }
   }
 #undef Q2_SYN
@@ -2276,7 +2436,7 @@ int q2_build_ea(
   /* each copied callee gets its own registers and one per parameter */
   for (i = 0; i < ninl; i++) f->nregs += inl[i].g->reg_count + inl[i].g->arg_count;
   vreg_base = f->nregs;
-  for (i = 0; i < nwebs; i++) f->nregs += webs[i].nargs + 1;
+  for (i = 0; i < nwebs; i++) f->nregs += webs[i].nfields + 1;
   words = (f->nregs + 63) / 64;
   f->lwords = words;
   f->exit_pc = g->len;
@@ -2530,6 +2690,8 @@ int q2_build_ea(
       }
     } else if (q2_ends_control(last->rop)) {
       b->nsucc = 0;
+    } else if (last->rop == ROP_finally_leave) {
+      b->nsucc = 0; /* its return points are added below */
     } else if (
         (last->op == Q2_OP_FALLBACK || !q2_lowered(last->rop)) &&
         q2_has_target(last)) {
@@ -2555,6 +2717,71 @@ int q2_build_ea(
     }
   }
   f->entry_block = 0;
+
+  /* 3a. A `finally` returns to the instruction after the `finally_enter` that entered it, never to the pc that follows its
+     `finally_leave`. Each leave takes the return points of the entries reachable from the function's start whose `finally`
+     block reaches that leave and no other; a leave with more than two keeps no successor (its return runs through the
+     generic body). */
+  {
+    int nb = f->nblocks, sp = 0, g, k2;
+    uint8_t *reach = calloc((size_t)nb, 1), *seen = calloc((size_t)nb, 1);
+    int *stk = malloc(sizeof(int) * (size_t)(nb > 0 ? nb : 1));
+    int *nret = calloc((size_t)nb, sizeof(int));
+    int32_t (*rp)[2] = calloc((size_t)nb, sizeof(*rp));
+    if (!reach || !seen || !stk || !nret || !rp) {
+      free(reach); free(seen); free(stk); free(nret); free(rp);
+      f->why = "out of memory";
+      goto fail;
+    }
+    reach[0] = 1;
+    stk[sp++] = 0;
+    while (sp > 0) {
+      const Q2Block *bb = &f->blocks[stk[--sp]];
+      for (k2 = 0; k2 < bb->nsucc; k2++) {
+        int t = bb->succ_block[k2];
+        if (t >= 0 && t < nb && !reach[t]) { reach[t] = 1; stk[sp++] = t; }
+      }
+    }
+    for (g = 0; g < nb; g++) {
+      const Q2Block *gb = &f->blocks[g];
+      const Q2Insn *gl;
+      int leave = -1, many = 0;
+      if (!reach[g] || gb->ninsns == 0 || gb->nsucc != 2) continue;
+      gl = &f->insns[gb->first_insn + gb->ninsns - 1];
+      if (gl->rop != ROP_finally_enter) continue;
+      memset(seen, 0, (size_t)nb);
+      sp = 0;
+      if (gb->succ_block[0] >= 0 && gb->succ_block[0] < nb) { seen[gb->succ_block[0]] = 1; stk[sp++] = gb->succ_block[0]; }
+      while (sp > 0 && !many) {
+        int c = stk[--sp];
+        const Q2Block *cb = &f->blocks[c];
+        if (cb->ninsns > 0 && f->insns[cb->first_insn + cb->ninsns - 1].rop == ROP_finally_leave) {
+          if (leave >= 0 && leave != c) many = 1;
+          leave = c;
+          continue;
+        }
+        for (k2 = 0; k2 < cb->nsucc; k2++) {
+          int t = cb->succ_block[k2];
+          if (t >= 0 && t < nb && !seen[t]) { seen[t] = 1; stk[sp++] = t; }
+        }
+      }
+      if (leave < 0) continue;
+      if (many) { nret[leave] = 3; continue; }
+      if (nret[leave] < 2) rp[leave][nret[leave]] = gl->next;
+      nret[leave]++;
+    }
+    for (g = 0; g < nb; g++) {
+      Q2Block *lb = &f->blocks[g];
+      if (nret[g] < 1 || nret[g] > 2) continue;
+      for (k2 = 0; k2 < nret[g]; k2++) {
+        lb->succ_pc[k2] = rp[g][k2];
+        lb->succ_block[k2] = pc_to_block[rp[g][k2]];
+        if (lb->succ_block[k2] >= 0 && lb->succ_block[k2] < nb) f->blocks[lb->succ_block[k2]].npreds++;
+      }
+      lb->nsucc = nret[g];
+    }
+    free(reach); free(seen); free(stk); free(nret); free(rp);
+  }
 
   /* 3b. the predecessor lists, sized by the count above */
   for (i = 0; i < f->nblocks; i++) {
@@ -2614,6 +2841,31 @@ int q2_build_ea(
       f->why = "out of memory";
       goto fail;
     }
+    /* per copy: the block where its outermost call continues; a cold run's exit resumes the callee and the caller goes on there, so
+       what that block reads is live at the cold run (the run ends in a throw, with no path there in the graph) */
+    int32_t *contb = NULL;
+    if (f->inl != NULL && f->ninl > 0) {
+      int k2, q2;
+      contb = malloc(sizeof(int32_t) * 2 * (size_t)f->ninl);
+      if (!contb) {
+        f->why = "out of memory";
+        goto fail;
+      }
+      for (k2 = 0; k2 < f->ninl; k2++) {
+        const Q2Insn *g0 = NULL;
+        int rt = f->inl[k2].root, cp;
+        contb[k2] = -1;
+        contb[f->ninl + k2] = -1;
+        for (q2 = 0; q2 < f->ninsns; q2++)
+          if (f->insns[q2].inlg == rt + 1) g0 = &f->insns[q2];
+        if (g0 == NULL) continue;
+        /* the call's destination: the resumed callee's result, which the exit stores */
+        if (g0->narg >= 1 && g0->arg[0].kind == 'r') contb[f->ninl + k2] = (int32_t)(g0->arg[0].val >> 4);
+        cp = g0->cont ? g0->cont : g0->next;
+        for (q2 = 0; q2 < f->nblocks; q2++)
+          if (f->blocks[q2].start_pc == cp) { contb[k2] = q2; break; }
+      }
+    }
     while (changed && pass++ < f->nblocks + 8) {
       changed = 0;
       for (i = f->nblocks - 1; i >= 0; i--) {
@@ -2654,12 +2906,25 @@ int q2_build_ea(
           if (f->vweb != NULL) {
             int w2, k2;
             for (w2 = 0; w2 < f->nvweb; w2++)
-              for (k2 = 0; k2 <= f->vweb[w2].nargs; k2++) {
-                int r = k2 < f->vweb[w2].nargs ? f->vweb[w2].areg[k2] : f->vweb[w2].creg;
+              for (k2 = 0; k2 <= f->vweb[w2].nfields; k2++) {
+                int r = k2 < f->vweb[w2].nfields ? f->vweb[w2].freg[k2] : f->vweb[w2].creg;
                 if (in2->rop == ROP_load_undefined && in2->ndef == 1 && (int)in2->def[0] == r && in2->nuse == 0 &&
                     in2->own == 0 && in2->pc >= f->exit_pc)
                   continue;
                 cur[r >> 6] |= 1ull << (r & 63);
+              }
+          }
+          /* a cold run: the callee resumes at its start and reads the registers its own code has live there */
+          if (in2->cold && in2->own > 0 && f->inl != NULL) {
+            const Q2Inl *ci = &f->inl[in2->own - 1];
+            int cb2 = contb != NULL ? contb[in2->own - 1] : -1, r;
+            if (cb2 >= 0)
+              for (r = 0; r < f->norig; r++)
+                if (r != contb[f->ninl + in2->own - 1] && bits_test(f->live_in + (size_t)cb2 * words, r)) cur[r >> 6] |= 1ull << (r & 63);
+            for (m = 0; m < ci->g->reg_count && m < 128; m++)
+              if ((in2->cold_live[m >> 6] >> (m & 63)) & 1) {
+                int r = ci->rbase + m;
+                if (r < f->nregs) cur[r >> 6] |= 1ull << (r & 63);
               }
           }
           /* the registers a copied callee's call reads: the copy can leave for the call */
@@ -2677,6 +2942,7 @@ int q2_build_ea(
         memcpy(f->live_out + (size_t)i * words, out, (size_t)words * 8);
       }
     }
+    free(contb);
     free(use);
     free(def);
     free(in);
@@ -3428,6 +3694,15 @@ void q2_live_before(const Q2Func *fn, int insn, uint64_t *out) {
   for (k = 0; k < in->win_n; k++) {
     int r = in->win_reg + k;
     out[r >> 6] |= 1ull << (r & 63);
+  }
+  /* a cold run reads the registers its callee has live where it resumes */
+  if (in->cold && in->own > 0 && fn->inl != NULL) {
+    const Q2Inl *ci = &fn->inl[in->own - 1];
+    for (k = 0; k < ci->g->reg_count && k < 128; k++)
+      if ((in->cold_live[k >> 6] >> (k & 63)) & 1) {
+        int r = ci->rbase + k;
+        if (r < fn->nregs) out[r >> 6] |= 1ull << (r & 63);
+      }
   }
 }
 

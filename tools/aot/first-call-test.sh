@@ -82,7 +82,7 @@ QJS_AOT_PROFILE_OUT="$O/p.qjsprof" "$O/prof-run" "$O/prog.bc" > "$O/prof.out" 2>
 [ -s "$O/p.qjsprof" ] || { echo "first-call-test: no profile"; exit 1; }
 "$O/qjsaot" --out "$O/unit.c" --layout-header "$O/unit-layout.h" --profile "$O/p.qjsprof" --all "$O/prog.bc" \
   2>"$O/unit.census" || exit 1
-"$CLANG" -O2 $BASE -I"$O" -ffp-contract=off -DQJS_REGVM=1 -DQJS_AOT=1 -c "$O/unit.c" -o "$O/obj/unit.o" || exit 1
+"$CLANG" -O2 $BASE -I"$O" -ffp-contract=off -DQJS_REGVM=1 -DQJS_AOT=1 -DE_EXIT_DIAG -c "$O/unit.c" -o "$O/obj/unit.o" || exit 1
 "$CLANG" -o "$O/bench" "$O/obj/qjs-bench.o" "$O/obj/unit.o" "$O/obj/quickjs.o" $LIBS || exit 1
 
 log "run plain interpreter and the unit"

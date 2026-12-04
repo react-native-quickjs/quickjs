@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "emit.h"
 #include "fast.h"
@@ -6165,6 +6166,15 @@ static void rg_virt_get(RCtx *c, FILE *o, int ki, int j, const char *dst, const 
   else fprintf(o, "        %s = %s;\n", dst, bx);
 }
 
+/* A region's context is large (its fixed tables), made zeroed for every attempt at a region, and mostly untouched: taken
+   straight from the kernel, whose fresh pages read as zero and cost nothing until written, instead of being cleared. */
+static RCtx *rg_ctx_new(void) {
+  void *p = mmap(NULL, sizeof(RCtx), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  return p == MAP_FAILED ? NULL : (RCtx *)p;
+}
+static void rg_ctx_free(RCtx *c) {
+  if (c != NULL) munmap(c, sizeof(RCtx));
+}
 static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi, char *why, size_t whyn, int loopinl) {
   RCtx *c;
   char (*rootcur)[40];
@@ -6182,10 +6192,10 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   }
   if (qjsaot_region_mode() == 0) { snprintf(why, whyn, "off (QJS_AOT_REGION=0)"); return 0; }
   g_meas_s = g_meas_d = g_meas_np = g_meas_nn = 0; g_meas_kind[0] = g_meas_kind[1] = g_meas_kind[2] = 0;
-  c = calloc(1, sizeof(*c));
+  c = rg_ctx_new();
   g_rgm_c = c;
   rootcur = calloc(256, 40);
-  if (c == NULL || rootcur == NULL) { snprintf(why, whyn, "no memory"); free(c); free(rootcur); return 0; }
+  if (c == NULL || rootcur == NULL) { snprintf(why, whyn, "no memory"); rg_ctx_free(c); free(rootcur); return 0; }
   c->hex = hex;
   c->fi = fi;
   c->loopinl = loopinl;
@@ -7038,7 +7048,7 @@ done:
   free(c->ools.p); free(c->hoist.p); free(c->orig);
   free(c->invn);
   g_rgc = NULL;
-  free(c);
+  rg_ctx_free(c);
   free(rootcur);
   return ok;
 }

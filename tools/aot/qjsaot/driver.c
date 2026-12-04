@@ -413,6 +413,7 @@ static int g_cur_func_idx = 0;
    profiled callee is emitted in this same translation unit. */
 static const JSAotGenFunc *g_unit_funcs = NULL;
 static int g_unit_nfuncs = 0;
+static int unit_first_index(const uint8_t dg[16]);
 
 /* Direct call sites, one row per (caller, pc, callee): each site the unit
    emits into a native entry increments its row, so the per-function entry
@@ -611,12 +612,56 @@ static int pidx_put(int ent, int kind, int pc, int idx) {
 }
 static void pidx_free(void) { free(g_pidx); g_pidx = NULL; g_pidx_cap = g_pidx_n = 0; }
 
+/* An open-addressing index of small integers (an array position) under a 64-bit key, for the parser's lookups that were linear scans
+   over every record read so far (quadratic in a large profile). Slot value -1 is empty. */
+typedef struct { uint64_t *k; int *v; size_t cap, n; } PIx;
+static size_t pix_h(uint64_t k) { k ^= k >> 33; k *= 0xff51afd7ed558ccdull; k ^= k >> 33; return (size_t)k; }
+static int pix_find(const PIx *t, uint64_t k) {
+  size_t i, m;
+  if (t->cap == 0) return -1;
+  m = t->cap - 1;
+  for (i = pix_h(k) & m; t->v[i] >= 0; i = (i + 1) & m)
+    if (t->k[i] == k) return t->v[i];
+  return -1;
+}
+static int pix_put(PIx *t, uint64_t k, int v) {
+  size_t i, m;
+  if ((t->n + 1) * 2 > t->cap) {
+    size_t nc = t->cap ? t->cap * 2 : 1024, j;
+    uint64_t *nk = malloc(sizeof(*nk) * nc);
+    int *nv = malloc(sizeof(*nv) * nc);
+    if (!nk || !nv) { free(nk); free(nv); return -1; }
+    for (j = 0; j < nc; j++) nv[j] = -1;
+    for (j = 0; j < t->cap; j++)
+      if (t->v[j] >= 0) {
+        size_t q = pix_h(t->k[j]) & (nc - 1);
+        while (nv[q] >= 0) q = (q + 1) & (nc - 1);
+        nk[q] = t->k[j]; nv[q] = t->v[j];
+      }
+    free(t->k); free(t->v);
+    t->k = nk; t->v = nv; t->cap = nc;
+  }
+  m = t->cap - 1;
+  for (i = pix_h(k) & m; t->v[i] >= 0; i = (i + 1) & m) {}
+  t->k[i] = k; t->v[i] = v; t->n++;
+  return 0;
+}
+static void pix_clear(PIx *t) { free(t->k); free(t->v); memset(t, 0, sizeof(*t)); }
+static uint64_t pix_dg(const uint8_t dg[16]) { uint64_t a, b; memcpy(&a, dg, 8); memcpy(&b, dg + 8, 8); return a ^ (b * 0x9e3779b97f4a7c15ull); }
+static PIx g_pget_ix, g_cont_ix;
+#define CONT_KEY(sh, sl) (((uint64_t)(uint32_t)(sh) << 32) | (uint32_t)(sl))
+
 static ProfEntry *prof_get(
     ProfEntry **parr, int *pn, int *pcap, const uint8_t dg[16]) {
   ProfEntry *arr = *parr;
   int i;
-  for (i = 0; i < *pn; i++)
-    if (memcmp(arr[i].digest, dg, 16) == 0) return &arr[i];
+  if (*pn == 0) pix_clear(&g_pget_ix);
+  /* the index keys a fold of the digest; a hit is confirmed against the whole digest, and a fold collision falls back to the scan */
+  i = pix_find(&g_pget_ix, pix_dg(dg));
+  if (i >= 0 && i < *pn && memcmp(arr[i].digest, dg, 16) == 0) return &arr[i];
+  if (i >= 0)
+    for (i = 0; i < *pn; i++)
+      if (memcmp(arr[i].digest, dg, 16) == 0) return &arr[i];
   if (*pn == *pcap) {
     ProfEntry *na;
     *pcap = *pcap ? *pcap * 2 : 64;
@@ -631,6 +676,7 @@ static ProfEntry *prof_get(
   }
   memset(&arr[*pn], 0, sizeof(arr[*pn]));
   memcpy(arr[*pn].digest, dg, 16);
+  if (pix_find(&g_pget_ix, pix_dg(dg)) < 0) pix_put(&g_pget_ix, pix_dg(dg), *pn);
   (*pn)++;
   return &arr[*pn - 1];
 }
@@ -767,8 +813,9 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
           if (*end != ',') break;
           vs = end + 1;
         }
-        for (k = 0; k < g_ncont; k++)
-          if (g_cont[k].shape == c.shape && g_cont[k].slot == c.slot) break;
+        if (g_ncont == 0) pix_clear(&g_cont_ix);
+        k = pix_find(&g_cont_ix, CONT_KEY(c.shape, c.slot));
+        if (k < 0) k = g_ncont;
         if (k == g_ncont) {
           if (g_ncont == g_capcont) {
             ProfCont *nc;
@@ -777,6 +824,7 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
             if (!nc) return NULL;
             g_cont = nc;
           }
+          pix_put(&g_cont_ix, CONT_KEY(c.shape, c.slot), g_ncont);
           g_cont[g_ncont++] = c;
         }
       }
@@ -1484,11 +1532,41 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
   return arr;
 }
 
+/* The entry with this digest, or NULL; the first one when two share it. A large program has tens of thousands of
+   entries and the generator asks per instruction, so the table is indexed by digest (open addressing, rebuilt when a
+   different table is asked about). */
+static uint64_t prof_dg_hash(const uint8_t dg[16]) {
+  uint64_t a, b;
+  memcpy(&a, dg, 8);
+  memcpy(&b, dg + 8, 8);
+  return (a ^ (b * 0x9E3779B97F4A7C15ull)) * 0xC2B2AE3D27D4EB4Full;
+}
 static const ProfEntry *prof_entry(
     const ProfEntry *arr, int n, const uint8_t dg[16]) {
+  static const ProfEntry *ix_arr;
+  static int ix_n = -1, *ix;
+  static unsigned ix_mask;
+  unsigned h;
   int i;
-  for (i = 0; i < n; i++)
-    if (memcmp(arr[i].digest, dg, 16) == 0) return &arr[i];
+  if (arr == NULL || n <= 0) return NULL;
+  if (arr != ix_arr || n != ix_n) {
+    unsigned cap = 16;
+    while (cap < (unsigned)n * 2) cap <<= 1;
+    free(ix);
+    ix = malloc(sizeof(int) * cap);
+    if (ix == NULL) { ix_arr = NULL; ix_n = -1; for (i = 0; i < n; i++) if (memcmp(arr[i].digest, dg, 16) == 0) return &arr[i]; return NULL; }
+    memset(ix, 0xff, sizeof(int) * cap);
+    ix_mask = cap - 1;
+    for (i = 0; i < n; i++) {
+      for (h = (unsigned)(prof_dg_hash(arr[i].digest) >> 32) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+        if (memcmp(arr[ix[h]].digest, arr[i].digest, 16) == 0) break;
+      if (ix[h] < 0) ix[h] = i;
+    }
+    ix_arr = arr;
+    ix_n = n;
+  }
+  for (h = (unsigned)(prof_dg_hash(dg) >> 32) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+    if (memcmp(arr[ix[h]].digest, dg, 16) == 0) return &arr[ix[h]];
   return NULL;
 }
 
@@ -1981,11 +2059,32 @@ int qjs_aot_prof_access_shapes(const uint8_t dg[16], int pc, int which, const ch
    ordered property names and flags; `proto` says whether the unit can find the
    prototype at run time (1 = a constructor digest, 2 = Object.prototype). */
 /* The table entry for a shape id, or NULL. */
+/* The shape with this id, or NULL; the first one when two share it. Indexed like prof_entry, rebuilt when the table grows. */
 static const ProfShape *prof_shape_by_id(int id) {
+  static const ProfShape *ix_arr;
+  static int ix_n = -1, *ix;
+  static unsigned ix_mask;
+  unsigned h;
   int i;
-  if (g_shapes == NULL) return NULL;
-  for (i = 0; i < g_nshapes; i++)
-    if (g_shapes[i].id == id) return &g_shapes[i];
+  if (g_shapes == NULL || g_nshapes <= 0) return NULL;
+  if (g_shapes != ix_arr || g_nshapes != ix_n) {
+    unsigned cap = 16;
+    while (cap < (unsigned)g_nshapes * 2) cap <<= 1;
+    free(ix);
+    ix = malloc(sizeof(int) * cap);
+    if (ix == NULL) { ix_arr = NULL; ix_n = -1; for (i = 0; i < g_nshapes; i++) if (g_shapes[i].id == id) return &g_shapes[i]; return NULL; }
+    memset(ix, 0xff, sizeof(int) * cap);
+    ix_mask = cap - 1;
+    for (i = 0; i < g_nshapes; i++) {
+      for (h = ((unsigned)g_shapes[i].id * 2654435761u) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+        if (g_shapes[ix[h]].id == g_shapes[i].id) break;
+      if (ix[h] < 0) ix[h] = i;
+    }
+    ix_arr = g_shapes;
+    ix_n = g_nshapes;
+  }
+  for (h = ((unsigned)id * 2654435761u) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+    if (g_shapes[ix[h]].id == id) return &g_shapes[ix[h]];
   return NULL;
 }
 
@@ -2096,33 +2195,47 @@ int e_layouts_collect(ELayoutInfo *out, int cap) {
   return n;
 }
 
+static int e_u64_cmp(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
 static int e_layouts_collect_all(ELayoutInfo *out, int cap) {
   int i, j, n = 0, nproto = 0, nprefix = 0, nempty = 0;
   if (g_prof == NULL || g_shapes == NULL) return 0;
-  for (i = 0; i < g_nshapes && n < cap; i++) {
-    const ProfShape *sh = &g_shapes[i];
-    int used = 0, f, k;
-    /* Only a shape some monomorphic own-slot site actually reads. The sites are
-       per function, so every entry of the profile is searched, not just the
-       first. */
-    for (f = 0; f < g_nprof && !used; f++) {
+  /* The shapes some site saw, gathered once: `mono` those a monomorphic site saw, `any` those any site saw. */
+  uint64_t *mono = NULL, *any = NULL;
+  size_t nmono = 0, nany = 0;
+  {
+    size_t cap_m = 0, cap_a = 0;
+    int f, k, q;
+    for (f = 0; f < g_nprof; f++) {
       const ProfEntry *pe = &g_prof[f];
       if (pe->sites == NULL) continue;
       for (k = 0; k < pe->nsites; k++) {
         const ProfSite *ps = &pe->sites[k];
-        if (ps->nshapes == 1 && ps->shape[0] == (uint64_t)sh->id) {
-          used = 1;
-          break;
+        if (ps->nshapes == 1) {
+          if (nmono == cap_m) { cap_m = cap_m ? cap_m * 2 : 256; mono = realloc(mono, cap_m * sizeof(*mono)); }
+          mono[nmono++] = ps->shape[0];
         }
-        /* a class the region compiler dispatches on is seen by polymorphic sites too: its layout is what the facts word depends on */
-        if (getenv("QJS_AOT_LAYOUT_ALL") != NULL || e_region_wants_layout(sh)) {
-          int q;
-          for (q = 0; q < ps->nshapes && q < PROF_MAX_SHAPES; q++)
-            if (ps->shape[q] == (uint64_t)sh->id) used = 1;
-          if (used) break;
+        for (q = 0; q < ps->nshapes && q < PROF_MAX_SHAPES; q++) {
+          if (nany == cap_a) { cap_a = cap_a ? cap_a * 2 : 256; any = realloc(any, cap_a * sizeof(*any)); }
+          any[nany++] = ps->shape[q];
         }
       }
     }
+    if (nmono) qsort(mono, nmono, sizeof(*mono), e_u64_cmp);
+    if (nany) qsort(any, nany, sizeof(*any), e_u64_cmp);
+  }
+  const int layout_all = getenv("QJS_AOT_LAYOUT_ALL") != NULL;
+  for (i = 0; i < g_nshapes && n < cap; i++) {
+    const ProfShape *sh = &g_shapes[i];
+    const uint64_t key = (uint64_t)sh->id;
+    /* Only a shape some monomorphic own-slot site actually reads. The sites are
+       per function, so every entry of the profile counts, not just the first.
+       A class the region compiler dispatches on is seen by polymorphic sites too:
+       its layout is what the facts word depends on. */
+    int used = (nmono && bsearch(&key, mono, nmono, sizeof(*mono), e_u64_cmp) != NULL) ||
+               ((layout_all || e_region_wants_layout(sh)) && nany && bsearch(&key, any, nany, sizeof(*any), e_u64_cmp) != NULL);
     if (getenv("QJS_AOT_LAYOUT_WHY") != NULL && atoi(getenv("QJS_AOT_LAYOUT_WHY")) == sh->id)
       fprintf(stderr, "layout why: shape %d used=%d proto=%d isproto=%d via_scan=%d nfields=%d\n", sh->id, used, sh->proto, sh->isproto, sh->via_scan, sh->nfields);
     if (!used) continue;
@@ -2154,6 +2267,8 @@ static int e_layouts_collect_all(ELayoutInfo *out, int cap) {
     out[n].nfields = sh->nfields;
     n++;
   }
+  free(mono);
+  free(any);
   /* The prefix refusal: a candidate whose field list is a strict prefix of
      another candidate's, with the same prototype, cannot be contracted -- an
      instance of the longer layout passes through the shorter one's final shape
@@ -2454,8 +2569,8 @@ static void claims_derive(void) {
       int claim = 0, k, j;
       unsigned ldty = 0;
       const ProfCont *ct = NULL;
-      for (k = 0; k < g_ncont; k++)
-        if (g_cont[k].shape == sh->id && g_cont[k].slot == f) { ct = &g_cont[k]; break; }
+      k = pix_find(&g_cont_ix, CONT_KEY(sh->id, f));
+      if (k >= 0 && k < g_ncont) ct = &g_cont[k];
       /* What the loads of this slot saw, by pc: the union of the types the profile recorded at
          the defining instruction of every read site of the slot. */
       for (j = 0; j < g_nprof; j++) {
@@ -2625,10 +2740,11 @@ int qjs_aot_layout_for_ctor(const char *hex, const char *const *fields, int nfie
   for (i = 0; i < n; i++) {
     const char **fld = NULL;
     int j, nf2 = 0;
-    if (all[i].proto != 1 || all[i].nfields != nfields) continue;
+    /* the constructor may define a prefix of the layout's fields, the rest being added after it returns */
+    if (all[i].proto != 1 || all[i].nfields < nfields) continue;
     if (strncmp(all[i].digest, hex, 32) != 0) continue;
     qjs_aot_prof_shape(all[i].shape_id, NULL, NULL, &nf2, &fld, NULL);
-    if (nf2 != nfields) continue;
+    if (nf2 < nfields) continue;
     for (j = 0; j < nfields; j++) {
       const char *nm = fld != NULL && fld[j] != NULL ? fld[j] : "";
       if (fields[j] == NULL || strcmp(nm, fields[j]) != 0) break;
@@ -2737,6 +2853,17 @@ int qjs_aot_prof_site_multirecv(const uint8_t dg[16], int site) {
   return 0;
 }
 
+int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc);
+/* Whether a read site the profile ran never filled its cache: the read found no property to cache (an absent one, read as undefined). */
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i;
+  if (!e || !g_prof_sitekinds || qjs_aot_prof_unexecuted(dg, pc)) return 0;
+  for (i = 0; i < e->nsites; i++)
+    if (e->sites[i].site == site) return e->sites[i].kinds == 0 && e->sites[i].count == 0 && e->sites[i].nshapes == 0;
+  return 1;
+}
+
 /* Whether every fill of a read site was a read from the direct prototype. */
 int qjs_aot_prof_site_proto(const uint8_t dg[16], int site) {
   const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
@@ -2790,11 +2917,11 @@ int qjs_aot_prof_site_read_hits(const uint8_t dg[16], int site) {
 
 /* Whether the profiler never executed the instruction at `pc` (a `U` record).
    Such a block is emitted as an exit in a specialised body. */
-/* Copies of a callee's never-run branches (cold copies) are OFF by default: their resume exits lose registers the generic continuation reads (an open old-backend defect, see
-   vcases/o-cc-1level.js and o-coldcopy.js), which runs wrong or aborts the generator. QJS_AOT_COLDCOPY=1 turns them back on, for the investigation. */
+/* Copies of a callee's never-run branches (cold copies): the copy leaves at such a branch by resuming the callee there (see
+   vcases/o-cc-1level.js and o-coldcopy.js). QJS_AOT_NOCOLDCOPY=1 turns them off. */
 int qjs_aot_coldcopy_off(void) {
   static int off = -1;
-  if (off < 0) off = !(getenv("QJS_AOT_COLDCOPY") != NULL && getenv("QJS_AOT_NOCOLDCOPY") == NULL);
+  if (off < 0) off = getenv("QJS_AOT_NOCOLDCOPY") != NULL;
   return off;
 }
 int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc) {
@@ -2804,6 +2931,20 @@ int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc) {
   for (i = 0; i < e->nunused; i++)
     if (pc >= e->unused[i].lo && pc <= e->unused[i].hi) return 1;
   return 0;
+}
+
+/* Whether a copied callee leaves at the instruction at `pc` instead of copying it: the profile never ran it, or ran it in under 1/1024 of
+   the function's entries (a branch taken once while the callee ran thousands of times, as a setup's first call that fills a cache). The
+   copy resumes the callee there, so either way the result is the same; a rare instruction only costs the way out. QJS_AOT_NORARECOLD=1
+   keeps the never-ran test alone. */
+int qjs_aot_prof_copy_cold(const uint8_t dg[16], int pc) {
+  const ProfEntry *e;
+  long long n;
+  if (qjs_aot_prof_unexecuted(dg, pc)) return 1;
+  if (getenv("QJS_AOT_NORARECOLD") != NULL) return 0;
+  e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  n = qjs_aot_prof_pc_exec(dg, pc);
+  return e != NULL && n >= 0 && e->entries >= 1024 && (unsigned long long)n * 1024 < e->entries;
 }
 
 /* Every callee one call site saw, up to PROF_MAX_CALLEES, for polymorphic call
@@ -2904,8 +3045,7 @@ int qjs_aot_light_need(const char hex[33]) {
   int i;
 
   if (!g_unit_funcs || hex_to_bytes16(hex, dg) < 0) return 0;
-  for (i = 0; i < g_unit_nfuncs; i++)
-    if (memcmp(g_unit_funcs[i].digest, dg, 16) == 0)
+  if ((i = unit_first_index(dg)) >= 0)
       return g_unit_funcs[i].eligible == AOT_GEN_ELIGIBLE &&
                      g_unit_funcs[i].light_ok
                  ? g_unit_funcs[i].light_need
@@ -2924,8 +3064,7 @@ int qjs_aot_native_capable(const char hex[33]) {
   int i;
 
   if (!g_unit_funcs || hex_to_bytes16(hex, dg) < 0) return 0;
-  for (i = 0; i < g_unit_nfuncs; i++)
-    if (memcmp(g_unit_funcs[i].digest, dg, 16) == 0) {
+  if ((i = unit_first_index(dg)) >= 0) {
       const JSAotGenFunc *g = &g_unit_funcs[i];
       if (g->eligible != AOT_GEN_ELIGIBLE) return 0;
       if (getenv("QJS_AOT_WHYNAT") != NULL)
@@ -2958,8 +3097,7 @@ int qjs_aot_unit_argc(const char hex[33]) {
   int i;
 
   if (!g_unit_funcs || hex_to_bytes16(hex, dg) < 0) return -1;
-  for (i = 0; i < g_unit_nfuncs; i++)
-    if (memcmp(g_unit_funcs[i].digest, dg, 16) == 0)
+  if ((i = unit_first_index(dg)) >= 0)
       return g_unit_funcs[i].eligible == AOT_GEN_ELIGIBLE
                  ? g_unit_funcs[i].arg_count
                  : -1;
@@ -3065,8 +3203,7 @@ int qjs_aot_unit_has(const char hex[33]) {
   int i;
 
   if (!g_unit_funcs || hex_to_bytes16(hex, dg) < 0) return 0;
-  for (i = 0; i < g_unit_nfuncs; i++)
-    if (memcmp(g_unit_funcs[i].digest, dg, 16) == 0)
+  if ((i = unit_first_index(dg)) >= 0)
       return g_unit_funcs[i].eligible == AOT_GEN_ELIGIBLE;
   return 0;
 }
@@ -3218,12 +3355,52 @@ int qjs_aot_has_native_entry(int index) {
 
 /* The inline forms are built for the last of the entries that share a digest, so the lookups
    name that entry. */
+/* The unit's functions indexed by digest: the first and the last function with each digest (byte-identical functions
+   share one). The emitter asks per call site and per instruction, over tens of thousands of functions in a large program;
+   the index is rebuilt when a different table is asked about. */
+static const JSAotGenFunc *g_uix_tab;
+static int g_uix_n = -1, *g_uix_first, *g_uix_last;
+static unsigned g_uix_mask;
+static int unit_ix_slot(const uint8_t dg[16]) {
+  unsigned h = (unsigned)(prof_dg_hash(dg) >> 32) & g_uix_mask;
+  for (; g_uix_first[h] >= 0; h = (h + 1) & g_uix_mask)
+    if (memcmp(g_unit_funcs[g_uix_first[h]].digest, dg, 16) == 0) break;
+  return (int)h;
+}
+static int unit_ix_ready(void) {
+  int i;
+  unsigned cap = 16;
+  if (g_unit_funcs == NULL || g_unit_nfuncs <= 0) return 0;
+  if (g_uix_tab == g_unit_funcs && g_uix_n == g_unit_nfuncs) return 1;
+  while (cap < (unsigned)g_unit_nfuncs * 2) cap <<= 1;
+  free(g_uix_first);
+  free(g_uix_last);
+  g_uix_first = malloc(sizeof(int) * cap);
+  g_uix_last = malloc(sizeof(int) * cap);
+  if (g_uix_first == NULL || g_uix_last == NULL) { fprintf(stderr, "qjsaot: out of memory\n"); exit(1); }
+  memset(g_uix_first, 0xff, sizeof(int) * cap);
+  g_uix_mask = cap - 1;
+  for (i = 0; i < g_unit_nfuncs; i++) {
+    int h = unit_ix_slot(g_unit_funcs[i].digest);
+    if (g_uix_first[h] < 0) g_uix_first[h] = i;
+    g_uix_last[h] = i;
+  }
+  g_uix_tab = g_unit_funcs;
+  g_uix_n = g_unit_nfuncs;
+  return 1;
+}
+/* the first (last: the last) unit function with this digest, or -1 */
+static int unit_first_index(const uint8_t dg[16]) {
+  int h;
+  if (!unit_ix_ready()) return -1;
+  h = unit_ix_slot(dg);
+  return g_uix_first[h];
+}
 static int inl_last_index(const uint8_t dg[16]) {
-  int i, r = -1;
-
-  for (i = 0; i < g_unit_nfuncs; i++)
-    if (memcmp(g_unit_funcs[i].digest, dg, 16) == 0) r = i;
-  return r;
+  int h;
+  if (!unit_ix_ready()) return -1;
+  h = unit_ix_slot(dg);
+  return g_uix_first[h] >= 0 ? g_uix_last[h] : -1;
 }
 
 /* Whether the unit function with this digest has an inline form a caller can run
@@ -4521,6 +4698,33 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.cfunc_cproto_generic_magic);
       fprintf(lf, "#define QJS_AOT_OFF_SHAPE_YSITE %uu\n", lay.off_shape_ysite);
       fprintf(lf, "#define QJS_AOT_OFF_RT_PUT_EPOCH %uu\n", lay.off_rt_put_epoch);
+      fprintf(lf, "#define QJS_AOT_OFF_RT_FORIN_SHAPE %uu\n#define QJS_AOT_OFF_RT_FORIN_KEY %uu\n#define QJS_AOT_OFF_RT_FORIN_IDX %uu\n",
+              lay.off_rt_forin_shape, lay.off_rt_forin_key, lay.off_rt_forin_idx);
+      fprintf(lf, "#define QJS_AOT_CLASS_FOR_IN_ITERATOR %uu\n#define QJS_AOT_OFF_JSOBJECT_FORIN %uu\n"
+              "#define QJS_AOT_OFF_FII_OBJ %uu\n#define QJS_AOT_OFF_FII_IDX %uu\n#define QJS_AOT_OFF_FII_PIN %uu\n"
+              "#define QJS_AOT_OFF_SHAPE_HASH_MASK %uu\n#define QJS_AOT_SIZEOF_SHAPE_PROP %uu\n"
+              "#define QJS_AOT_OFF_SHAPE_PROP_ATOM %uu\n#define QJS_AOT_SHAPE_PROP_ENUM_MASK %uu\n"
+              "#define QJS_AOT_OFF_RT_FORIN_ATOM %uu\n"
+              "#define QJS_AOT_OFF_RT_ATOM_ARRAY %uu\n",
+              lay.class_for_in_iterator, lay.off_jsobject_forin, lay.off_fii_obj, lay.off_fii_idx,
+              lay.off_fii_pin, lay.off_shape_hash_mask, lay.sizeof_shape_prop, lay.off_shape_prop_atom,
+              lay.shape_prop_enum_mask, lay.off_rt_forin_atom,
+              lay.off_rt_atom_array);
+      fprintf(lf, "#define QJS_AOT_OFF_CFUNC_REALM %uu\n#define QJS_AOT_OFF_RT_GC_HOLD %uu\n",
+              lay.off_cfunc_realm, lay.off_rt_gc_hold);
+      fprintf(lf, "#define QJS_AOT_CLASS_MAP %uu\n#define QJS_AOT_CLASS_SET %uu\n"
+                  "#define QJS_AOT_OFF_JSOBJECT_EXOTIC_BYTE %uu\n#define QJS_AOT_JSOBJECT_EXOTIC_MASK %uu\n",
+              lay.class_map, lay.class_set, lay.off_object_exotic_byte, lay.object_exotic_mask);
+      fprintf(lf, "#define QJS_AOT_STRING_ATOM_TYPE_MASK %uu\n#define QJS_AOT_STRING_ATOM_TYPE_STR %uu\n#define QJS_AOT_OFF_RT_ATOM_FREE_EPOCH %uu\n",
+              lay.string_atom_type_mask, lay.string_atom_type_str, lay.off_rt_atom_free_epoch);
+      /* The operand tests of a builtin called straight (qjs_aot_call_lean_bind): a primitive ToString converts without JS (a
+         number, a boolean, null, undefined, a flat string), a hole-free fast array, an object of one class, a plain object
+         with no exotic handlers. */
+      fputs("#define E_LEAN_ARG(v_) ({ int t_ = JS_VALUE_GET_NORM_TAG(v_); (unsigned)t_ <= JS_TAG_UNDEFINED || t_ == JS_TAG_FLOAT64 || t_ == JS_TAG_STRING; })\n"
+            "#define E_LEAN_OBJ(v_) ((const unsigned char *)JS_VALUE_GET_PTR(v_))\n"
+            "#define E_LEAN_CLASS(v_, c_) (JS_VALUE_GET_TAG(v_) == JS_TAG_OBJECT && *(const uint16_t *)(E_LEAN_OBJ(v_) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == (c_))\n"
+            "#define E_LEAN_FASTARR(v_) (E_LEAN_CLASS(v_, QJS_AOT_CLASS_ARRAY) && (E_LEAN_OBJ(v_)[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_HOLES(E_LEAN_OBJ(v_)))\n"
+            "#define E_LEAN_PLAIN(v_) (E_LEAN_CLASS(v_, QJS_AOT_CLASS_OBJECT) && !(E_LEAN_OBJ(v_)[QJS_AOT_OFF_JSOBJECT_EXOTIC_BYTE] & QJS_AOT_JSOBJECT_EXOTIC_MASK))\n", lf);
       /* Arrays that may hold int32 or double elements: every inline access of an array's elements
          refuses one whose kind byte is not zero. A holey array is the case the element path meets
          most often, so its byte is tested first and the kind byte only when that byte is clear:
@@ -4955,6 +5159,20 @@ int qjsaot_driver_main(int argc, char **argv) {
            list the sites that were taken and the op at each. */
         "#define E_HANDOFF_NOTE_AT(fi, hex_, pc_, op_) do { static E_XNode e_hn_ = {(hex_), \"handoff\", (pc_), 0, NULL, (op_), 0}; \\\n"
         "    if (__builtin_expect(++e_hn_.cnt == 1, 0)) e_xnode_reg(&e_hn_); E_HANDOFF_NOTE(fi); } while (0)\n"
+        /* The per-site exit records above (the exit log, the refusal log, the hand-off sites, the exit table the statistics print) are
+           diagnostics: a unit compiled without E_EXIT_DIAG keeps only the switch-off counting, as one cold call per exit, and no
+           per-site descriptor or string. */
+        "#ifndef E_EXIT_DIAG\n"
+        "static void __attribute__((noinline, cold, unused)) e_exit_note_r(int fi)\n"
+        "{\n"
+        "  if (e_ep_exit) { e_ep_exit = 0; return; }\n"
+        "  if (++e_exi[fi] > e_gate_min() && (uint64_t)e_exi[fi] * e_gate_div() > E_ENTS(fi)) e_gate_note(fi);\n"
+        "}\n"
+        "#undef E_EXIT_LOGO\n#define E_EXIT_LOGO(hex, kind, pc, tag, op) ((void)0)\n"
+        "#undef E_REFUSE_LOG\n#define E_REFUSE_LOG(hex, pc, op, nsh_expr) ((void)0)\n"
+        "#undef E_EXIT_NOTE_AT\n#define E_EXIT_NOTE_AT(fi, pc_, hex_, op_, why_) e_exit_note_r(fi)\n"
+        "#undef E_HANDOFF_NOTE_AT\n#define E_HANDOFF_NOTE_AT(fi, hex_, pc_, op_) E_HANDOFF_NOTE(fi)\n"
+        "#endif\n"
         "/* Entry refused in more than half the calls: nothing to speculate on. */\n"
         /* A refusal because a hot site's cell is still EMPTY: the site has not run yet in this process (a rare branch), so the
            generic body that runs instead fills it and the next entry passes. It does not count toward the switch-off at 256,
@@ -5735,6 +5953,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "}\n"
         "#define E_EXIT_WHY(hex_, pc_, op_, pic_, site_, ns_, assumed_) do { static E_WhyD e_wd_ = {(hex_), (op_), (pc_), 0, 0}; \\\n"
         "    e_why_c(&e_wd_, (pic_), (site_), (ns_), (assumed_)); } while (0)\n"
+        "#ifndef E_EXIT_DIAG\n#undef E_EXIT_WHY\n#define E_EXIT_WHY(hex_, pc_, op_, pic_, site_, ns_, assumed_) ((void)0)\n#endif\n"
         "static inline int q2_holder2_bad_sh(const void *sh, void *const *holders, int nsites, int ci)\n"
         "{\n"
         "  const unsigned char *p1, *p2;\n"
@@ -5981,6 +6200,28 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  return 1;\n"
         "}\n"
+        /* SameValue (Object.is) of two values, as js_same_value decides it: numbers by value with NaN equal to itself and +0 apart from -0,
+           objects, symbols, booleans, undefined and null by identity, flat strings by content; anything else (a rope, a bigint) by the engine. */
+        "static inline __attribute__((always_inline)) int q2_same_value(JSContext *ctx, JSValue a, JSValue b)\n"
+        "{\n"
+        "  int ta = JS_VALUE_GET_TAG(a), tb = JS_VALUE_GET_TAG(b), eq;\n"
+        "  if (ta == JS_TAG_INT && tb == JS_TAG_INT) return JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b);\n"
+        "  if ((ta == JS_TAG_INT || JS_TAG_IS_FLOAT64(ta)) && (tb == JS_TAG_INT || JS_TAG_IS_FLOAT64(tb))) {\n"
+        "    double x = ta == JS_TAG_INT ? (double)JS_VALUE_GET_INT(a) : JS_VALUE_GET_FLOAT64(a);\n"
+        "    double y = tb == JS_TAG_INT ? (double)JS_VALUE_GET_INT(b) : JS_VALUE_GET_FLOAT64(b);\n"
+        "    if (x != x) return y != y;\n"
+        "    return x == y && __builtin_signbit(x) == __builtin_signbit(y);\n"
+        "  }\n"
+        "  if ((ta == JS_TAG_OBJECT || ta == JS_TAG_SYMBOL || ta == JS_TAG_BOOL || ta == JS_TAG_UNDEFINED || ta == JS_TAG_NULL) &&\n"
+        "      (tb == JS_TAG_OBJECT || tb == JS_TAG_SYMBOL || tb == JS_TAG_BOOL || tb == JS_TAG_UNDEFINED || tb == JS_TAG_NULL)) {\n"
+        "    if (ta != tb) return 0;\n"
+        "    if (ta == JS_TAG_BOOL) return JS_VALUE_GET_BOOL(a) == JS_VALUE_GET_BOOL(b);\n"
+        "    if (ta == JS_TAG_UNDEFINED || ta == JS_TAG_NULL) return 1;\n"
+        "    return JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);\n"
+        "  }\n"
+        "  if (q2_str_eq(a, b, &eq)) return eq;\n"
+        "  return JS_IsSameValue(ctx, a, b);\n"
+        "}\n"
         "static inline __attribute__((always_inline)) int q2_str_elem(JSContext *ctx, "
         "JSValue s, JSValue k, JSValue *out)\n"
         "{\n"
@@ -5998,6 +6239,185 @@ int qjsaot_driver_main(int argc, char **argv) {
         "        QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_ONECHAR);\n"
         "  if (tab[c] == NULL) return 0;\n"
         "  *out = JS_MKPTR(JS_TAG_STRING, tab[c]);\n"
+        "  return 1;\n"
+        "}\n"
+        /* `o[k]` with k the name the last for-in step yielded and o of the shape it walked: the runtime's
+           for-in memo names the slot (set only for a data property of a plain object's shape), so the
+           read is three compares and a load, with no call. */
+        "static inline __attribute__((always_inline)) int q2_forin_read(JSContext *ctx, "
+        "JSValue o, JSValue k, JSValue *out)\n"
+        "{\n"
+        "  const unsigned char *rt_, *p;\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_STRING) return 0;\n"
+        "  rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(o);\n"
+        "  if (JS_VALUE_GET_PTR(k) != *(void *const *)(rt_ + QJS_AOT_OFF_RT_FORIN_KEY) ||\n"
+        "      *(void *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE) != *(void *const *)(rt_ + QJS_AOT_OFF_RT_FORIN_SHAPE) ||\n"
+        "      *(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  *out = *(const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+        "         (size_t)*(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_FORIN_IDX) * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  return 1;\n"
+        "}\n"
+        /* A for-in step, inline, in the case qjs_aot_for_in_hit takes first: the iterator walks
+           a pinned shape that is the read memo's shape already, its object still has that shape,
+           and the next property is an enumerable one. The key is yielded, the index advanced and
+           the memo moved to the key, as the stub does; every other case (the end included) is
+           the stub's. */
+        /* A value made whole in a vector register: a variable it is copied into is then
+           spilled as one 16-byte store, which a later 16-byte copy of the variable reads
+           back without the stall two 8-byte halves cause. */
+        "static inline __attribute__((always_inline)) JSValue q2_mkv(JSValue v)\n"
+        "{\n"
+        "  JSValueV x_ = js_to_v(v);\n"
+        "#ifdef QJS_AOT_VEC_JSVALUE\n"
+        "  __asm__(\"\" : \"+x\"(x_));\n"
+        "#endif\n"
+        "  return js_from_v(x_);\n"
+        "}\n"
+        "static inline __attribute__((always_inline)) JSValue q2_forin_step(JSContext *ctx, JSValue eo)\n"
+        "{\n"
+        "  unsigned char *rt_, *p, *it, *pin, *pw;\n"
+        "  uint32_t idx, w, atom;\n"
+        "  void *ks;\n"
+        "  if (JS_VALUE_GET_TAG(eo) != JS_TAG_OBJECT) goto slow;\n"
+        "  p = (unsigned char *)JS_VALUE_GET_PTR(eo);\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_FOR_IN_ITERATOR) goto slow;\n"
+        "  it = *(unsigned char **)(p + QJS_AOT_OFF_JSOBJECT_FORIN);\n"
+        "  pin = *(unsigned char **)(it + QJS_AOT_OFF_FII_PIN);\n"
+        "  rt_ = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  if (pin == NULL || pin != *(unsigned char **)(rt_ + QJS_AOT_OFF_RT_FORIN_SHAPE)) goto slow;\n"
+        "  if (*(unsigned char **)((unsigned char *)JS_VALUE_GET_PTR(*(JSValue *)(it + QJS_AOT_OFF_FII_OBJ)) + QJS_AOT_OFF_JSOBJECT_SHAPE) != pin) goto slow;\n"
+        "  idx = *(uint32_t *)(it + QJS_AOT_OFF_FII_IDX);\n"
+        "  if (idx >= (uint32_t)*(int *)(pin + QJS_AOT_OFF_JSSHAPE_PROP_COUNT)) goto slow;\n"
+        "  pw = pin + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(uint32_t *)(pin + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4 +\n"
+        "       (size_t)idx * QJS_AOT_SIZEOF_SHAPE_PROP;\n"
+        "  w = *(uint32_t *)pw;\n"
+        "  atom = *(uint32_t *)(pw + QJS_AOT_OFF_SHAPE_PROP_ATOM);\n"
+        "  if (atom == 0 || !(w & QJS_AOT_SHAPE_PROP_ENUM_MASK)) goto slow;\n"
+        "  *(uint32_t *)(it + QJS_AOT_OFF_FII_IDX) = idx + 1;\n"
+        "  *(uint32_t *)(rt_ + QJS_AOT_OFF_RT_FORIN_ATOM) = atom;\n"
+        "  *(uint32_t *)(rt_ + QJS_AOT_OFF_RT_FORIN_IDX) = idx;\n"
+        "  ks = (*(void ***)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY))[atom];\n"
+        "  *(void **)(rt_ + QJS_AOT_OFF_RT_FORIN_KEY) = (w & QJS_AOT_SHAPE_PROP_TMASK) ? NULL : ks;\n"
+        "  return q2_mkv(JS_MKPTR(JS_TAG_STRING, ks));\n"
+        " slow:\n"
+        "  return js_from_v(qjs_aot_for_in_hit(ctx, eo));\n"
+        "}\n"
+        /* A site's cache of string-keyed reads of plain objects: per key string, the slot its
+           own data property had. A slot is only a guess: the read takes it when the object's
+           shape has, at that slot, a value property whose atom's string is the key itself (atoms
+           are unique in a shape, and a live shape keeps its atoms). Anything else is
+           qjs_aot_get_elem_str_kc's, which reads the value and reports the slot to keep;
+           0 when that stub does not take the read either. */
+        /* A string literal's value: the atom's own string from the runtime's atom table, borrowed (the function's bytecode holds the
+           atom while its code runs), as qjs_aot_atom_str_b reads it. JS_UNINITIALIZED for an integer atom or one that is not a string. */
+        "static inline __attribute__((always_inline)) JSValue q2_atom_str(JSContext *ctx, uint32_t atom)\n"
+        "{\n"
+        "  const unsigned char *rt_, *p;\n"
+        "  if (__builtin_expect(atom & 0x80000000u, 0)) return JS_UNINITIALIZED;\n"
+        "  rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  p = (*(const unsigned char *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY))[atom];\n"
+        "  if (__builtin_expect((*(const uint32_t *)(p + 4) & QJS_AOT_STRING_ATOM_TYPE_MASK) != QJS_AOT_STRING_ATOM_TYPE_STR, 0)) return JS_UNINITIALIZED;\n"
+        "  return JS_MKPTR(JS_TAG_STRING, (void *)p);\n"
+        "}\n"
+        /* An entry can also hold an absent-name verdict (i == Q2_KC_ABSENT): the key names nothing on objects of shape `sh` or their
+           prototype chain (`prevProps[k]` of an empty object, `payload[k] !== undefined` before the add), so the read is undefined.
+           It stands while no prototype changed (aot_pic_epoch), the shape was not freed or edited (shape_obs_epoch) and no atom left
+           the atom table (a freed key's address could come back as another name). A first miss only notes the shape (Q2_KC_SEEN); the
+           second on the same shape asks the engine for the verdict, so a key read on objects of changing shapes costs no extra call. */
+        /* A private field read (`this.#x`): a site keeps the slot it last read as a guess, taken when the object's shape has at that
+           slot a value property whose atom is the name's own symbol (a private name is an atom the shape holds like any key). On a
+           guess that does not hold, the shape's properties are searched for the name, and the slot found is the next guess. 0 for a
+           name the object does not have, or anything but an object and a symbol: the op's handler, which throws there. */
+        "static inline __attribute__((always_inline)) int q2_priv_at(const unsigned char *pw0, const void *const *aa, int32_t i, JSValue k)\n"
+        "{\n"
+        "  const unsigned char *pw = pw0 + (size_t)i * QJS_AOT_SIZEOF_SHAPE_PROP;\n"
+        "  uint32_t a = *(const uint32_t *)(pw + QJS_AOT_OFF_SHAPE_PROP_ATOM);\n"
+        "  return a != 0 && !(a & 0x80000000u) && !(*(const uint32_t *)pw & QJS_AOT_SHAPE_PROP_TMASK) && aa[a] == JS_VALUE_GET_PTR(k);\n"
+        "}\n"
+        "static inline __attribute__((always_inline)) int q2_priv_read(JSContext *ctx, JSValue o, JSValue k, int32_t *ps, JSValue *out)\n"
+        "{\n"
+        "  const unsigned char *p, *sh, *pw0, *rt_;\n"
+        "  const void *const *aa;\n"
+        "  int32_t i, n;\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_SYMBOL) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(o);\n"
+        "  sh = *(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  n = *(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n"
+        "  pw0 = sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)(sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4;\n"
+        "  rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  aa = *(const void *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY);\n"
+        "  i = *ps;\n"
+        "  if (__builtin_expect(!(i >= 0 && i < n && q2_priv_at(pw0, aa, i, k)), 0)) {\n"
+        "    for (i = 0; i < n; i++) if (q2_priv_at(pw0, aa, i, k)) break;\n"
+        "    if (i >= n) return 0;\n"
+        "    *ps = i;\n"
+        "  }\n"
+        "  *out = *(const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+        "         (size_t)i * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  return 1;\n"
+        "}\n"
+        "typedef struct { const void *k; uint32_t i, ep; const void *sh; uint32_t sfe, afe; } Q2KC;\n#define Q2_KC_N 32\n"
+        "#define Q2_KC_ABSENT 0xffffffffu\n#define Q2_KC_SEEN 0xfffffffeu\n"
+        "static __attribute__((noinline)) void q2_kc_absent_note(JSContext *ctx, JSValue o, JSValue k, Q2KC *e, const void *sh)\n"
+        "{\n"
+        "  const unsigned char *rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  uint32_t a_;\n"
+        "  if (e->k != JS_VALUE_GET_PTR(k) || e->i != Q2_KC_SEEN || e->sh != sh) {\n"
+        "    e->k = JS_VALUE_GET_PTR(k); e->i = Q2_KC_SEEN; e->sh = sh;\n"
+        "    return;\n"
+        "  }\n"
+        "  if (!qjs_aot_key_absent(ctx, o, k, &a_)) { e->i = 0; e->k = 0; return; }\n"
+        "  e->ep = *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_PIC_EPOCH);\n"
+        "  e->sfe = *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4);\n"
+        "  e->afe = *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_ATOM_FREE_EPOCH);\n"
+        "  e->i = Q2_KC_ABSENT;\n"
+        "}\n"
+        "static inline __attribute__((always_inline)) int q2_kc_read(JSContext *ctx, JSValue o, JSValue k, Q2KC *c, JSValue *out)\n"
+        "{\n"
+        "  const unsigned char *p, *sh, *pw, *rt_;\n"
+        "  Q2KC *e;\n"
+        "  uint32_t i, atom;\n"
+        "  int32_t s;\n"
+        "  JSValue r;\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_STRING) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(o);\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  { uintptr_t h_ = (uintptr_t)JS_VALUE_GET_PTR(k); e = &c[((h_ >> 4) ^ (h_ >> 9)) & (Q2_KC_N - 1)]; }\n"
+        "  sh = *(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  if (e->k == JS_VALUE_GET_PTR(k)) {\n"
+        "    i = e->i;\n"
+        "    if (i == Q2_KC_ABSENT) {\n"
+        "      rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "      if (e->sh == sh && e->ep == *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_PIC_EPOCH) &&\n"
+        "          e->sfe == *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4) &&\n"
+        "          e->afe == *(const uint32_t *)(rt_ + QJS_AOT_OFF_RT_ATOM_FREE_EPOCH)) {\n"
+        "        *out = JS_UNDEFINED;\n"
+        "        return 1;\n"
+        "      }\n"
+        "    } else if (i < (uint32_t)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT)) {\n"
+        "      pw = sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)(sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4 +\n"
+        "           (size_t)i * QJS_AOT_SIZEOF_SHAPE_PROP;\n"
+        "      atom = *(const uint32_t *)(pw + QJS_AOT_OFF_SHAPE_PROP_ATOM);\n"
+        "      rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "      /* not a deleted entry, not an integer atom (bit 31), a value */\n"
+        "      if (atom != 0 && !(atom & 0x80000000u) && !(*(const uint32_t *)pw & QJS_AOT_SHAPE_PROP_TMASK) &&\n"
+        "          (*(void *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY))[atom] == JS_VALUE_GET_PTR(k)) {\n"
+        "        *out = *(const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+        "               (size_t)i * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "        return 1;\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  r = js_from_v(qjs_aot_get_elem_str_kc(ctx, o, k, &s));\n"
+        "  if (s >= 0) {\n"
+        "    e->k = JS_VALUE_GET_PTR(k);\n"
+        "    e->i = (uint32_t)s;\n"
+        "  } else if (JS_VALUE_GET_TAG(r) == JS_TAG_UNDEFINED) {\n"
+        "    q2_kc_absent_note(ctx, o, k, e, sh);\n"
+        "  }\n"
+        "  if (JS_VALUE_GET_TAG(r) == JS_TAG_UNINITIALIZED) return 0;\n"
+        "  *out = r;\n"
         "  return 1;\n"
         "}\n"
         "static inline __attribute__((always_inline)) int q2_elem_hit_lz(JSValue "
@@ -6476,6 +6896,14 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{\n"
         "  return *q2_vref_ptr(co, slot);\n"
         "}\n\n"
+        /* The same read from a frame's own cell vector (`f->var_refs`), inline where the engine's accessor is a call. */
+        "static inline __attribute__((always_inline)) JSValue *q2_vref_fr_ptr(JSRegRun *f, int slot)\n"
+        "{\n"
+        "  void *const *cells = *(void *const **)((unsigned char *)f + QJS_AOT_OFF_REGRUN_VAR_REFS);\n"
+        "  return *(JSValue **)((unsigned char *)cells[slot] + QJS_AOT_OFF_VARREF_PVALUE);\n"
+        "}\n"
+        "#define qjs_aot_get_var_ref(f_, i_) (*q2_vref_fr_ptr((f_), (i_)))\n"
+        "#define qjs_aot_var_ref_ptr(f_, i_) q2_vref_fr_ptr((f_), (i_))\n\n"
         "static inline void *const *q2_pic_holder(JSRegRun *f)\n"
         "{\n"
         "  return *(void *const **)((unsigned char *)q2_b(f) +\n"
@@ -6907,6 +7335,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "static inline __attribute__((always_inline)) void q2_dupn(JSValue v) { if (JS_VALUE_HAS_REF_COUNT(v)) q2_inc_(v); }\n"
           "#define Q2_INC(v_) q2_inc_(v_)\n"
           "typedef struct { unsigned char *bump, *end; unsigned long long hdrw; unsigned stride, ready; unsigned char pad_[32]; } QjsYCls; extern QjsYCls qjs_ycls[24]; "
+          "extern void *qjs_y_rt; int qjs_y_claim(JSContext *); "
           "int qjs_y_refill(JSContext *, unsigned, unsigned, unsigned long long); void qjs_y_trip(JSContext *); void qjs_y_adopt(JSContext *, JSValue); void qjs_y_mut(void); void qjs_y_promote_v(JSContext *, JSValue);\n"
           "typedef struct { unsigned char pre, tick; unsigned short pad_; unsigned made, surv, am_, as_, sp_[3]; } QjsYSite; extern QjsYSite qjs_ysite[4096]; unsigned qjs_y_site_assign(void *);\n"
           "extern JSObject **qjs_y_log; extern uint32_t qjs_y_n, qjs_y_cap, qjs_y_lim; void qjs_y_grow(void);\n"
@@ -7124,10 +7553,13 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  const unsigned char *sh = *(const unsigned char *const *)(tpl + QJS_AOT_OFF_TPL_SHAPE);\n"
         "  if (__builtin_expect(sh != 0, 1)) {\n"
         "    unsigned cap = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
-        "    if (__builtin_expect(cap - 1u < QJS_AOT_OBJ_INLINE_PROPS &&\n"
+        "    if (__builtin_expect(cap - 1u < 8u &&\n"
         "          *(const void *const *)(sh + QJS_AOT_OFF_JSSHAPE_PROTO) ==\n"
         "          *(const void *const *)(*(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_CLASS_PROTO) + QJS_AOT_CLASS_OBJECT * 16), 1)) {\n"
         "      unsigned char *p = q2_alloc_plain(ctx, sh, cap);\n"
+        "      /* the cache a collection emptied, refilled from the arenas a batch at a time */\n"
+        "      if (__builtin_expect(p == 0, 0) && q2_plain_bsi[cap] != 0xffu && qjs_aot_blk_refill(ctx, q2_plain_bsi[cap]))\n"
+        "        p = q2_alloc_plain(ctx, sh, cap);\n"
         "      if (__builtin_expect(p != 0, 1)) {\n"
         "        unsigned n = *(const unsigned short *)(tpl + QJS_AOT_OFF_TPL_PROP_COUNT), i;\n"
         "        JSValue *pr = (JSValue *)(p + QJS_AOT_OFF_OBJECT_U);\n"
@@ -7152,6 +7584,8 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (__builtin_expect(si_ == 0, 0)) si_ = qjs_y_site_assign((void *)sh);\n"
         "  ys_ = &qjs_ysite[si_];\n"
         "  if (__builtin_expect(ys_->pre, 0) && (++ys_->tick & 63)) return 0;\n"
+        "  /* the nursery is process-wide: a cell is carved only by its owner runtime */\n"
+        "  if (__builtin_expect(qjs_y_rt != *(void **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT), 0) && !qjs_y_claim(ctx)) return 0;\n"
         "  if (__builtin_expect((uintptr_t)yk_->bump + yk_->stride > (uintptr_t)yk_->end, 0) && !qjs_y_refill(ctx, yc_, q2_plain_bsi[room], QJS_AOT_PLAIN_GCBYTE)) return 0;\n"
         "  p = yk_->bump + 8;\n"
         "  yk_->bump += yk_->stride;\n"
@@ -7248,6 +7682,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    if (__builtin_expect(si_ == 0, 0)) si_ = qjs_y_site_assign((void *)sh);\n"
         "    ys_ = &qjs_ysite[si_];\n"
         "    if (__builtin_expect(ys_->pre, 0) && (++ys_->tick & 63)) goto y_old;\n"
+        "    if (__builtin_expect(qjs_y_rt != *(void **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT), 0) && !qjs_y_claim(ctx)) goto y_old;\n"
         "    if (__builtin_expect((uintptr_t)yk_->bump + yk_->stride > (uintptr_t)yk_->end, 0)) {\n"
         "      bsi_ = q2_plain_bsi[cap]; if (!qjs_y_refill(ctx, cap, bsi_, QJS_AOT_PLAIN_GCBYTE)) goto y_old;\n"
         "    }\n"
@@ -7406,6 +7841,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{ Q2YD_P(pp);\n"
         "  JSValue *slot = q2_slotpp(pp, off);\n"
         "  JSValue old = *slot;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUP(v);\n"
         "  *slot = v;\n"
         "  if (JS_VALUE_HAS_REF_COUNT(old)) Q2Y_REL(JS_FreeValue(ctx, old));\n"
@@ -7416,6 +7852,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) void q2_put_slotpp_k(JSContext *ctx,\n"
         "    const unsigned char *pp, uint32_t off, JSValue v, JSValue old)\n"
         "{ Q2YD_P(pp);\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUP(v);\n"
         "  *q2_slotpp(pp, off) = v;\n"
         "  Q2Y_REL(JS_FreeValue(ctx, old));\n"
@@ -7423,6 +7860,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) void q2_put_slotpp_ko(JSContext *ctx,\n"
         "    const unsigned char *pp, uint32_t off, JSValue v, JSValue old)\n"
         "{ Q2YD_P(pp);\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUP(v);\n"
         "  *q2_slotpp(pp, off) = v;\n"
         "  Q2Y_REL(q2_free_obj(ctx, old));\n"
@@ -7462,14 +7900,40 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{ Q2YD_R(recv);\n"
         "  JSValue *slot = q2_slotp(recv, off);\n"
         "  JSValue old = *slot;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUP(v);\n"
         "  *slot = v;\n"
         "  if (JS_VALUE_HAS_REF_COUNT(old)) Q2Y_REL(JS_FreeValue(ctx, old));\n"
+        "}\n"
+        /* `o.#name = v` for a value field the object has (q2_priv_read's slot search, the slot guess in *ps), on a shape outside any
+           class layout (a layout's slot claims are checked by the engine's store): a counted replacement. 0 for anything else, and
+           the site takes the engine's store. */
+        "static inline __attribute__((always_inline)) int q2_priv_write(JSContext *ctx, JSValue o, JSValue k, JSValue v, int32_t *ps)\n"
+        "{\n"
+        "  const unsigned char *p, *sh, *pw0, *rt_;\n"
+        "  const void *const *aa;\n"
+        "  int32_t i, n;\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_SYMBOL) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(o);\n"
+        "  sh = *(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  if (*(const uint16_t *)(sh + QJS_AOT_OFF_SHAPE_LAYOUT_ID) != 0) return 0;\n"
+        "  n = *(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n"
+        "  pw0 = sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)(sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4;\n"
+        "  rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  aa = *(const void *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY);\n"
+        "  i = *ps;\n"
+        "  if (__builtin_expect(!(i >= 0 && i < n && q2_priv_at(pw0, aa, i, k)), 0)) {\n"
+        "    for (i = 0; i < n; i++) if (q2_priv_at(pw0, aa, i, k)) break;\n"
+        "    if (i >= n) return 0;\n"
+        "    *ps = i;\n"
+        "  }\n"
+        "  q2_put_slot(ctx, o, (uint32_t)i * QJS_AOT_SIZEOF_JSPROPERTY, v);\n"
+        "  return 1;\n"
         "}\n\n"
         /* A store to a global the read cache holds and the cell says is plainly writable. A miss
            (no cell, another generation, a read-only or accessor property) takes the engine's
            own store. */
-        "static inline int q2_put_global_hit(JSContext *ctx, uint32_t atom, JSValue v)\n"
+        "static inline __attribute__((always_inline)) int q2_put_global_hit(JSContext *ctx, uint32_t atom, JSValue v)\n"
         "{\n"
         "  const unsigned char *rt = *(const unsigned char *const *)((const unsigned char *)ctx +\n"
         "                                                            QJS_AOT_OFF_CTX_RT);\n"
@@ -7515,6 +7979,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{ Q2YD_P(pp);\n"
         "  JSValue *slot = q2_slotpp(pp, off);\n"
         "  JSValue old = *slot;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUPNL(v);\n"
         "  *slot = v;\n"
         "  if (Q2_HRCN(old)) Q2Y_REL(q2_free_obj(ctx, old));\n"
@@ -7522,6 +7987,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) void q2_put_slotpp_k_nl(JSContext *ctx,\n"
         "    const unsigned char *pp, uint32_t off, JSValue v, JSValue old)\n"
         "{ Q2YD_P(pp);\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUPNL(v);\n"
         "  *q2_slotpp(pp, off) = v;\n"
         "  Q2Y_REL(q2_free_nl(ctx, old));\n"
@@ -7529,6 +7995,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) void q2_put_slotpp_ko_nl(JSContext *ctx,\n"
         "    const unsigned char *pp, uint32_t off, JSValue v, JSValue old)\n"
         "{ Q2YD_P(pp);\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUPNL(v);\n"
         "  *q2_slotpp(pp, off) = v;\n"
         "  Q2Y_REL(q2_free_obj(ctx, old));\n"
@@ -7552,6 +8019,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{ Q2YD_R(recv);\n"
         "  JSValue *slot = q2_slotp(recv, off);\n"
         "  JSValue old = *slot;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(old) && JS_VALUE_GET_TAG(v) == JS_VALUE_GET_TAG(old)) return; /* the value it holds */\n"
         "  Q2Y_DUPNL(v);\n"
         "  *slot = v;\n"
         "  if (Q2_HRCN(old)) Q2Y_REL(q2_free_obj(ctx, old));\n"
@@ -7603,6 +8071,36 @@ int qjsaot_driver_main(int argc, char **argv) {
       fprintf(f, "#define Q2_ADD_FILLED(ctx_, obj_, nsh_) ((void)0)\n");
     else
       fprintf(f, "#define Q2_ADD_FILLED(ctx_, obj_, nsh_) do { if (__builtin_expect(Q2_ENTERS_LAYOUT((const unsigned char *)(nsh_)), 0)) qjs_aot_object_filled(ctx_, obj_); } while (0)\n");
+    /* An object literal's fill, as qjs_aot_object_fill_b does it for a counted object still in the template's shape: the
+       slots hold the template's undefined, so each takes its value with one reference and nothing is released. A nursery
+       cell, an exotic object or another shape takes the engine's fill. */
+    fprintf(
+        f,
+        "static inline __attribute__((always_inline)) int q2_obj_fill(JSContext *ctx, struct JSFunctionBytecode *cb, JSValue obj,\n"
+        "                                                           JSValue *vals, int n, int ti)\n"
+        "{\n"
+        "  const unsigned char *tpl = *(const unsigned char *const *)((const unsigned char *)cb + QJS_AOT_OFF_FNBC_OBJLIT_TAB) +\n"
+        "                             (unsigned long)ti * QJS_AOT_SIZEOF_OBJLIT_TPL;\n"
+        "  if (__builtin_expect(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT, 1)) {\n"
+        "    unsigned char *p = (unsigned char *)JS_VALUE_GET_PTR(obj);\n"
+        "    const void *sh = *(const void *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "    if (__builtin_expect(sh == *(const void *const *)(tpl + QJS_AOT_OFF_TPL_SHAPE) &&\n"
+        "                         *(const unsigned short *)(tpl + QJS_AOT_OFF_TPL_PROP_COUNT) == (unsigned)n &&\n"
+        "                         !(p[QJS_AOT_OFF_JSOBJECT_EXOTIC_BYTE] & QJS_AOT_JSOBJECT_EXOTIC_MASK) &&\n"
+        "                         *(const int *)(p - QJS_AOT_RC_BACK) >= 0, 1)) {\n"
+        "      JSValue *pr = *(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_PROP);\n"
+        "      int i;\n"
+        "      for (i = 0; i < n; i++) {\n"
+        "        q2_dupn(vals[i]);\n"
+        "        pr[i] = vals[i];\n"
+        "        vals[i] = JS_UNDEFINED;\n"
+        "      }\n"
+        "      Q2_ADD_FILLED(ctx, obj, sh);\n"
+        "      return 0;\n"
+        "    }\n"
+        "  }\n"
+        "  return qjs_aot_object_fill_b(ctx, cb, obj, vals, n, ti);\n"
+        "}\n");
     fprintf(
         f,
         "static inline __attribute__((always_inline)) int "
@@ -7865,6 +8363,37 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    if (sh == t->k[k]) { *out = t->v[k]; *ent = t->e[k]; return 1; }\n"
         "  return q2_lmt_fill(t, sh, atom, out, ent);\n"
         "}\n");
+    /* A named read of a name plain objects of the site's shapes do not have (`config.key` on a config without one, `v.length ===
+       undefined` on an object): the shapes for which qjs_aot_shape_absent said the name is on neither the object nor its prototype
+       chain, so the read is undefined. Kept while no prototype changed (aot_pic_epoch) and no observed shape was freed or edited
+       (shape_obs_epoch). A site whose receivers keep failing the verdict stops asking after 16 tries. */
+    fprintf(
+        f,
+        "typedef struct { uint32_t ep, sfe, n, fails; const void *k[4]; } Q2Abs;\n"
+        "static __attribute__((noinline)) int q2_abs_fill(Q2Abs *t, const void *sh, uint32_t atom)\n"
+        "{\n"
+        "  if (!qjs_aot_shape_absent(sh, atom)) { t->fails++; return 0; }\n"
+        "  t->k[t->n++ & 3] = sh;\n"
+        "  return 1;\n"
+        "}\n"
+        "static inline __attribute__((always_inline)) int q2_abs_hit(JSContext *ctx, Q2Abs *t, JSValue recv, uint32_t atom)\n"
+        "{\n"
+        "  const unsigned char *rt = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT), *p;\n"
+        "  uint32_t ep = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_PIC_EPOCH), sfe = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4), k;\n"
+        "  const void *sh;\n"
+        "  if (JS_VALUE_GET_TAG(recv) != JS_TAG_OBJECT) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(recv);\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  sh = *(const void *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  if (__builtin_expect(t->ep != ep || t->sfe != sfe, 0)) {\n"
+        "    t->ep = ep; t->sfe = sfe; t->n = 0;\n"
+        "    for (k = 0; k < 4; k++) t->k[k] = NULL;\n"
+        "  }\n"
+        "  for (k = 0; k < 4; k++)\n"
+        "    if (sh == t->k[k]) return 1;\n"
+        "  if (t->fails >= 16) return 0;\n"
+        "  return q2_abs_fill(t, sh, atom);\n"
+        "}\n");
     /* The same for a field a copy reads off receivers of several shapes: shape -> slot offset of an own data property (a function of the shape
        alone, so only a shape freed or edited retires an entry: shape_obs_epoch). */
     fprintf(
@@ -8046,7 +8575,15 @@ int qjsaot_driver_main(int argc, char **argv) {
           "  if (id == 0u || id > (uint32_t)Q2_LAYOUT_COUNT) return NULL;\n"
           "  if ((qjs_aot_layouts_broken(rt) >> (id - 1u)) & 1u) return NULL;\n"
           "  return q2_layout_shape[id - 1u];\n"
-          "}\n\n");
+          "}\n"
+          "/* The shape a class layout's chain has after its first `k` fields: the object a constructor that defines only those\n"
+          "   fields makes, the rest being added after it returns. NULL when the layout is not built or is broken. */\n"
+          "extern void *q2_layout_chain[][%d];\n"
+          "static inline __attribute__((always_inline)) void *q2_layout_live_shape_k(JSRuntime *rt, uint32_t id, uint32_t k)\n"
+          "{\n"
+          "  if (q2_layout_live_shape(rt, id) == NULL) return NULL;\n"
+          "  return q2_layout_chain[id - 1u][k];\n"
+          "}\n\n", PROF_MAX_FIELDS + 1);
     if (qjs_aot_layout_claims_any())
       fprintf(
           f,
@@ -8823,7 +9360,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         fprintf(f, "#define Q2_MAXF %d\n", PROF_MAX_FIELDS);
         fprintf(f,
                 "void *q2_layout_shape[Q2_LAYOUT_COUNT + 1u];\n"
-                "static void *q2_layout_chain[Q2_LAYOUT_COUNT][Q2_MAXF + 1];\n"
+                "void *q2_layout_chain[Q2_LAYOUT_COUNT][Q2_MAXF + 1];\n"
                 "static uint8_t q2_layout_state[Q2_LAYOUT_COUNT];\n"
                 "static JSRuntime *q2_owner_rt;\n");
         fprintf(f, "static const char *const q2_layout_fields[Q2_LAYOUT_COUNT][Q2_MAXF] = {\n");

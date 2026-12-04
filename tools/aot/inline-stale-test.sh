@@ -18,7 +18,7 @@ cd "$ROOT"
 CLANG=${CLANG:-clang}
 LDX=; [ "$(uname)" = Darwin ] && LDX="-Wl,-undefined,dynamic_lookup"
 S=engine/quickjs-ng
-O=${AOT_OUT:-${TMPDIR:-$(dirname "$0")/../../.local/scratch}/qjs-aot-inline-stale}
+O=${AOT_OUT:-${TMPDIR:-$ROOT/.local/scratch}/qjs-aot-inline-stale}
 BASE="-g -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 -I$S"
 rm -rf "$O"; mkdir -p "$O/obj"
 fail=0

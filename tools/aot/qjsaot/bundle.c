@@ -57,13 +57,15 @@ static int bs_add(BSet *d, int b) {
   return 1;
 }
 static int bs_has(const BSet *d, int b) { return (d->w[b >> 6] >> (b & 63)) & 1; }
+/* d |= s; whether d grew. Branch-free over the words so the compiler vectorizes it: the solver spends much of its time here. */
 static int bs_or(BSet *d, const BSet *s) {
-  int i, ch = 0;
+  int i;
+  uint64_t grew = 0;
   for (i = 0; i < BN_W; i++) {
-    uint64_t n = d->w[i] | s->w[i];
-    if (n != d->w[i]) { d->w[i] = n; ch = 1; }
+    grew |= s->w[i] & ~d->w[i];
+    d->w[i] |= s->w[i];
   }
-  return ch;
+  return grew != 0;
 }
 static int bs_count(const BSet *d) {
   int i, n = 0;
@@ -95,6 +97,7 @@ typedef struct BSite {
   int owner;      /* PROTO: its function site */
   int own_head, own_tail; /* FUNC: its PROTO sites as an index+1 list in creation order (0 = none) */
   int own_next;           /* PROTO: next PROTO site of the same owner, index+1 */
+  int fl_head, fl_tail;   /* its fields as an index+1 list in creation order (0 = none) */
   int flags;      /* SF_* */
   int proto_assigned; /* FUNC: the bundle assigns F.prototype */
   char label[80];
@@ -107,6 +110,7 @@ typedef struct BSite {
 typedef struct BField {
   int site, name, node;
   int firstfn, firstpc, firstblock, nwrites, order;
+  int fl_next; /* the next field of the same site, index+1 */
   int prog;   /* some store of the analysed program writes this field (set in every round, unlike nwrites): an engine-made link such as a default prototype's `constructor` has none */
 } BField;
 
@@ -172,6 +176,8 @@ typedef struct BRun {
   BSite *st; int nst;
   BField *fl; int nfl, flcap;
   int *fhash; int fhcap;
+  int *sth;               /* sites by (kind, fn, afn, apc, ctx): the first site with the key, open addressing over ST_HCAP slots */
+  int *sgh, *sgn, *sglast; /* site groups by (kind, fn, afn, ctx): a representative site, the group's size and its last site */
   int *bisite;              /* name id -> the builtin site of that name (one per name), -1 */
   BInst *in; int nin, incap;
   int *ihash; int ihcap;     /* (fn, ctx) -> instance index, -1 empty */
@@ -200,6 +206,7 @@ typedef struct BRun {
 } BRun;
 
 static BRun *R;
+static void bn_run_ix_reset(void);
 static void ev_add(int inst, int pc, int blk, int site, int name, int callee, const struct BSet *this_set);
 static int g_cur_inst = -1;
 static int g_dbg_events;
@@ -316,15 +323,46 @@ static void nd_site(int d, int s) {
 }
 
 /* sites */
+#define ST_HCAP (BN_MAXSITES * 4)
+static unsigned st_key_hash(int kind, int fn, int afn, int apc, int ctx) {
+  uint64_t h = (uint64_t)(uint32_t)kind * 0x9E3779B97F4A7C15ull;
+  h = (h ^ (uint32_t)fn) * 0xC2B2AE3D27D4EB4Full;
+  h = (h ^ (uint32_t)afn) * 0x165667B19E3779F9ull;
+  h = (h ^ (uint32_t)apc) * 0x9E3779B97F4A7C15ull;
+  h = (h ^ (uint32_t)ctx) * 0xC2B2AE3D27D4EB4Full;
+  return (unsigned)(h >> 32);
+}
+/* the slot of the site with this key in R->sth, or of the empty slot where it goes */
+static unsigned st_slot(int kind, int fn, int afn, int apc, int ctx) {
+  unsigned h = st_key_hash(kind, fn, afn, apc, ctx) & (ST_HCAP - 1);
+  for (; R->sth[h] >= 0; h = (h + 1) & (ST_HCAP - 1)) {
+    const BSite *t = &R->st[R->sth[h]];
+    if (t->kind == kind && t->fn == fn && t->afn == afn && t->apc == apc && t->ctx == ctx) break;
+  }
+  return h;
+}
+/* the slot of the group (kind, fn, afn, ctx) in R->sgh, or of the empty slot where it goes */
+static unsigned sg_slot(int kind, int fn, int afn, int ctx) {
+  unsigned h = st_key_hash(kind, fn, afn, -7, ctx) & (ST_HCAP - 1);
+  for (; R->sgh[h] >= 0; h = (h + 1) & (ST_HCAP - 1)) {
+    const BSite *t = &R->st[R->sgh[h]];
+    if (t->kind == kind && t->fn == fn && t->afn == afn && t->ctx == ctx) break;
+  }
+  return h;
+}
 static int st_new(int kind, int fn, int afn, int apc, int ctx, const char *label) {
-  int i;
+  unsigned sl;
+  if (R->sth == NULL) {
+    R->sth = malloc(sizeof(int) * ST_HCAP); R->sgh = malloc(sizeof(int) * ST_HCAP);
+    R->sgn = calloc(ST_HCAP, sizeof(int)); R->sglast = malloc(sizeof(int) * ST_HCAP);
+    if (R->sth == NULL || R->sgh == NULL || R->sgn == NULL || R->sglast == NULL) { fprintf(stderr, "qjsaot: out of memory\n"); exit(1); }
+    memset(R->sth, 0xff, sizeof(int) * ST_HCAP); memset(R->sgh, 0xff, sizeof(int) * ST_HCAP);
+  }
   int bik = kind == SK_BUILTIN && afn == -1 && apc == -1 && ctx == 0 && fn >= 0 && fn < BN_NAMES;
   if (bik && R->bisite[fn] >= 0) return R->bisite[fn];
   if (bik) goto add;   /* the index holds every builtin site, so the scan would find none */
-  for (i = 0; i < R->nst; i++)
-    if (R->st[i].kind == kind && R->st[i].afn == afn && R->st[i].apc == apc && R->st[i].ctx == ctx && R->st[i].fn == fn &&
-        (kind != SK_PROTO || 1))
-      return i;
+  sl = st_slot(kind, fn, afn, apc, ctx);
+  if (R->sth[sl] >= 0) return R->sth[sl];
   /* A function with thousands of allocation sites of one kind (a long top level building constant structures: 27 674 `new sc_Pair` literals in the Boyer/Earley file) must
      not fill the site table, since every site past the cap is merged into EXT, and with it the function sites created after them (every global function defined late in
      that top level became EXT: 223 calls unresolved, no region on any hot function). Past 48 allocation sites (QJS_AOT_BUNDLE_SITESUM=n) of the same kind, constructor, function and context (a long run of one function, never the few classes a shared factory such as Class.create makes), the
@@ -334,14 +372,21 @@ static int st_new(int kind, int fn, int afn, int apc, int ctx, const char *label
     int n = 0, last = -1;
     if (off < 0) { const char *ce = getenv("QJS_AOT_BUNDLE_SITESUM"); off = getenv("QJS_AOT_BUNDLE_NOSITESUM") != NULL; cap = ce != NULL ? atoi(ce) : 48; if (cap < 2) cap = 2; }
     if (!off) {
-      for (i = 0; i < R->nst; i++)
-        if (R->st[i].kind == kind && R->st[i].afn == afn && R->st[i].fn == fn && R->st[i].ctx == ctx) { n++; last = i; }
+      unsigned g = sg_slot(kind, fn, afn, ctx);
+      if (R->sgh[g] >= 0) { n = R->sgn[g]; last = R->sglast[g]; }
       if (n >= cap) return last;
     }
   }
 add:
   if (R->nst >= BN_MAXSITES) { R->overflow_sites++; return 0; }
   if (bik) R->bisite[fn] = R->nst;
+  {
+    unsigned k = st_slot(kind, fn, afn, apc, ctx), g = sg_slot(kind, fn, afn, ctx);
+    if (R->sth[k] < 0) R->sth[k] = R->nst;
+    if (R->sgh[g] < 0) R->sgh[g] = R->nst;
+    R->sgn[g]++;
+    R->sglast[g] = R->nst;
+  }
   memset(&R->st[R->nst], 0, sizeof(BSite));
   R->st[R->nst].kind = kind;
   R->st[R->nst].fn = fn;
@@ -364,10 +409,18 @@ add:
    facts do not depend on the machine. */
 static unsigned long long g_pts_work, g_pts_budget;
 static int g_pts_over;
+static int g_work_log = -1;   /* QJS_AOT_BUNDLE_WORK: the work after each round and in total */
+/* A round of the points-to layer over QJS_AOT_BUNDLE_ROUNDCAP work (default below; 0: no limit) ends the analysis as the total budget does.
+   An analysis that ends does a round of at most 1.5 million (babel-wtb, the largest); one that blows up (the instances of a program whose
+   sites overflowed multiply every round) reaches a round of tens of millions within a few rounds, so the cap stops it a few million in
+   instead of at the total budget, with the same outcome: no bundle facts. */
+#define BN_PTS_ROUND_CAP 3000000ull
+static unsigned long long g_round_start, g_round_cap = ~0ull;
 static void pts_work(unsigned long long n) {
   if (!R->pts) return;
   g_pts_work += n;
   if (g_pts_budget > 0 && g_pts_work > g_pts_budget) g_pts_over = 1;
+  if (g_pts_work - g_round_start > g_round_cap) g_pts_over = 1;
 }
 
 /* fields */
@@ -410,6 +463,11 @@ static int fl_find(int site, int name, int create) {
   R->fl[R->nfl].node = nd_new();
   R->fl[R->nfl].firstfn = -1;
   R->fl[R->nfl].order = R->nfl;
+  if (site >= 0 && site < BN_MAXSITES && R->st != NULL) {
+    if (R->st[site].fl_tail) R->fl[R->st[site].fl_tail - 1].fl_next = R->nfl + 1;
+    else R->st[site].fl_head = R->nfl + 1;
+    R->st[site].fl_tail = R->nfl + 1;
+  }
   R->fhash[h] = R->nfl;
   return R->nfl++;
 }
@@ -836,11 +894,56 @@ static void write_field(int recv, int name, int val, int fn, int pc, int blk) {
   }
 }
 
+/* An index of record positions by a hash of their key, for record lists the collecting pass searches by key (call sites, field
+   accesses): a scan over every record made the pass quadratic in the number of sites. It belongs to one run (the owner) and is rebuilt
+   when the run differs or its list changed size behind it; `eq` confirms a candidate, so a hash collision costs only a probe. */
+typedef struct { const void *owner; int *t; int cap, n; } BIx;
+static unsigned bix_mix(uint64_t k) { k ^= k >> 33; k *= 0xff51afd7ed558ccdull; k ^= k >> 33; return (unsigned)k; }
+static void bix_reset(BIx *x, int want) {
+  int nc = 1024, i;
+  while (nc < want * 2 + 2) nc *= 2;
+  free(x->t);
+  x->t = malloc(sizeof(int) * (size_t)nc);
+  if (x->t == NULL) abort();
+  for (i = 0; i < nc; i++) x->t[i] = -1;
+  x->cap = nc; x->n = 0; x->owner = R;
+}
+static void bix_ins(BIx *x, unsigned h, int idx) {
+  int m = x->cap - 1, i;
+  for (i = (int)(h & (unsigned)m); x->t[i] >= 0; i = (i + 1) & m) {}
+  x->t[i] = idx; x->n++;
+}
+/* Make the index current for a list of `count` records whose hashes `hof` gives; then probe for `h`. */
+static int bix_find(BIx *x, int count, unsigned (*hof)(int), unsigned h, int (*eq)(int, const void *), const void *key) {
+  int m, i, k;
+  if (x->owner != R || x->n != count || x->t == NULL) {
+    bix_reset(x, count);
+    for (k = 0; k < count; k++) bix_ins(x, hof(k), k);
+  }
+  m = x->cap - 1;
+  for (i = (int)(h & (unsigned)m); x->t[i] >= 0; i = (i + 1) & m)
+    if (eq(x->t[i], key)) return x->t[i];
+  return -1;
+}
+static void bix_add(BIx *x, unsigned h, int idx) {
+  if ((x->n + 1) * 2 > x->cap) { x->owner = NULL; return; }   /* rebuilt at the next find */
+  bix_ins(x, h, idx);
+}
+typedef struct { int fn, pc, kind, name; } BAccKey;
+static unsigned acc_hk(int fn, int pc, int kind, int name) { return bix_mix(((uint64_t)(uint32_t)fn << 32 | (uint32_t)pc) ^ ((uint64_t)(uint32_t)kind << 48) ^ ((uint64_t)(uint32_t)name * 0x9e3779b97f4a7c15ull)); }
+static unsigned acc_hof(int i) { return acc_hk(R->acc[i].fn, R->acc[i].pc, R->acc[i].kind, R->acc[i].name); }
+static int acc_eq(int i, const void *kp) { const BAccKey *k = kp; return R->acc[i].fn == k->fn && R->acc[i].pc == k->pc && R->acc[i].kind == k->kind && R->acc[i].name == k->name; }
+static unsigned cs_hk(int fn, int pc) { return bix_mix((uint64_t)(uint32_t)fn << 32 | (uint32_t)pc); }
+static unsigned cs_hof(int i) { return cs_hk(R->cs[i].fn, R->cs[i].pc); }
+static int cs_eq(int i, const void *kp) { const int *k = kp; return R->cs[i].fn == k[0] && R->cs[i].pc == k[1]; }
+static BIx g_acc_ix, g_cs_ix;
+
 static void acc_add(int fn, int pc, int kind, int name, int node) {
   int i;
   const BSet *recv = &R->nd[node].pts;
-  for (i = 0; i < R->nacc; i++)
-    if (R->acc[i].fn == fn && R->acc[i].pc == pc && R->acc[i].kind == kind && R->acc[i].name == name) {
+  BAccKey ak = {fn, pc, kind, name};
+  i = bix_find(&g_acc_ix, R->nacc, acc_hof, acc_hk(fn, pc, kind, name), acc_eq, &ak);
+  if (i >= 0) {
       bs_or(&R->acc[i].recv, recv);
       R->acc[i].cls |= R->nd[node].cls;
       return;
@@ -853,13 +956,47 @@ static void acc_add(int fn, int pc, int kind, int name, int node) {
   R->acc[R->nacc].fn = fn; R->acc[R->nacc].pc = pc; R->acc[R->nacc].kind = kind; R->acc[R->nacc].name = name;
   R->acc[R->nacc].recv = *recv;
   R->acc[R->nacc].cls = R->nd[node].cls;
+  bix_add(&g_acc_ix, acc_hk(fn, pc, kind, name), R->nacc);
   R->nacc++;
 }
 
+/* The receiver records by (function, pc): an open-addressing index over R->rcv, rebuilt for each run (the owner pointer) and on
+   growth; a scan over every record made the collecting pass quadratic in the number of call sites. */
+static const void *g_rcvh_owner;
+static int *g_rcvh, g_rcvh_cap, g_rcvh_n;
+static unsigned rcvh_hash(int fn, int pc) { uint64_t k = ((uint64_t)(uint32_t)fn << 32) | (uint32_t)pc; k ^= k >> 33; k *= 0xff51afd7ed558ccdull; k ^= k >> 33; return (unsigned)k; }
+static int rcvh_find(int fn, int pc) {
+  int m, i;
+  if (g_rcvh_owner != R || g_rcvh == NULL) return -1;
+  m = g_rcvh_cap - 1;
+  for (i = (int)(rcvh_hash(fn, pc) & (unsigned)m); g_rcvh[i] >= 0; i = (i + 1) & m)
+    if (g_rcvh[i] < R->nrcv && R->rcv[g_rcvh[i]].fn == fn && R->rcv[g_rcvh[i]].pc == pc) return g_rcvh[i];
+  return -1;
+}
+static void rcvh_put(int idx) {
+  int m, i, k;
+  if (g_rcvh_owner != R || (g_rcvh_n + 1) * 2 > g_rcvh_cap) {
+    int nc = g_rcvh_cap ? g_rcvh_cap : 1024;
+    while (nc < (R->nrcv + 2) * 2) nc *= 2;
+    free(g_rcvh);
+    g_rcvh = malloc(sizeof(int) * (size_t)nc);
+    if (g_rcvh == NULL) abort();
+    g_rcvh_cap = nc; g_rcvh_n = 0; g_rcvh_owner = R;
+    for (i = 0; i < nc; i++) g_rcvh[i] = -1;
+    for (k = 0; k < R->nrcv; k++) if (k != idx) {
+      for (i = (int)(rcvh_hash(R->rcv[k].fn, R->rcv[k].pc) & (unsigned)(nc - 1)); g_rcvh[i] >= 0; i = (i + 1) & (nc - 1)) {}
+      g_rcvh[i] = k; g_rcvh_n++;
+    }
+  }
+  m = g_rcvh_cap - 1;
+  for (i = (int)(rcvh_hash(R->rcv[idx].fn, R->rcv[idx].pc) & (unsigned)m); g_rcvh[i] >= 0; i = (i + 1) & m) {}
+  g_rcvh[i] = idx; g_rcvh_n++;
+}
 static void rcv_add(int fn, int pc, int node, int nodisp) {
   int i;
-  for (i = 0; i < R->nrcv; i++)
-    if (R->rcv[i].fn == fn && R->rcv[i].pc == pc) break;
+  if (g_rcvh_owner == R && g_rcvh_n != R->nrcv) g_rcvh_owner = NULL;   /* records added or dropped elsewhere: rebuild */
+  i = rcvh_find(fn, pc);
+  if (i < 0) i = R->nrcv;
   if (i == R->nrcv) {
     if (R->nrcv >= R->rcvcap) {
       R->rcvcap = R->rcvcap ? R->rcvcap * 2 : 128;
@@ -868,6 +1005,7 @@ static void rcv_add(int fn, int pc, int node, int nodisp) {
     memset(&R->rcv[i], 0, sizeof(BRcv));
     R->rcv[i].fn = fn; R->rcv[i].pc = pc;
     R->nrcv++;
+    rcvh_put(i);
   }
   if (node >= 0) { bs_or(&R->rcv[i].recv, &R->nd[node].pts); R->rcv[i].cls |= R->nd[node].cls; }
   if (nodisp) R->rcv[i].nodisp = 1;
@@ -962,13 +1100,49 @@ static int cls_of_const(const Q2Value *v) {
 }
 
 /* callee resolution */
+static unsigned bn_dg_hash(const uint8_t dg[16]) {
+  uint64_t a, b;
+  memcpy(&a, dg, 8);
+  memcpy(&b, dg + 8, 8);
+  return (unsigned)(((a ^ (b * 0x9E3779B97F4A7C15ull)) * 0xC2B2AE3D27D4EB4Full) >> 32);
+}
 static int fn_of_closure(const JSAotGenFunc *g, int cpool) {
   static const uint8_t zero[16];
   int i;
   if (g->cpool_fn == NULL || cpool < 0 || cpool >= g->cpool_count) return -1;
   if (memcmp(g->cpool_fn[cpool], zero, 16) == 0) return -1;
-  for (i = 0; i < g_bnfuncs; i++)
-    if (g_bfn[i].ok && memcmp(g_bfn[i].g->digest, g->cpool_fn[cpool], 16) == 0) return i;
+  {
+    /* the analysed functions indexed by digest (the first one when two share it): a large bundle resolves a closure per
+       creation site, over tens of thousands of functions */
+    static const BFn *ix_fn;
+    static int ix_n = -1, *ix;
+    static unsigned ix_mask;
+    unsigned h;
+    if (ix_fn != g_bfn || ix_n != g_bnfuncs) {
+      unsigned cap = 16;
+      while (cap < (unsigned)g_bnfuncs * 2) cap <<= 1;
+      free(ix);
+      ix = malloc(sizeof(int) * cap);
+      if (ix == NULL) {
+        ix_fn = NULL; ix_n = -1;
+        for (i = 0; i < g_bnfuncs; i++)
+          if (g_bfn[i].ok && memcmp(g_bfn[i].g->digest, g->cpool_fn[cpool], 16) == 0) return i;
+        return -1;
+      }
+      memset(ix, 0xff, sizeof(int) * cap);
+      ix_mask = cap - 1;
+      for (i = 0; i < g_bnfuncs; i++) {
+        if (!g_bfn[i].ok) continue;
+        for (h = bn_dg_hash(g_bfn[i].g->digest) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+          if (memcmp(g_bfn[ix[h]].g->digest, g_bfn[i].g->digest, 16) == 0) break;
+        if (ix[h] < 0) ix[h] = i;
+      }
+      ix_fn = g_bfn;
+      ix_n = g_bnfuncs;
+    }
+    for (h = bn_dg_hash(g->cpool_fn[cpool]) & ix_mask; ix[h] >= 0; h = (h + 1) & ix_mask)
+      if (memcmp(g_bfn[ix[h]].g->digest, g->cpool_fn[cpool], 16) == 0) return ix[h];
+  }
   return -1;
 }
 
@@ -1003,8 +1177,9 @@ static void note_edge(int cfn, int cpc, int tfn, int inloop) {
 
 static BCall *note_call(int fn, int pc, int rop, int inloop, const char *callee) {
   int i;
-  for (i = 0; i < R->ncs; i++)
-    if (R->cs[i].fn == fn && R->cs[i].pc == pc) return &R->cs[i];
+  int ck[2] = {fn, pc};
+  i = bix_find(&g_cs_ix, R->ncs, cs_hof, cs_hk(fn, pc), cs_eq, ck);
+  if (i >= 0) return &R->cs[i];
   if (R->ncs >= R->cscap) {
     R->cscap = R->cscap ? R->cscap * 2 : 256;
     R->cs = realloc(R->cs, (size_t)R->cscap * sizeof(BCall));
@@ -1012,6 +1187,7 @@ static BCall *note_call(int fn, int pc, int rop, int inloop, const char *callee)
   memset(&R->cs[R->ncs], 0, sizeof(BCall));
   R->cs[R->ncs].fn = fn; R->cs[R->ncs].pc = pc; R->cs[R->ncs].rop = rop; R->cs[R->ncs].inloop = inloop;
   snprintf(R->cs[R->ncs].callee, sizeof(R->cs[R->ncs].callee), "%s", callee);
+  bix_add(&g_cs_ix, cs_hk(fn, pc), R->ncs);
   return &R->cs[R->ncs++];
 }
 static void call_add_target(BCall *c, int fn) {
@@ -1020,10 +1196,29 @@ static void call_add_target(BCall *c, int fn) {
   if (c->nt < 8) c->targets[c->nt++] = fn; else c->nt = 9;
 }
 
+/* What mark_flags last applied to each node: the flags, and the size of the node's points-to set then. A set only grows within a run
+   and site flags are never cleared, so a node whose set has the same size and already carried the flag has nothing new to mark: the
+   walk over its members (once per call site and round) is skipped. */
+typedef struct { int cnt; int mask; } BMark;
+static BMark *g_mark;
+static int g_mark_cap;
+static const void *g_mark_owner;
 static void mark_flags(int node, int f) {
-  int s;
+  int s, c;
   if (!R->collect || node < 0) return;
+  if (g_mark_owner != R) { free(g_mark); g_mark = NULL; g_mark_cap = 0; g_mark_owner = R; }
+  if (node >= g_mark_cap) {
+    int nc = g_mark_cap ? g_mark_cap : 4096;
+    while (nc <= node) nc *= 2;
+    g_mark = realloc(g_mark, sizeof(BMark) * (size_t)nc);
+    if (g_mark == NULL) abort();
+    memset(g_mark + g_mark_cap, 0, sizeof(BMark) * (size_t)(nc - g_mark_cap));
+    g_mark_cap = nc;
+  }
+  c = bs_count(&R->nd[node].pts);
+  if (g_mark[node].cnt == c && (g_mark[node].mask & f) == f) return;
   BS_FOR(s, &R->nd[node].pts) R->st[s].flags |= f;
+  if (g_mark[node].cnt != c) { g_mark[node].cnt = c; g_mark[node].mask = f; } else g_mark[node].mask |= f;
 }
 
 /* an unknown call: arguments reach unknown code */
@@ -2076,9 +2271,10 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         nd_flow(dst, fnode(s, bn_name("[]"), 1));
         {
           /* a computed key can name any field of the object: the element read sees every named field of the site (and so the methods a for-in copy moves between objects) */
-          int fi_;
-          for (fi_ = 0; fi_ < R->nfl && R->st[s].kind != SK_ARR && !g_diag_noelem; fi_++)
-            if (R->fl[fi_].site == s && R->fl[fi_].name != bn_name("[]")) nd_flow(dst, R->fl[fi_].node);
+          int fi_, brk_ = bn_name("[]");
+          if (R->st[s].kind != SK_ARR && !g_diag_noelem)
+            for (fi_ = R->st[s].fl_head - 1; fi_ >= 0; fi_ = R->fl[fi_].fl_next - 1)
+              if (R->fl[fi_].name != brk_) nd_flow(dst, R->fl[fi_].node);
         }
         {
           /* a string key or a computed key can name any field: the element node also holds them in this model */
@@ -2506,8 +2702,7 @@ static void apply_escapes(void) {
     changed = 0;
     BS_FOR(s, &R->esc) {
       if (R->pts) {
-        for (f = 0; f < R->nfl; f++)
-          if (R->fl[f].site == s) {
+        for (f = R->st[s].fl_head - 1; f >= 0; f = R->fl[f].fl_next - 1) {
             g_cur_fn = -1; g_cur_pc = s; g_cur_why = "reachable from an escaped object";
             { int before = bs_count(&R->esc); esc_add(&R->nd[R->fl[f].node].pts); if (bs_count(&R->esc) != before) changed = 1; }
             if ((R->nd[R->fl[f].node].cls & K_UNK) == 0 || !bs_has(&R->nd[R->fl[f].node].pts, 0)) { nd_cls(R->fl[f].node, K_UNK); nd_site(R->fl[f].node, 0); }
@@ -2676,6 +2871,7 @@ static void oracle_passes(void) {
     R->seal = 1; R->nseal = 0;
     for (round = 0; round < 200; round++) {
       R->changed = 0;
+      g_round_start = g_pts_work;
       for (i = 0; i < R->nin; i++) do_instance(i);
       apply_escapes();
       if (!R->changed || g_pts_over) break;
@@ -2686,6 +2882,7 @@ static void oracle_passes(void) {
 }
 
 static void run_fixpoint(BRun *run) {
+  bn_run_ix_reset();   /* every run starts here, on a cleared BRun */
   int round, i;
   R = run;
   R->sink_node = nd_new();
@@ -2731,9 +2928,11 @@ static void run_fixpoint(BRun *run) {
         for (k = 0; k < 17; k++) { nd_cls(T->parn[k], K_UNK); nd_site(T->parn[k], 0); if (k < 16) { nd_cls(T->extra[k], K_UNK); nd_site(T->extra[k], 0); } }
       }
     }
+  if (g_work_log < 0) g_work_log = getenv("QJS_AOT_BUNDLE_WORK") != NULL;
   for (R->phase = 0; R->phase <= 1; R->phase++) {
     for (round = 0; round < 200; round++) {
       R->changed = 0;
+      g_round_start = g_pts_work;
       for (i = 0; i < R->nin; i++) {
         do_instance(i);
         if (getenv("QJS_AOT_BUNDLE_ROUNDDBG") != NULL && !R->pts) {   /* determinism diagnostic: the per-name layer's state after each instance */
@@ -2743,6 +2942,7 @@ static void run_fixpoint(BRun *run) {
         }
       }
       apply_escapes();
+      if (R->pts && g_work_log) fprintf(stderr, "qjsaot: points-to round %d.%d work %llu instances %d\n", R->phase, round, g_pts_work, R->nin);
       if (!R->changed || g_pts_over) break;
     }
     R->rounds += round;
@@ -2839,7 +3039,15 @@ static int assigned_add(int afn, int apc, int ctx) {
   return 1;
 }
 
+/* A new run reuses the same BRun: the lookup indexes and the marking record of the last one describe nothing in it. */
+static void bn_run_ix_reset(void) {
+  g_mark_owner = NULL;
+  g_rcvh_owner = NULL;
+  g_acc_ix.owner = NULL;
+  g_cs_ix.owner = NULL;
+}
 static void run_free(BRun *r) {
+  free(r->sth); free(r->sgh); free(r->sgn); free(r->sglast);
   free(r->nd); free(r->st); free(r->fl); free(r->fhash); free(r->bisite); free(r->in); free(r->ihash); free(r->globals); free(r->ed); free(r->cs); free(r->acc); free(r->ev); free(r->rcv); free(r->rt); free(r->cellk); free(r->celln);
   memset(r, 0, sizeof(*r));
 }
@@ -3399,6 +3607,10 @@ static int bundle_prepare(void) {
   {
     const char *bu = getenv("QJS_AOT_BUNDLE_BUDGET");
     g_pts_budget = bu != NULL ? strtoull(bu, NULL, 10) : BN_PTS_BUDGET;
+    bu = getenv("QJS_AOT_BUNDLE_ROUNDCAP");
+    g_round_cap = bu != NULL ? strtoull(bu, NULL, 10) : BN_PTS_ROUND_CAP;
+    if (g_round_cap == 0) g_round_cap = ~0ull;
+    g_round_start = 0;
   }
   /* layer 2: points-to; an assignment to F.prototype is assumed to precede F's first construct, and the run is repeated with that known */
   for (pass = 0; pass < 5; pass++) {
@@ -3415,11 +3627,14 @@ static int bundle_prepare(void) {
     if (!grew) break;
   }
   if (g_pts_over) {
-    fprintf(stderr, "qjsaot: the bundle's points-to analysis is over its work budget (%llu, QJS_AOT_BUNDLE_BUDGET); the unit has no bundle facts\n",
-            g_pts_budget);
+    fprintf(stderr, "qjsaot: the bundle's points-to analysis is over its work budget (%llu, QJS_AOT_BUNDLE_BUDGET; %llu a round, QJS_AOT_BUNDLE_ROUNDCAP); the unit has no bundle facts"
+            " (pass %d: %d rounds, %d instances, %d sites, %d nodes, %d fields)\n",
+            g_pts_budget, g_round_cap, pass, P.rounds, P.nin, P.nst, P.nnd, P.nfl);
     g_prep_state = -1;
     return -1;
   }
+  if (getenv("QJS_AOT_BUNDLE_WORK") != NULL)
+    fprintf(stderr, "qjsaot: points-to work %llu (%d passes, %d rounds, %d instances, %d sites)\n", g_pts_work, pass + 1, P.rounds, P.nin, P.nst);
   run_collect(&P);
   compute_hotness(&P);
   compute_effects(&P);

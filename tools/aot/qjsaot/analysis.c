@@ -898,6 +898,13 @@ int e_types_run(const Q2Func *fn, const EFacts *facts, ETypes *out) {
       }
       continue;
     }
+    /* Object.is in a copy is decided in place (e_copy_objis_site): its result is a boolean, not a speculation. */
+    if (in->op == Q2_OP_CALL && in->ndef >= 1 && e_copy_objis_site(fn, in)) {
+      w[in->def[0]] = E_LB_BOOL;
+      fixed[in->def[0]] = 1;
+      out->spec[in->def[0]] = 0;
+      continue;
+    }
     /* A load of a number from the constant pool is a constant of its own kind. */
     if (in->op == Q2_OP_FALLBACK && in->rop == ROP_load_const && in->ndef == 1 && in->own == 0 && in->narg >= 3 &&
         in->arg[2].kind == 'c' && in->arg[1].val == 0) {

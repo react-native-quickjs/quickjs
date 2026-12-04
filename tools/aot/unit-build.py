@@ -233,6 +233,7 @@ def main():
     ngroups = max(1, -(-total // args.budget))
     big = args.budget // 2
     hot = set(l.strip() for l in open(args.hot)) if args.hot else set()
+    weight = {}   # root digest -> its region's share of the profile, from the report
     if args.report:
         cur_hex = None
         for l in open(args.report, errors='replace'):
@@ -240,6 +241,8 @@ def main():
                 cur_hex = l.split()[1]
             elif l.startswith('root ') and cur_hex:
                 m = re.search(r'region ([\d.]+)%', l)
+                if m:
+                    weight[cur_hex] = float(m.group(1))
                 if m and float(m.group(1)) >= args.hot_min:
                     hot.add(cur_hex)
                 cur_hex = None
@@ -382,11 +385,13 @@ def main():
     rt_text = '#define QJS_AOT_STATE_DEFS 1\n' + emit_for(None)
     open(os.path.join(args.out, 'rt.c'), 'w').write(rt_text)
     files.append(('rt.c', False, rt_text.count('\n')))
+    pweight = {'rt.c': -1.0}
     for k in sorted(parts):
         txt = emit_for(k)
         fn = names[k] + '.c'
         open(os.path.join(args.out, fn), 'w').write(txt)
         files.append((fn, k[2], txt.count('\n')))
+        pweight[fn] = sum(weight.get(h, 0.0) for h in parts[k])
     t_split = time.time() - t0
     if args.stats or args.split_only:
         print('split: %d parts + rt.c in %.1fs; owned lines %d, %d functions; largest part %d lines' % (
@@ -426,6 +431,10 @@ def main():
             args.hot_cc += extra
     cc_ver = subprocess.run(args.cc.split()[0] + ' --version', shell=True, capture_output=True, text=True).stdout
     hot_cc = args.hot_cc or args.cc
+    # A part holding a hot function aligns its functions to a cache line: a hot body then starts on its own line and its first
+    # fetch is not split. Cold parts keep the default alignment, so their size does not grow. QJS_UNIT_NOALIGN=1 turns it off.
+    if hot and not os.environ.get('QJS_UNIT_NOALIGN'):
+        hot_cc += ' -falign-functions=64'
     # The unit's headers (the layout header u-l.h) are part of every part's object: a changed layout with an identical part text must not reuse a cached object.
     hdr_text = b''
     for h in sorted(os.listdir(os.path.dirname(os.path.abspath(args.unit)))):
@@ -486,10 +495,15 @@ def main():
     for r in bad[:6]:
         print(r[0], r[1])
     hits = sum(1 for r in res if r[1] == 'hit')
+    lines = {fn: n for fn, _, n in files}
+    print('compile cpu %.1fs; slowest parts: %s' % (sum(r[2] for r in res), ', '.join(
+        '%s %.1fs %d lines' % (r[0], r[2], lines.get(r[0], 0)) for r in sorted(res, key=lambda r: -r[2])[:6])))
     peak = max([float(re.search(r'([\d.]+)MB', r[1]).group(1)) for r in res if 'MB' in r[1]] or [0])
     print('build: %d parts (%d cached) wall %.1fs, split %.1fs, largest part rss %.0fMB, %s' % (
         len(res), hits, wall, t_split, peak, 'FAILED' if bad else 'ok'))
-    objs = [r[3] for r in res]
+    # The objects are joined hottest part first (by the profile share of the functions each holds), so the compiled code the profile
+    # runs most is contiguous at the start of the unit's text.
+    objs = [r[3] for r in sorted(res, key=lambda r: -pweight.get(r[0], 0.0))]
     if use_rat and not bad:
         side = os.environ.get('QJS_AOT_RAT_FILE') or args.unit + '.rat'
         rsrc = os.path.join(args.out, 'zrat.c')

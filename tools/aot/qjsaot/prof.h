@@ -13,6 +13,7 @@
  */
 #ifndef QJSAOT_PROF_H
 #define QJSAOT_PROF_H
+#include "genv.h"
 
 #include <stdint.h>
 

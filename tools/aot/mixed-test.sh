@@ -71,7 +71,7 @@ fail=0
 for js in "${files[@]}"; do
   name=$(basename "$js" .js)
   u="$WORK/units/$name"; mkdir -p "$WORK/units"
-  if ! "$QJSC" "$js" "$u.bc" > /dev/null 2>&1; then
+  if ! "$QJSC" --aot-input "$js" "$u.bc" > /dev/null 2>&1; then
     log "FAIL $name (qjsc)"; fail=$((fail + 1)); continue
   fi
   if ! "$GEN" --all --out "$u.c" --layout-header "$u-layout.h" "$u.bc" > /dev/null 2> "$u.gen.log" ||

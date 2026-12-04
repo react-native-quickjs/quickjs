@@ -15,10 +15,12 @@
 #include <gtest/gtest.h>
 #include <jsi/jsi.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "QuickJSRuntime.h"
 
@@ -171,4 +173,40 @@ TEST(RuntimeThread, DeepCompilationOnAWorkerThrowsRatherThanCrashing) {
   });
   worker.join();
   EXPECT_TRUE(threwOrCompiled);
+}
+
+/*
+ * The young-object nursery and the stack scan's tables are process-wide and serve
+ * one runtime at a time. Runtimes on several threads, each made and dropped over
+ * and over so the nursery changes hands, allocate short-lived literals and arrays
+ * and collect cycles at the same time: a runtime that carved a cell from a
+ * nursery another thread had just claimed saw it freed under it.
+ */
+TEST(RuntimeThread, RuntimesOnSeveralThreadsAllocateAndCollectTogether) {
+  constexpr int kThreads = 4, kRounds = 6;
+  const std::string source =
+      "(function () { var s = 0;"
+      "  function lit(i) { return { a: i, b: [i, i + 1] }; }"
+      "  for (var i = 0; i < 20000; i++) {"
+      "    var o = lit(i), p = { q: o }; o.p = p; s += o.a + o.b[1] + p.q.a; }"
+      "  return s; })()";
+  // sum of i + (i + 1) + i for i < 20000
+  const double expected = 3.0 * (19999.0 * 20000.0 / 2.0) + 20000.0;
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < kThreads; t++) {
+    workers.emplace_back([&] {
+      for (int r = 0; r < kRounds; r++) {
+        qjs::QuickJSRuntime runtime{qjs::QuickJSRuntimeConfig{}};
+        if (eval(runtime, source).getNumber() != expected) {
+          wrong++;
+        }
+        JS_RunGC(runtime.runtime());
+      }
+    });
+  }
+  for (auto &w : workers) {
+    w.join();
+  }
+  EXPECT_EQ(wrong.load(), 0);
 }
