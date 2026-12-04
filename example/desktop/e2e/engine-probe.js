@@ -1,0 +1,176 @@
+// An entry that renders one line per engine-visible behaviour, so the same
+// end-to-end test can read and compare them under QuickJS and Hermes. Every
+// check is pure output: identical lines mean the engines agree.
+import React, { useEffect, useState } from 'react';
+import { AppRegistry, Platform, ScrollView, Text } from 'react-native';
+import { name as appName } from '../../app.json';
+
+const when = Date.UTC(2024, 0, 15, 13, 45, 30);
+
+function run(fn) {
+  try {
+    const value = fn();
+    return typeof value === 'string' ? value : JSON.stringify(value);
+  } catch (e) {
+    return `throws ${e && e.name}`;
+  }
+}
+
+const syncChecks = {
+  'engine.name': () => Platform.constants.jsEngine?.name ?? 'unknown',
+  'intl.present': () => typeof Intl,
+  'dtf.en-US': () =>
+    new Intl.DateTimeFormat('en-US', {
+      dateStyle: 'full',
+      timeStyle: 'long',
+      timeZone: 'UTC',
+    }).format(when),
+  'dtf.de-DE': () =>
+    new Intl.DateTimeFormat('de-DE', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'Europe/Berlin',
+    }).format(when),
+  'dtf.ja-JP': () =>
+    new Intl.DateTimeFormat('ja-JP', {
+      dateStyle: 'medium',
+      timeZone: 'Asia/Tokyo',
+    }).format(when),
+  'dtf.parts': () =>
+    new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })
+      .formatToParts(when)
+      .map(p => p.type)
+      .join(','),
+  'dtf.resolvedTz': () =>
+    new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York' }).resolvedOptions()
+      .timeZone,
+  'date.toLocaleDateString': () =>
+    new Date(when).toLocaleDateString('en-US', { timeZone: 'UTC' }),
+  'nf.currency': () =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' }).format(1234.5),
+  'nf.de': () => new Intl.NumberFormat('de-DE').format(1234567.891),
+  'nf.compact': () =>
+    new Intl.NumberFormat('en', { notation: 'compact' }).format(1234567),
+  'nf.percent': () =>
+    new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 }).format(0.1234),
+  'nf.unit': () =>
+    new Intl.NumberFormat('en', { style: 'unit', unit: 'kilometer-per-hour' }).format(88),
+  'nf.parts': () =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+      .formatToParts(-1234.5)
+      .map(p => p.type)
+      .join(','),
+  'number.toLocaleString': () => (1234567.891).toLocaleString('en-IN'),
+  'collator.sort': () =>
+    ['ä', 'a', 'z', 'Z', 'b'].sort(new Intl.Collator('de').compare).join(''),
+  'collator.numeric': () =>
+    ['10', '9', '2'].sort(new Intl.Collator('en', { numeric: true }).compare).join(','),
+  'string.localeCompare': () => 'a'.localeCompare('B'),
+  'plural.en': () =>
+    [0, 1, 2, 5].map(n => new Intl.PluralRules('en').select(n)).join(','),
+  'plural.ordinal': () =>
+    [1, 2, 3, 4].map(n => new Intl.PluralRules('en', { type: 'ordinal' }).select(n)).join(','),
+  'rtf.en': () => new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day'),
+  'listformat.en': () =>
+    new Intl.ListFormat('en', { type: 'conjunction' }).format(['a', 'b', 'c']),
+  'displaynames.region': () =>
+    new Intl.DisplayNames(['en'], { type: 'region' }).of('DE'),
+  'segmenter.words': () =>
+    [...new Intl.Segmenter('en', { granularity: 'word' }).segment('Hello, world!')]
+      .filter(s => s.isWordLike)
+      .map(s => s.segment)
+      .join('|'),
+  'locale.maximize': () => new Intl.Locale('zh').maximize().toString(),
+  'getCanonicalLocales': () => Intl.getCanonicalLocales(['EN-us', 'zh-hant-tw']),
+  'toLocaleUpperCase.tr': () => 'istanbul'.toLocaleUpperCase('tr'),
+  'textencoder': () => Array.from(new TextEncoder().encode('héllo €')).join(','),
+  'textdecoder': () =>
+    new TextDecoder().decode(new Uint8Array([0xe2, 0x82, 0xac, 0x41])),
+  'regexp.named': () => '2024-01-15'.replace(/(?<y>\d+)-(?<m>\d+)-(?<d>\d+)/u, '$<d>/$<m>/$<y>'),
+  'regexp.lookbehind': () => 'price: $42'.match(/(?<=\$)\d+/)[0],
+  'array.findLast': () => [1, 2, 3, 4].findLast(n => n % 2 === 1),
+  'array.toSorted': () => [3, 1, 2].toSorted(),
+  'object.groupBy': () => Object.groupBy([1, 2, 3], n => (n % 2 ? 'odd' : 'even')),
+  'object.fromEntries': () => Object.fromEntries([['a', 1]]),
+  'string.replaceAll': () => 'a-b-c'.replaceAll('-', '+'),
+  'string.at': () => 'abc'.at(-1),
+  'bigint': () => (2n ** 64n).toString(),
+  'json': () => JSON.stringify({ a: [1, { b: undefined, c: null }], d: 'é' }),
+  'typeof.WeakRef': () => typeof WeakRef,
+  'typeof.FinalizationRegistry': () => typeof FinalizationRegistry,
+  'typeof.Proxy': () => typeof Proxy,
+  'typeof.SharedArrayBuffer': () => typeof SharedArrayBuffer,
+  'typeof.queueMicrotask': () => typeof queueMicrotask,
+  'typeof.setImmediate': () => typeof setImmediate,
+  'typeof.structuredClone': () => typeof structuredClone,
+  'typeof.fetch': () => typeof fetch,
+  'typeof.URL': () => typeof URL,
+  'typeof.AbortController': () => typeof AbortController,
+  'typeof.performance.now': () => typeof performance?.now,
+  'typeof.nativeFabricUIManager': () => typeof nativeFabricUIManager,
+  'math': () => [Math.hypot(3, 4), Math.cbrt(27), Math.sign(-3), 0.1 + 0.2],
+  'date.parse': () => Date.parse('2024-01-15T13:45:30.000Z'),
+  'date.toISOString': () => new Date(when).toISOString(),
+  'error.cause': () => new Error('x', { cause: 'y' }).cause,
+  'class.private': () => {
+    class A {
+      #x = 1;
+      static #y = 2;
+      get x() {
+        return this.#x + A.#y;
+      }
+    }
+    return new A().x;
+  },
+  'symbol.description': () => Symbol('d').description,
+  'generator': () => {
+    function* g() {
+      yield 1;
+      yield 2;
+    }
+    return [...g()];
+  },
+  'function.toString': () => typeof (() => 1).toString(),
+};
+
+function asyncChecks(report) {
+  const order = [];
+  Promise.resolve().then(() => order.push('promise'));
+  queueMicrotask(() => order.push('microtask'));
+  setTimeout(() => {
+    order.push('timeout');
+    report('event.order', order.join(','));
+  }, 0);
+  order.push('sync');
+  (async () => {
+    const v = await Promise.all([1, Promise.resolve(2), new Promise(r => setTimeout(() => r(3), 10))]);
+    report('promise.all', v.join(','));
+  })();
+  Promise.allSettled([Promise.reject(new Error('e')), 1]).then(r =>
+    report('promise.allSettled', r.map(x => x.status).join(',')),
+  );
+  Promise.any([Promise.reject(1), Promise.resolve(2)]).then(v => report('promise.any', String(v)));
+}
+
+function Probe() {
+  const [results, setResults] = useState(() =>
+    Object.entries(syncChecks).map(([key, fn]) => [key, run(fn)]),
+  );
+  useEffect(() => {
+    asyncChecks((key, value) =>
+      setResults(r => [...r.filter(([k]) => k !== key), [key, value]]),
+    );
+  }, []);
+  return (
+    <ScrollView>
+      {results.map(([key, value]) => (
+        <Text key={key} testID={`probe:${key}`}>
+          {`${key} = ${value}`}
+        </Text>
+      ))}
+    </ScrollView>
+  );
+}
+
+AppRegistry.registerComponent(appName, () => Probe);
