@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <unordered_set>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -522,6 +523,8 @@ QuickJSRuntime::~QuickJSRuntime() {
     context_ = nullptr;
   }
 
+  orphanLiveValues();
+
   if (runtime_ != nullptr) {
     // JS_FreeRuntime runs one GC pass then asserts the heap is empty, but a
     // finalizer releasing a jsi value dirties it again, so settle first.
@@ -700,13 +703,85 @@ void QuickJSRuntime::queueAtomPointerValue(
   hasPendingReleases_.store(true, std::memory_order_release);
 }
 
-void QuickJSRuntime::freePointerValuePool() noexcept {
-  for (void *slab : valueSlabs_) {
+void QuickJSRuntime::releaseOrphan(const QuickJSRuntime *runtime) noexcept {
+  auto *orphans = reinterpret_cast<OrphanedSlabs *>(
+      reinterpret_cast<uintptr_t>(runtime) & ~uintptr_t{1});
+  if (orphans->remaining.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    return;
+  }
+  for (void *slab : orphans->slabs) {
     ::operator delete(slab);
+  }
+  delete orphans;
+}
+
+void QuickJSRuntime::orphanLiveValues() noexcept {
+  drainPendingReleases();
+  // Every slot is free (on a free list) or live; whatever the pending queues
+  // held was just drained onto the free lists.
+  std::unordered_set<const void *> free;
+  for (QuickJSPointerValue *pv = freeValues_; pv != nullptr; pv = nextOf(pv)) {
+    free.insert(pv);
+  }
+  for (QuickJSAtomPointerValue *pv = freeAtoms_; pv != nullptr;
+       pv = nextOf(pv)) {
+    free.insert(pv);
+  }
+  std::vector<QuickJSPointerValue *> values;
+  std::vector<QuickJSAtomPointerValue *> atoms;
+  for (void *slab : valueSlabs_) {
+    auto *slots = static_cast<QuickJSPointerValue *>(slab);
+    for (size_t i = 0; i < kPointerValueSlabSize; ++i) {
+      if (free.count(slots + i) == 0) {
+        values.push_back(slots + i);
+      }
+    }
   }
   for (void *slab : atomSlabs_) {
-    ::operator delete(slab);
+    auto *slots = static_cast<QuickJSAtomPointerValue *>(slab);
+    for (size_t i = 0; i < kPointerValueSlabSize; ++i) {
+      if (free.count(slots + i) == 0) {
+        atoms.push_back(slots + i);
+      }
+    }
   }
+  if (values.empty() && atoms.empty()) {
+    return;
+  }
+
+  // The slabs move to the orphans, so the count is set before any orphan can
+  // be released.
+  orphans_ = new OrphanedSlabs();
+  orphans_->remaining.store(values.size() + atoms.size(),
+                            std::memory_order_relaxed);
+  orphans_->slabs.insert(
+      orphans_->slabs.end(), valueSlabs_.begin(), valueSlabs_.end());
+  orphans_->slabs.insert(
+      orphans_->slabs.end(), atomSlabs_.begin(), atomSlabs_.end());
+  auto *tagged = reinterpret_cast<QuickJSRuntime *>(
+      reinterpret_cast<uintptr_t>(orphans_) | 1);
+  for (QuickJSPointerValue *pv : values) {
+    if (pv->owned_) {
+      JS_FreeValueRT(runtime_, pv->value_);
+    }
+    pv->runtime_ = tagged;
+  }
+  for (QuickJSAtomPointerValue *pv : atoms) {
+    JS_FreeAtomRT(runtime_, pv->atom_);
+    pv->runtime_ = tagged;
+  }
+}
+
+void QuickJSRuntime::freePointerValuePool() noexcept {
+  if (orphans_ == nullptr) {
+    for (void *slab : valueSlabs_) {
+      ::operator delete(slab);
+    }
+    for (void *slab : atomSlabs_) {
+      ::operator delete(slab);
+    }
+  }
+  // Otherwise the orphans own the slabs and free them with the last release.
   valueSlabs_.clear();
   atomSlabs_.clear();
   freeValues_ = nullptr;

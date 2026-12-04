@@ -100,17 +100,40 @@ class QuickJSRuntime : public jsi::Runtime {
   /// Holds one reference on a JSValue. invalidate() may run on any thread, so
   /// the release is routed through releaseValue(). Nested because
   /// jsi::Runtime::PointerValue is protected.
+  ///
+  /// The slabs of values orphaned at teardown, freed by the last orphan's
+  /// release.
+  struct OrphanedSlabs {
+    std::atomic<size_t> remaining{0};
+    std::vector<void *> slabs;
+  };
+
+  /// What `runtime_` holds once a value is orphaned: its OrphanedSlabs with
+  /// the low bit set, which no QuickJSRuntime address has.
+  static bool isOrphan(const QuickJSRuntime *runtime) noexcept {
+    return (reinterpret_cast<uintptr_t>(runtime) & 1) != 0;
+  }
+  static void releaseOrphan(const QuickJSRuntime *runtime) noexcept;
+
+  /// A value still held when the runtime is destroyed (a native module's call
+  /// queued on another thread across a reload) is orphaned: teardown drops its
+  /// reference and points `runtime_` at the OrphanedSlabs that keep its slot,
+  /// and its later invalidate() only counts it off.
   class QuickJSPointerValue final : public PointerValue {
    public:
     QuickJSPointerValue(
         QuickJSRuntime &runtime, JSValue value, bool owned = true)
-        : runtime_(runtime), owned_(owned), value_(value) {}
+        : runtime_(&runtime), owned_(owned), value_(value) {}
 
     void invalidate() noexcept override {
-      if (owned_) {
-        runtime_.releaseValue(value_);
+      if (isOrphan(runtime_)) {
+        releaseOrphan(runtime_);
+        return;
       }
-      runtime_.recyclePointerValue(this);
+      if (owned_) {
+        runtime_->releaseValue(value_);
+      }
+      runtime_->recyclePointerValue(this);
     }
 
     JSValue value() const noexcept {
@@ -121,7 +144,7 @@ class QuickJSRuntime : public jsi::Runtime {
     friend class QuickJSRuntime;
     ~QuickJSPointerValue() override = default;
 
-    QuickJSRuntime &runtime_;
+    QuickJSRuntime *runtime_;
     bool owned_;
     JSValue value_;
   };
@@ -131,11 +154,16 @@ class QuickJSRuntime : public jsi::Runtime {
   class QuickJSAtomPointerValue final : public PointerValue {
    public:
     QuickJSAtomPointerValue(QuickJSRuntime &runtime, JSAtom atom)
-        : runtime_(runtime), atom_(atom) {}
+        : runtime_(&runtime), atom_(atom) {}
 
+    /// Orphaned at teardown like QuickJSPointerValue.
     void invalidate() noexcept override {
-      runtime_.releaseAtom(atom_);
-      runtime_.recycleAtomPointerValue(this);
+      if (isOrphan(runtime_)) {
+        releaseOrphan(runtime_);
+        return;
+      }
+      runtime_->releaseAtom(atom_);
+      runtime_->recycleAtomPointerValue(this);
     }
 
     JSAtom atom() const noexcept {
@@ -146,7 +174,7 @@ class QuickJSRuntime : public jsi::Runtime {
     friend class QuickJSRuntime;
     ~QuickJSAtomPointerValue() override = default;
 
-    QuickJSRuntime &runtime_;
+    QuickJSRuntime *runtime_;
     JSAtom atom_;
   };
 
@@ -493,6 +521,7 @@ class QuickJSRuntime : public jsi::Runtime {
   void queuePointerValue(QuickJSPointerValue *pv) noexcept;
   void queueAtomPointerValue(QuickJSAtomPointerValue *pv) noexcept;
   void freePointerValuePool() noexcept;
+  void orphanLiveValues() noexcept;
 
   static constexpr size_t kPointerValueSlabSize = 256;
   static constexpr int kMaxTeardownGCPasses = 2;
@@ -543,6 +572,9 @@ class QuickJSRuntime : public jsi::Runtime {
   QuickJSAtomPointerValue *freeAtoms_{nullptr};
   std::vector<void *> valueSlabs_;
   std::vector<void *> atomSlabs_;
+  // Set when teardown orphaned values still held outside: the slabs then
+  // belong to it and outlive the runtime, since the holders point into them.
+  OrphanedSlabs *orphans_{nullptr};
 
   std::atomic<bool> hasPendingReleases_{false};
   // End of the most recent JS task. The gap to the start of the next one is

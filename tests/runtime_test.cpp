@@ -174,6 +174,26 @@ TEST(RuntimeThread, DestroyingOnAnotherThreadScansOnlyThatThreadsStack) {
   EXPECT_EQ(runtime, nullptr);
 }
 
+TEST(RuntimeTeardown, ValuesHeldPastTheRuntimeAreReleasedSafely) {
+  // A native module's call queued on another thread across a reload still holds
+  // jsi values when React Native destroys the runtime. Teardown drops their
+  // references, so the heap still empties, and releasing them afterwards
+  // touches nothing that is gone.
+  auto runtime =
+      std::make_unique<qjs::QuickJSRuntime>(qjs::QuickJSRuntimeConfig{});
+  auto object = std::make_unique<jsi::Object>(
+      eval(*runtime, "({nested: {deep: [1, 2, 3]}})").getObject(*runtime));
+  auto name = std::make_unique<jsi::PropNameID>(
+      jsi::PropNameID::forAscii(*runtime, "nested"));
+  auto text = std::make_unique<jsi::String>(
+      jsi::String::createFromAscii(*runtime, "kept past teardown"));
+  runtime.reset();
+  object.reset();
+  name.reset();
+  text.reset();
+  SUCCEED();
+}
+
 TEST(RuntimeThread, PrepareJavaScriptAdoptsTheCallingThread) {
   // Compiling recurses once per nesting level, so it needs a bound keyed to the
   // stack it is actually running on just as much as evaluating does.
