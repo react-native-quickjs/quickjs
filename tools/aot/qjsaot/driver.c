@@ -6896,6 +6896,10 @@ int qjsaot_driver_main(int argc, char **argv) {
            owns it) and the iterator's index advanced, as the engine's own step does. Every other
            case, the end of the iteration included, is the engine's. */
         "static const void *e_arrnext_fn;\n"
+        "static inline __attribute__((always_inline)) int q2_cursor_next(JSRegRun *f, JSValue it, JSValue nx, JSValue *out)\n"
+        "{\n"
+        "  return JS_VALUE_GET_TAG(nx) == JS_TAG_CATCH_OFFSET && JS_VALUE_GET_TAG(it) == JS_TAG_OBJECT && qjs_aot_cursor_next(f, it, out);\n"
+        "}\n"
         "static inline __attribute__((always_inline)) int q2_iter_next_fast(JSValue it, JSValue nx, JSValue *out)\n"
         "{\n"
         "  const unsigned char *pi, *pn, *ap;\n"

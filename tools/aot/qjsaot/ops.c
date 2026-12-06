@@ -5999,7 +5999,7 @@ static int e_emit_iter_fast(
     else
       return 0;
   }
-  fprintf(f, "    { JSValue _ev;\n      if (q2_iter_next_fast(%s, %s, &_ev)) {\n", ie, ne);
+  fprintf(f, "    { JSValue _ev;\n      if (q2_iter_next_fast(%s, %s, &_ev) || q2_cursor_next(f, %s, %s, &_ev)) {\n", ie, ne, ie, ne);
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
     fprintf(
