@@ -20096,7 +20096,9 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       uint64_t *lb =
           calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
       e_handoff_note(fn, &fn->insns[lowered_to]);
-      e_fl_block("unlowered", &fn->insns[lowered_to]);
+      /* a block the profile never ran, cut at its first instruction (e_cold_cut), is an exit like a miss: a frameless body may leave there */
+      if (!(g_e_fl && lowered_to == blk->first_insn && e_cold_cut(fn, &fn->insns[lowered_to])))
+        e_fl_block("unlowered", &fn->insns[lowered_to]);
       /* the unconditional start of the function (the entry block and the blocks that follow it with one successor each) hands off: every call would enter
          compiled code only to leave at once */
       if (!g_e_fl && !g_e_inl && !g_e_spec_fb && e_nogeneric()) {
