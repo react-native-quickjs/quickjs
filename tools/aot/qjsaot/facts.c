@@ -886,7 +886,9 @@ int e_pk_grp(const Q2Func *fn, const Q2Insn *in, int *kindp) {
     if (fn->prof[i].elem & (Q2_ELEM_HOLEY | Q2_ELEM_TA | Q2_ELEM_OBJECT | Q2_ELEM_MIXED)) return 0;
     p = fn->prof[i].pk;
     if (p == Q2_PK_I32) { if (kindp) *kindp = 1; return E_GRP_PK_I32; }
-    if (p == Q2_PK_F64) { if (kindp) *kindp = 2; return E_GRP_PK_F64; }
+    /* int32 and double storage both seen: an array widens from int32 to double and never back, so the double kind is the one the
+       steady state runs on; an array still of int32 kind leaves at the entry check */
+    if (p == Q2_PK_F64 || p == (Q2_PK_I32 | Q2_PK_F64)) { if (kindp) *kindp = 2; return E_GRP_PK_F64; }
     return 0;
   }
   return 0;
