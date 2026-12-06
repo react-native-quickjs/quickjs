@@ -46,7 +46,16 @@ function cbs(kind, n) {
   var s2 = a.some(function (x) { return x === 7; });
   return h * 7 + r + (big ? 1 : 0) + (s2 ? 2 : 0);
 }
-function drive(m) { var i, h = 0; for (i = 0; i < m; i++) h = (h * 31 + collect(40, TRAIN ? 0 : i % 5 === 0 ? 20 : 0) + dbl(30, TRAIN ? 0 : i % 7 === 0 ? 10 : 0) + cbs(i % 3, 24)) | 0; return h; }
+function app(n, k) {
+  var a = [], i, s = 0;
+  for (i = 0; i < n; i++) a[i] = i * 3;
+  if (k > 0) a[n] = { v: k };
+  for (i = 0; i < n; i++) s = (s + a[i]) | 0;
+  var b = Array(3);
+  for (i = 0; i < 3; i++) b[i] = i + k;
+  return s + a.length + b[2];
+}
+function drive(m) { var i, h = 0; for (i = 0; i < m; i++) h = (h * 31 + collect(40, TRAIN ? 0 : i % 5 === 0 ? 20 : 0) + dbl(30, TRAIN ? 0 : i % 7 === 0 ? 10 : 0) + cbs(i % 3, 24) + app(6, TRAIN ? 0 : i % 4)) | 0; return h; }
 var out = ['train ' + drive(600)];
 if (!TRAIN) out.push(drive(600), collect(10, 3), dbl(12, 4));
 var text = out.join(','), hsh = 0, ti;

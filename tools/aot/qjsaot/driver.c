@@ -6882,7 +6882,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  lenp = (const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
         "                           QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
         "  if (JS_VALUE_GET_TAG(*lenp) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(*lenp) <= count) return 0;\n"
-#if QJS_AOT_PACKED_ARRAYS
+        "#if QJS_AOT_PACKED_ARRAYS\n"
         "  if (p[QJS_AOT_OFF_JSOBJECT_ARR_KIND]) {\n"
         "    unsigned kind = p[QJS_AOT_OFF_JSOBJECT_ARR_KIND], tag = (unsigned)JS_VALUE_GET_TAG(v);\n"
         "    size_t esz = kind == 1 ? sizeof(int32_t) : sizeof(double);\n"
@@ -6904,7 +6904,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n"
         "    return 1;\n"
         "  }\n"
-#endif
+        "#endif\n"
         "  if (count + 1 > *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_SIZE)) return 0;\n"
         "  (*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[count] = v;\n"
         "  *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n"
