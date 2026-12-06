@@ -9789,7 +9789,7 @@ static int emit_typed_construct(
   char callee[4][33];
   unsigned long long hits[4];
   int kind[4], n = 0, k, nb = 0, cc, nt, off, na, w, r, dreg, ctorinl = 0;
-  char cexp[64], ntexp[64], ctext[2600], atext[900], fused[900], learn[300], adoptc[128], maskx[96], clr[64], adx[200], setx[400], prex[160];
+  char cexp[64], ntexp[64], ctext[2600], atext[900], fused[900], learn[300], adoptc[128], maskx[96], clr[64], adx[200], setx[400], prex[160], pre_[160];
   int dstl = 0, pj = -1, steal_used = 0, fz_ok = 0, fnf = 0, fao[8], fai[8];
   Q2ValueId pdv = Q2_NO_VALUE;
   Q2ValueId dv, cv, nv;
@@ -9877,6 +9877,7 @@ static int emit_typed_construct(
     lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
     e_ctor_alloc_text(atext, sizeof(atext), callee[k], "f", cexp, w, na, lrow_, lcap_);
     ctorinl = 0;
+    pre_[0] = 0;
     fused[0] = 0;
     learn[0] = 0;
     /* A constructor that only stores parameters into fields: the object is made with its finished shape and the
@@ -9926,7 +9927,12 @@ static int emit_typed_construct(
       int nin_ = qjs_aot_inline_has(callee[k]) && qjs_aot_inline_leaf(callee[k]);
       if (getenv("QJS_AOT_NOCTORINL") == NULL && (nin_ || ctin_) &&
           strstr(ctext, "wrap_init") == NULL) {
-        char itext[2500];
+        char itext[2500], retry_[120], ctext0_[2500];
+        snprintf(ctext0_, sizeof(ctext0_), "%s", ctext);
+        /* A miss of the inline body (a branch the profile never took) starts the construct again with the native entry, which
+           takes that branch itself; a fused allocation has no body to retry and takes the construct below. */
+        if (!fused[0]) snprintf(retry_, sizeof(retry_), "_inl_off = 1; goto ctre_%d_%d;", in->pc, k);
+        else snprintf(retry_, sizeof(retry_), "goto ctfb_%d_%d;", in->pc, k);
         const char *gp_ = nin_ ? "Q2_INLINE_" : "Q2_INLINE_CTOR_";
         const char *fp_ = nin_ ? "ei_" : "eic_";
         snprintf(
@@ -9934,10 +9940,20 @@ static int emit_typed_construct(
             "\n#ifdef %s%s\n"
             "            { int _ri = %s%s%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%s), _t,\n"
             "                          &AOT_REG(fr, %d), %d, &_o, NULL, 0, NULL);\n"
-            "              if (!_ri) { JS_FreeValue(ctx, _t); goto ctfb_%d_%d; }\n"
+            "              if (!_ri) { JS_FreeValue(ctx, _t); %s }\n"
             "              if (_ri == 2 && JS_VALUE_HAS_REF_COUNT(_o)) _o = JS_DupValue(ctx, _o); }\n"
             "#else\n            %s#endif\n",
-            gp_, callee[k], fp_, callee[k], g_e_nolazy ? "_n" : "", cexp, w, na, in->pc, k, ctext);
+            gp_, callee[k], fp_, callee[k], g_e_nolazy ? "_n" : "", cexp, w, na, retry_, ctext);
+        if (!fused[0]) {
+          snprintf(pre_, sizeof(pre_), "        int _inl_off = 0;\n        ctre_%d_%d: _nw = 0;\n", in->pc, k);
+          /* the retry runs the entry call where the inline body is skipped */
+          char itext2[5200];
+          snprintf(
+              itext2, sizeof(itext2),
+              "\n#ifdef %s%s\n            if (_inl_off) { %s }\n            else\n#endif\n            %s",
+              gp_, callee[k], ctext0_, itext + 1);
+          snprintf(itext, sizeof(itext), "%s", itext2);
+        }
         snprintf(ctext, sizeof(ctext), "%s", itext);
         ctorinl = 1;
       }
@@ -9950,6 +9966,7 @@ static int emit_typed_construct(
         "        JSValue _t, _o, _r;\n"
         "        int _nw = 0;\n"
         "        E_CAP(f, %d);\n"
+        "%s"
         "        int _rc = %s;\n"
         "        if (__builtin_expect(_rc < 0, 0)) { %s return qjs_aot_throw_here(ctx, f, UINT32_MAX); }\n"
         "        if (_rc > 0) {\n"
@@ -9970,7 +9987,7 @@ static int emit_typed_construct(
         "                qjs_aot_construct_done((JSObject *)JS_VALUE_GET_PTR(%s), _r);\n"
         "            if (!_nw && JS_VALUE_GET_PTR(_r) == JS_VALUE_GET_PTR(_t)) {%s }\n"
         "%s%s",
-        cexp, callee[k], ntexp, ntexp, cexp, in->next - 1, atext, adoptc, ctext,
+        cexp, callee[k], ntexp, ntexp, cexp, in->next - 1, pre_, atext, adoptc, ctext,
         getenv("QJS_AOT_CONSTRUCT_CONTROL") != NULL ? "0 &&" : "", cexp, learn,
         (t->lb[dv] == E_LB_TAG && e_passthru(fn, in, dreg)) ? "#if QJS_DRC\n            return _r;\n#endif\n" : "", setx);
     if (dstl) {
