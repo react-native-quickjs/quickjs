@@ -624,6 +624,19 @@ static const char *rg_cp_text(RCtx *c, int q, char *buf, size_t cap) {
   return buf;
 }
 
+/* Whether an element access of the function saw packed storage (an int32 or float64 array) in the profiled run. A region reads and stores elements as JSValues and
+   leaves at a packed array on every entry; the speculative body has the typed access for each packed kind, so such a function is not given a region. */
+static int rg_root_packed_elems(const Q2Func *root) {
+  int i, k;
+  if (root->prof == NULL || getenv("QJS_AOT_REGION_PACKED") != NULL) return 0;
+  for (i = 0; i < root->ninsns; i++) {
+    const Q2Insn *in = &root->insns[i];
+    if (in->rop != ROP_get_element && in->rop != ROP_put_element && in->rop != ROP_put_element_xfer) continue;
+    for (k = 0; k < root->nprof; k++)
+      if (root->prof[k].pc == in->pc && (root->prof[k].pk & (Q2_PK_I32 | Q2_PK_F64)) != 0) return 1;
+  }
+  return 0;
+}
 static int rg_fail(RCtx *c, const char *fmt, ...) {
   va_list ap;
   if (c->why[0] == 0) {
@@ -3235,6 +3248,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     if (!c->emit || J->g == NULL) {
       memset(J, 0, sizeof(*J));
       if (q2_build(tg[t], &J->q) < 0 || !J->q.ok) { q2_free(&J->q); J->g = NULL; return rg_fail(c, "pc %d: the callee's IR does not build", call->pc); }
+      if (rg_root_packed_elems(&J->q)) { q2_free(&J->q); J->g = NULL; return rg_fail(c, "pc %d: the callee has an element site on packed storage", call->pc); }
       J->g = tg[t];
       if (tg[t]->light_var_count > 0) rg_vslot_prep(J, 0);
     }
@@ -4647,6 +4661,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               if (!c->emit || J2->g == NULL) {
                 memset(J2, 0, sizeof(*J2));
                 if (q2_build(ts_[0], &J2->q) < 0 || !J2->q.ok) { q2_free(&J2->q); J2->g = NULL; return rg_fail(c, "pc %d: the parent constructor's IR does not build", in->pc); }
+                if (rg_root_packed_elems(&J2->q)) { q2_free(&J2->q); J2->g = NULL; return rg_fail(c, "pc %d: the parent constructor has an element site on packed storage", in->pc); }
                 J2->g = ts_[0];
                 if (ts_[0]->light_var_count > 0 && !rg_wrapper(&J2->q, ts_[0], &(RWrap){0})) rg_vslot_prep(J2, 1);
               }
@@ -4753,6 +4768,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!c->emit || J->g == NULL) {
               memset(J, 0, sizeof(*J));
               if (q2_build(tg1[0], &J->q) < 0 || !J->q.ok) { q2_free(&J->q); J->g = NULL; return rg_fail(c, "pc %d: the constructor's IR does not build", in->pc); }
+              if (rg_root_packed_elems(&J->q)) { q2_free(&J->q); J->g = NULL; return rg_fail(c, "pc %d: the constructor has an element site on packed storage", in->pc); }
               J->g = tg1[0];
               if (tg1[0]->light_var_count > 0 && !rg_wrapper(&J->q, tg1[0], &(RWrap){0})) rg_vslot_prep(J, 1);
             }
@@ -8062,6 +8078,7 @@ done:
 static int region_emit_capped(FILE *f, const Q2Func *root, const char hex[33], int fi, char *why, size_t whyn);
 int region_emit(FILE *f, const Q2Func *root, const char hex[33], int fi, char *why, size_t whyn) {
   int r, k;
+  if (rg_root_packed_elems(root)) { snprintf(why, whyn, "an element site saw packed storage"); return 0; }
   {   /* bisect aid: QJS_AOT_REGION_ONLYHEX="prefix,prefix" keeps only these roots, QJS_AOT_REGION_SKIPHEX removes these */
     const char *on = getenv("QJS_AOT_REGION_ONLYHEX"), *sk = getenv("QJS_AOT_REGION_SKIPHEX");
     if (on != NULL || sk != NULL) {
