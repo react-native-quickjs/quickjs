@@ -12951,9 +12951,9 @@ static int emit_typed_global_read(
          interpreter (a frameless body called once, such as a top-level driver, would otherwise run its loops there) */
       fprintf(
           f,
-          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit(ctx, pic, %d, &_g), 0)) {\n"
+          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit_rt(q2_rt, pic, %d, &_g), 0)) {\n"
           "        if (Q2_FORCE_MISS || !%s, %d, (int)qjs_aot_ld_u32(%s + %d)) ||\n"
-          "            !q2_global_hit(ctx, pic, %d, &_g)) E_GOTO(vx, %d);\n"
+          "            !q2_global_hit_rt(q2_rt, pic, %d, &_g)) E_GOTO(vx, %d);\n"
           "      }\n",
           site, e_gwarm_call(), site, e_gwarm_code(), in->arg[1].off, site, in->pc);
     else if (in->own > 0 && !g_e_inl && !g_e_fl && in->narg > 1 && in->arg[1].kind == 'a' && in->arg[1].off >= 0 &&
@@ -12963,17 +12963,17 @@ static int emit_typed_global_read(
       (void)e_site_dg(fn, site, &osite);
       fprintf(
           f,
-          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit(ctx, pic, %d, &_g), 0)) {\n"
+          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit_rt(q2_rt, pic, %d, &_g), 0)) {\n"
           "        struct JSFunctionBytecode *wb_ = (struct JSFunctionBytecode *)*(void *const *)((const uint8_t *)nco_%d + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE);\n"
           "        if (Q2_FORCE_MISS || !qjs_aot_global_warm_b(ctx, wb_, %d, (int)qjs_aot_ld_u32(*(const uint8_t *const *)((const uint8_t *)wb_ + "
           "QJS_AOT_OFF_FNBC_REGVM_CODE) + %d)) ||\n"
-          "            !q2_global_hit(ctx, pic, %d, &_g)) E_GOTO(vx, %d);\n"
+          "            !q2_global_hit_rt(q2_rt, pic, %d, &_g)) E_GOTO(vx, %d);\n"
           "      }\n",
           site, in->own - 1, osite, in->arg[1].off, site, in->pc);
     } else
       fprintf(
           f,
-          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit(ctx, pic, %d, &_g), 0)) "
+          "      if (__builtin_expect(Q2_FORCE_MISS || !q2_global_hit_rt(q2_rt, pic, %d, &_g), 0)) "
           "E_GOTO(vx, %d);\n",
           site, in->pc);
     if (t->lb[dv] == E_LB_TAG)
@@ -13029,7 +13029,7 @@ static int emit_typed_global_read(
     fprintf(
         f,
         "    { JSValue _g0;\n"
-        "      if (__builtin_expect(!Q2_FORCE_MISS && !q2_global_hit(ctx, pic, %d, &_g0), 0)) {\n"
+        "      if (__builtin_expect(!Q2_FORCE_MISS && !q2_global_hit_rt(q2_rt, pic, %d, &_g0), 0)) {\n"
         "        struct JSFunctionBytecode *wb_ = (struct JSFunctionBytecode *)*(void *const *)((const uint8_t *)nco_%d + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE);\n"
         "        (void)qjs_aot_global_warm_b(ctx, wb_, %d, (int)qjs_aot_ld_u32(*(const uint8_t *const *)((const uint8_t *)wb_ + QJS_AOT_OFF_FNBC_REGVM_CODE) + %d)); } }\n",
         site, in->own - 1, osite, in->arg[1].off);
@@ -13039,13 +13039,13 @@ static int emit_typed_global_read(
     fprintf(
         f,
         "    { JSValue _g0;\n"
-        "      if (__builtin_expect(!Q2_FORCE_MISS && !q2_global_hit(ctx, pic, %d, &_g0), 0))\n"
+        "      if (__builtin_expect(!Q2_FORCE_MISS && !q2_global_hit_rt(q2_rt, pic, %d, &_g0), 0))\n"
         "        (void)%s, %d, (int)qjs_aot_ld_u32(%s + %d)); }\n",
         site, e_gwarm_call(), site, e_gwarm_code(), in->arg[1].off);
   fprintf(f, "    { JSValue _g;\n");
   fprintf(
       f,
-      "      if (__builtin_expect(!Q2_FORCE_MISS && q2_global_hit(ctx, pic, %d, "
+      "      if (__builtin_expect(!Q2_FORCE_MISS && q2_global_hit_rt(q2_rt, pic, %d, "
       "&_g), 1)) {\n",
       site);
   if (t->lb[dv] == E_LB_TAG) {
