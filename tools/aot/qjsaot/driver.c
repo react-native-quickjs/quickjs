@@ -5909,6 +5909,18 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    else r = a.d < b.d ? a.d : b.d;\n"
         "    break;\n"
         "  }\n"
+        "  case QJS_AOT_INTR_CLZ32: {\n"
+        "    uint32_t u;\n"
+        "    if (a.k == 1) u = (uint32_t)a.i;\n"
+        "    else if (a.d >= 0 && a.d < 4294967296.0 && a.d == floor(a.d)) u = (uint32_t)a.d;\n"
+        "    else return 0;\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, u ? __builtin_clz(u) : 32);\n"
+        "    return 1;\n"
+        "  }\n"
+        "  case QJS_AOT_INTR_IMUL:\n"
+        "    if (a.k != 1 || b.k != 1) return 0;\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, (int32_t)((uint32_t)a.i * (uint32_t)b.i));\n"
+        "    return 1;\n"
         "  case QJS_AOT_INTR_PARSEINT:\n"
         /* radix absent, 0 or 10; an int is its own parse, an integral double
            below 2^53 prints as that integer (and -0 prints as 0). */

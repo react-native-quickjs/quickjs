@@ -63,6 +63,8 @@ static const EIntrinsic e_intr[QJS_AOT_INTR_COUNT] = {
      1, E_RES_F64, 0, 0, 0},
     {QJS_AOT_INTR_STR_CHARAT, "String.prototype.charAt", "js_string_charAt", 0, 1, 1, E_RES_F64,
      0, 0, 0},
+    {QJS_AOT_INTR_CLZ32, "Math.clz32", "js_math_clz32", 0, 1, 1, E_RES_F64, 0, 0, 0},
+    {QJS_AOT_INTR_IMUL, "Math.imul", "js_math_imul", 0, 2, 2, E_RES_F64, 0, 0, 0},
 };
 
 const char *e_intrinsic_name(int id) {

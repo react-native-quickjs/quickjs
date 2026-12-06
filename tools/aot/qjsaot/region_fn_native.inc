@@ -246,6 +246,7 @@ static int rg_math_site(RCtx *c, RInst *I, const Q2Insn *call, const char *metho
   static const struct { const char *n; int id, magic, argc; } T[] = {
     {"sqrt", QJS_AOT_INTR_SQRT, -1, 1}, {"abs", QJS_AOT_INTR_ABS, -1, 1}, {"floor", QJS_AOT_INTR_FLOOR, -1, 1}, {"ceil", QJS_AOT_INTR_CEIL, -1, 1},
     {"round", QJS_AOT_INTR_ROUND, -1, 1}, {"sin", QJS_AOT_INTR_SIN, -1, 1}, {"cos", QJS_AOT_INTR_COS, -1, 1}, {"min", QJS_AOT_INTR_MIN, 0, 2}, {"max", QJS_AOT_INTR_MAX, 1, 2},
+    {"clz32", QJS_AOT_INTR_CLZ32, -1, 1}, {"imul", QJS_AOT_INTR_IMUL, -1, 2},
   };
   const JSAotGenFunc *tg[RG_MAXT];
   char pn[4][40];
