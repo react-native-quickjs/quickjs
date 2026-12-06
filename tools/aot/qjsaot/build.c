@@ -1358,6 +1358,9 @@ static int q2_fallback_writes(const Q2Insn *in, int m) {
      written by the unwinder, which enters the handler in the generic body */
   if (in->rop == ROP_catch_enter || in->rop == ROP_finally_enter || in->rop == ROP_finally_leave)
     return 0;
+  /* a control record leaves the stack (`iter_close` runs the iterator's `return` and drops its record; `sentinel_drop` only drops one); registers keep their values */
+  if (in->rop == ROP_iter_close || in->rop == ROP_sentinel_drop)
+    return 0;
   /* the private-name instructions and `super.name` write their destination register and no other (a store writes none) */
   if (in->rop == ROP_get_private || in->rop == ROP_define_private || in->rop == ROP_private_symbol || in->rop == ROP_super_get)
     return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
