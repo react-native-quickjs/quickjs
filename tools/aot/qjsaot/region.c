@@ -7492,6 +7492,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "  p = (unsigned char *)JS_VALUE_GET_PTR(arr);\n");
   /* a typed array: an in-range store of a number (an int, or a double converted as the element type says); anything else leaves before any effect */
   fprintf(o, "  { unsigned cl_ = *(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID);\n");
+  fprintf(o, "    if (cl_ == QJS_AOT_CLASS_ARRAY) goto ra_;\n");
   fprintf(o, "    if (cl_ == QJS_AOT_CLASS_INT8_ARRAY || cl_ == QJS_AOT_CLASS_UINT8_ARRAY || cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY || cl_ == QJS_AOT_CLASS_INT32_ARRAY || cl_ == QJS_AOT_CLASS_UINT32_ARRAY || cl_ == QJS_AOT_CLASS_FLOAT32_ARRAY || cl_ == QJS_AOT_CLASS_FLOAT64_ARRAY) {\n");
   fprintf(o, "      double d_; int32_t n_; void *base_ = *(void **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); uint32_t len_ = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n");
   fprintf(o, "      if ((uint32_t)JS_VALUE_GET_INT(k) >= len_) return 0;\n      i = (uint32_t)JS_VALUE_GET_INT(k);\n");
@@ -7502,7 +7503,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY) ((int16_t *)base_)[i] = (int16_t)n_;\n");
   fprintf(o, "      else ((int8_t *)base_)[i] = (int8_t)n_;\n");
   fprintf(o, "      *old = JS_UNDEFINED; return 1;\n    } }\n");
-  fprintf(o, "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY || !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(p)) return 0;\n");
+  /* an Array is tested first, so the typed-array kinds are not compared on every store to one */
+  fprintf(o, "  ra_:\n  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY || !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(p)) return 0;\n");
   fprintf(o, "  i = (uint32_t)JS_VALUE_GET_INT(k);\n  count = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n");
   fprintf(o, "  if (__builtin_expect(i < count, 1)) {\n    slot = &(*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i];\n");
   fprintf(o, "    if (JS_VALUE_GET_TAG(*slot) == JS_TAG_UNINITIALIZED) return 0;\n    *old = *slot; q2_dup_p(v); *slot = v; return 1;\n  }\n");
