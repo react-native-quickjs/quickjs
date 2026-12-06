@@ -6811,6 +6811,13 @@ static int emit_typed_branch_loc(
         "    else if (q2_strict_simple(_a) && q2_strict_simple(_b))\n"
         "        c_ = (q2_strict_same(_a, _b)) %s ^ %d;\n",
         base == REG_BIN_STRICT_NEQ ? "^ 1" : "", inv);
+  /* two flat strings compare in the unit (a for-in key against a constant name); the same test serves == and === of two strings */
+  if (base == REG_BIN_STRICT_EQ || base == REG_BIN_STRICT_NEQ || base == REG_BIN_EQ || base == REG_BIN_NEQ)
+    fprintf(
+        f,
+        "    else if (q2_str_eq(_a, _b, &c_))\n"
+        "        c_ = (%sc_) ^ %d;\n",
+        (base == REG_BIN_STRICT_NEQ || base == REG_BIN_NEQ) ? "!" : "", inv);
   fprintf(f, "    else {\n");
   e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, 0);
   fprintf(f, "    }\n    if (c_) {\n");
