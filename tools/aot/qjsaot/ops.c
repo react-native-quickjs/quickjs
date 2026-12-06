@@ -15753,11 +15753,25 @@ static int emit_typed_field_read(
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
     if (lmt) fprintf(f, "        } }\n");
   } else {
-    int ok;
+    int ok, absn = 0;
+    /* a frameless or inline body that leaves at a miss first asks whether the name is absent from the receiver's shape and chain
+       (undefined, no JavaScript run): a receiver without the field is one more shape, not an exit */
+    if ((g_e_fl || g_e_inl) && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOABSENT") == NULL) {
+      fprintf(
+          f,
+          "        static Q2Abs ab_%d;\n"
+          "        if (q2_abs_hit(ctx, &ab_%d, v%u, qjs_aot_ld_u32(ecb + %d))) {\n"
+          "        _f = JS_UNDEFINED;\n",
+          in->pc, in->pc, (unsigned)rv, in->arg[2].off);
+      if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+      fprintf(f, "        } else {\n");
+      absn = 1;
+    }
     g_e_fl_miss_ok = e_site_vouched(fn, site);
     ok = emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b);
     g_e_fl_miss_ok = 0;
     if (!ok) return 0;
+    if (absn) fprintf(f, "        }\n");
   }
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
