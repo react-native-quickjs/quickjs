@@ -2959,6 +2959,8 @@ static void e_fl_block(const char *what, const Q2Insn *in) {
   if (in != NULL) {
     e_rop_name(in->rop, nm, sizeof(nm));
     snprintf(g_e_fl_block, sizeof(g_e_fl_block), "%s %s@%d", what, nm, in->pc);
+    if (in->rop == ROP_load_const && in->narg >= 3 && getenv("QJS_AOT_FLWHY") != NULL)
+      snprintf(g_e_fl_block + strlen(g_e_fl_block), sizeof(g_e_fl_block) - strlen(g_e_fl_block), " kind=%d off=%d lb?", (int)in->arg[1].val, in->arg[2].off);
   } else {
     snprintf(g_e_fl_block, sizeof(g_e_fl_block), "%s", what);
   }
@@ -6985,10 +6987,23 @@ static int emit_atom_load_const(
   Q2ValueId dv;
   int ld;
   char nm[64];
-  if (!have_types || t == NULL || cur == NULL || g_e_fl || g_e_inl) return 0;
+  if (!have_types || t == NULL || cur == NULL || g_e_inl) return 0;
   if (getenv("QJS_AOT_NOATOMSTR") != NULL) return 0;
+  if (g_e_fl && (in->own > 0 || getenv("QJS_AOT_NOFLATOMSTR") != NULL)) return 0;
   if (in->own > 0 && getenv("QJS_AOT_NOCOPYATOMSTR") != NULL) return 0;
   if (in->rop != ROP_load_const || in->ndef < 1 || in->narg < 3) return 0;
+  if (g_e_fl && in->arg[1].val == 0 && in->arg[2].kind == 'c' && in->ndef >= 1 && getenv("QJS_AOT_NOFLCPOOL") == NULL) {
+    /* a constant-pool entry that is not a number (a long string, a template): the pool's own value, borrowed */
+    Q2ValueId cv = in->def[0];
+    int cl;
+    double cn;
+    if (cv >= (Q2ValueId)t->nvalues || t->lb[cv] != E_LB_TAG) return 0;
+    cl = fn->values[cv].reg;
+    if (cl < 0 || cl >= fn->nregs || qjs_aot_pool_num(q2_insn_g(fn, in), (uint32_t)in->arg[2].val, &cn)) return 0;
+    fprintf(f, "    v%u = qjs_aot_cpool_get((const struct JSFunctionBytecode *)cb, %uu);\n", (unsigned)cv, (unsigned)in->arg[2].val);
+    cur[cl] = cv;
+    return 1;
+  }
   if (in->arg[1].val == 0 || in->arg[2].kind != 'c' || in->arg[2].off < 0) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues || t->lb[dv] != E_LB_TAG) return 0;
@@ -6997,7 +7012,7 @@ static int emit_atom_load_const(
   if (qjs_aot_bundle_atom_name((uint32_t)in->arg[2].val, nm, sizeof(nm))) {
     const char *c = nm;
     while (*c >= '0' && *c <= '9') c++;
-    if (*c == 0) return 0;
+    if (*c == 0 && nm[0] != 0) return 0;
   } else if (in->own > 0) {
     return 0;
   }
@@ -7010,6 +7025,16 @@ static int emit_atom_load_const(
             "QJS_AOT_OFF_OBJECT_FUNC_BYTECODE) + QJS_AOT_OFF_FNBC_REGVM_CODE) + %d));\n"
             "    if (__builtin_expect(JS_VALUE_GET_TAG(v%u) != JS_TAG_STRING, 0)) E_GOTO(vx, %d);\n",
             (unsigned)dv, in->own - 1, in->arg[2].off, (unsigned)dv, in->pc);
+    g_e_miss_exit_seen = 1;
+    cur[ld] = dv;
+    return 1;
+  }
+  if (g_e_fl) {
+    /* a frameless body has no frame to hand off from: it leaves at this pc */
+    e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+    e_sweep_guard(f, "vx", in->pc);
+    fprintf(f, "    v%u = q2_atom_str(ctx, qjs_aot_ld_u32(ecb + %d));\n", (unsigned)dv, in->arg[2].off);
+    fprintf(f, "    if (__builtin_expect(JS_VALUE_GET_TAG(v%u) != JS_TAG_STRING, 0)) E_GOTO(vx, %d);\n", (unsigned)dv, in->pc);
     g_e_miss_exit_seen = 1;
     cur[ld] = dv;
     return 1;
@@ -17195,6 +17220,12 @@ static int emit_typed_branch(
         fprintf(stderr, "ident %s@%d: base %d ntags %d a: lb %d prof %d ptypes %x  b: lb %d prof %d ptypes %x\n", fn->g->name, in->pc, base, ntags, (int)t->lb[av],
                 (int)fn->values[av].has_prof, (unsigned)fn->values[av].ptypes, (int)t->lb[bv], (int)fn->values[bv].has_prof, (unsigned)fn->values[bv].ptypes);
       e_fl_block("a compare of non-numbers", in);
+      return 0;
+    }
+    /* A loose compare of two tags leaves for the engine when a string meets a number or an object meets a primitive: a frameless body hands
+       the rest of its activation over at that point, so it keeps the function framed. */
+    if (g_e_fl && ntags == 2 && (base == REG_BIN_EQ || base == REG_BIN_NEQ) && getenv("QJS_AOT_NOFLLOOSE") == NULL) {
+      e_fl_block("a loose compare of two tags", in);
       return 0;
     }
     /* A bit-test on a TAG operand would need a toi32 of a JSValue payload; decline
