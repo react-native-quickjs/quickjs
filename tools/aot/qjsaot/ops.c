@@ -19430,6 +19430,23 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
                 e_cellidx(ci2, sizeof(ci2), gr->sites[q]), (unsigned)ks2);
           }
           snprintf(cond, sizeof(cond), "%s_s != gsh%d%s", hot ? "" : "_s != NULL && ", g, offchk);
+          /* A hot site the run never executed in the interpreter (a branch the profile took and this run does not) keeps an empty cell for good: the entry would refuse
+             on every call. Its slot is then looked up in the group's shape itself, which is what the cell would hold. */
+          int ks3 = ks;
+          if (ks3 < 0 && hot && e_group_layout(g) != 0 && g_e_glay_fn != NULL) {
+            int l3 = 0, sl3 = 0, os3;
+            const uint8_t *dg3 = e_site_dg(g_e_glay_fn, gr->sites[q], &os3);
+            if (dg3 != NULL && qjs_aot_layout_site(dg3, os3, &l3, &sl3)) ks3 = sl3;
+          }
+          if (hot && ks3 >= 0 && sins >= 0 && sins < fn->ninsns && fn->insns[sins].own == 0 && e_facts_site_proto(g_e_facts, gr->sites[q]) == 0 &&
+              getenv("QJS_AOT_NOCELLSEED") == NULL) {
+            const Q2Insn *si = &fn->insns[sins];
+            int ai;
+            for (ai = 0; ai < si->narg && !(si->arg[ai].kind == 'a' && si->arg[ai].off >= 0); ai++) {}
+            if (ai < si->narg)
+              snprintf(cond, sizeof(cond), "(_s == NULL ? !q2_slot_is(gsh%d, qjs_aot_ld_u32(ecb + %d), %d, %uu * QJS_AOT_SIZEOF_JSPROPERTY) : (_s != gsh%d%s))", g,
+                       si->arg[ai].off, wr, (unsigned)(ks >= 0 ? ks2 : ks3), g, offchk);
+          }
           char *dbgb = NULL;
           size_t dbgn = 0;
           FILE *dbgf = open_memstream(&dbgb, &dbgn);
