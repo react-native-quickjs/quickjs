@@ -2951,6 +2951,7 @@ static int g_e_fl_longloop;
 /* Set around a miss exit whose cause the profile CAN vouch for (a number test on an
    operand it saw as a number, a global's cache). */
 static int g_e_fl_miss_ok;
+static int g_e_fl_any_loop;   /* the function being tried frameless has a loop */
 
 static void e_fl_block(const char *what, const Q2Insn *in) {
   char nm[64];
@@ -7501,7 +7502,11 @@ static int emit_typed_private(
   fprintf(f, "      } else {\n");
   /* a frameless body's miss exits before the instruction, which carries the live values itself */
   for (u = 0; !g_e_fl && u < nops; u++) fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", opr[u] * 16, a[u]);
-  if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return e_priv_no(in, 11);
+  /* A brand check that misses is a TypeError, and a private read or write whose site cache misses leaves for the generic body, which
+     redoes at most the one call's work when the function has no loop: a frameless body may leave here */
+  g_e_fl_miss_ok = in->rop == ROP_check_brand || ((in->rop == ROP_get_private || in->rop == ROP_put_private) && !g_e_fl_any_loop);
+  if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) { g_e_fl_miss_ok = 0; return e_priv_no(in, 11); }
+  g_e_fl_miss_ok = 0;
   fprintf(f, "      }\n    }\n");
   if (dreg >= 0 && dv != Q2_NO_VALUE) cur[dreg] = dv;
   return 1;
@@ -20714,6 +20719,7 @@ static void e_fl_loop_setup(const Q2Func *fn) {
     if (g_e_loop_blk == NULL) abort();
     g_e_loop_blk_n = fn->nblocks > 0 ? fn->nblocks : 1;
     g_e_fl_longloop = 0;
+    g_e_fl_any_loop = 0;
     for (q = 0; q < fn->ninsns; q++) {
       const Q2Insn *ii = &fn->insns[q];
       unsigned long long c;
@@ -20727,6 +20733,7 @@ static void e_fl_loop_setup(const Q2Func *fn) {
         int sb = blk->succ_block[si], m;
         unsigned long long hdr = 0;
         if (sb < 0 || sb >= fn->nblocks || !q2_is_back_edge(fn, b, sb)) continue;
+        g_e_fl_any_loop = 1;
         for (m = sb; m <= b; m++) g_e_loop_blk[m] = 1;
         for (q = 0; q < fn->ninsns; q++) {
           const Q2Insn *ii = &fn->insns[q];
@@ -20976,6 +20983,7 @@ int e_emit_spec_body(FILE *f, const Q2Func *fn, char hex[33]) {
   why = e_fl_prefilter(fn);
   if (why != NULL) {
     snprintf(g_e_fl_why, sizeof(g_e_fl_why), "%s", why);
+    if (getenv("QJS_AOT_FLWHY") != NULL) fprintf(stderr, "flwhy %s %s\n", hex, why);
     return e_emit_spec_body_pass(f, fn, hex);
   }
   {
@@ -21024,6 +21032,7 @@ int e_emit_spec_body(FILE *f, const Q2Func *fn, char hex[33]) {
     }
     g_e_fl = 0;
     snprintf(g_e_fl_why, sizeof(g_e_fl_why), "%s", g_e_fl_block);
+    if (getenv("QJS_AOT_FLWHY") != NULL) fprintf(stderr, "flwhy %s %s\n", hex, g_e_fl_why);
   }
   return e_emit_spec_body_pass(f, fn, hex);
 }
