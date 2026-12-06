@@ -15788,6 +15788,39 @@ static int emit_typed_arith_cpool(
   kind = (uint32_t)in->arg[3].val;
   idx = (uint32_t)in->arg[4].val;
   if (kind != REG_CONST_CPOOL) return 0;
+  if (sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR) {
+    /* a bitwise op with a number constant: both sides go through ToInt32, the constant's at generation time */
+    char xn[160];
+    int32_t k;
+    const char *bop;
+    if (!qjs_aot_pool_num(q2_insn_g(fn, in), idx, &c) || !__builtin_isfinite(c)) return 0;
+    tag = qjs_aot_pool_tag(q2_insn_g(fn, in), idx);
+    if (tag != E_POOL_INT && tag != E_POOL_DOUBLE) return 0;
+    d = in->def[0];
+    a = in->use[0];
+    if (d >= (Q2ValueId)t->nvalues || a >= (Q2ValueId)t->nvalues || getenv("QJS_AOT_NOCPOOLBIT") != NULL) return 0;
+    ld = fn->values[d].reg;
+    if (t->lb[a] == E_LB_I32) snprintf(xn, sizeof(xn), "i%u", (unsigned)a);
+    else if (t->lb[a] == E_LB_F64) e_toi32_expr(xn, sizeof(xn), t, a);
+    else return 0;
+    if (t->lb[d] != E_LB_I32 && t->lb[d] != E_LB_F64) return 0;
+    {
+      double m = fmod(trunc(c), 4294967296.0);
+      if (m < 0) m += 4294967296.0;
+      k = (int32_t)(uint32_t)m;
+    }
+    bop = sub == REG_BIN_AND ? "&" : sub == REG_BIN_OR ? "|" : "^";
+    {
+      char ex[240];
+      if (sub == REG_BIN_SHL) snprintf(ex, sizeof(ex), "(int32_t)((uint32_t)%s << ((uint32_t)%d & 31))", xn, k);
+      else if (sub == REG_BIN_SAR) snprintf(ex, sizeof(ex), "(%s >> (%d & 31))", xn, k);
+      else snprintf(ex, sizeof(ex), "(%s %s %d)", xn, bop, k);
+      if (t->lb[d] == E_LB_I32) fprintf(f, "    i%u = %s;\n", (unsigned)d, ex);
+      else fprintf(f, "    d%u = (double)%s;\n", (unsigned)d, ex);
+    }
+    if (cur != NULL && ld >= 0 && ld < fn->nregs) cur[ld] = d;
+    return 1;
+  }
   if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL &&
       sub != REG_BIN_DIV)
     return 0;
