@@ -205,7 +205,7 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
   fprintf(o, "      const unsigned char *ap_; uint32_t cn_; JSValue *lp_; uint32_t pq_ = Q2_POLL_BATCH; (void)pq_;\n");
   fprintf(o, "      if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n", arr_, xl0);
   fprintf(o, "      ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%s);\n", arr_);
-  fprintf(o, "      if (__builtin_expect(!q2_array_plain(ctx, ap_, &cn_, &lp_) || QJS_AOT_ARR_ODD(ap_), 0)) goto %s;\n", xl0);
+  fprintf(o, "      if (__builtin_expect(!q2_array_plain(ctx, ap_, &cn_, &lp_) || QJS_AOT_ARR_HOLES(ap_), 0)) goto %s;\n", xl0);
   fprintf(o, "      cbl_%d = (int64_t)cn_; cbk_%d = 0;\n", bi, bi);
   if (P.reduce) {
     char in_[48];
@@ -214,7 +214,7 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
       fprintf(o, "      cbr_%d = %s;\n", bi, in_);
     } else {
       fprintf(o, "      if (__builtin_expect(cn_ == 0, 0)) goto %s;\n", xl0);
-      fprintf(o, "      cbr_%d = (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[0]; cbk_%d = 1;\n", bi, bi);
+      fprintf(o, "      cbr_%d = Q2_ARR_AT(ap_, 0); cbk_%d = 1;\n", bi, bi);
     }
   } else {
     fprintf(o, "      cbr_%d = %s;\n", bi, P.special == 0 ? "JS_TRUE" : P.special == 1 ? "JS_FALSE" : "JS_UNDEFINED");
@@ -222,10 +222,10 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
   fprintf(o, "      for (; cbk_%d < cbl_%d; cbk_%d++) {\n", bi, bi, bi);
   fprintf(o, "        if (__builtin_expect(Q2_POLL_HITB(ctx, pq_), 0)) goto cbs_%d;\n", bi);
   if (P.reduce) {
-    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, cbr_%d); qjs_aot_vcopy(&cba_%d_1, (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[cbk_%d]);\n", bi, bi, bi, bi);
+    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, cbr_%d); qjs_aot_vcopy(&cba_%d_1, Q2_ARR_AT(ap_, cbk_%d));\n", bi, bi, bi, bi);
     fprintf(o, "        cba_%d_2 = JS_MKVAL(JS_TAG_INT, (int32_t)cbk_%d); qjs_aot_vcopy(&cba_%d_3, %s);\n", bi, bi, bi, arr_);
   } else {
-    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[cbk_%d]);\n", bi, bi);
+    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, Q2_ARR_AT(ap_, cbk_%d));\n", bi, bi);
     fprintf(o, "        cba_%d_1 = JS_MKVAL(JS_TAG_INT, (int32_t)cbk_%d); qjs_aot_vcopy(&cba_%d_2, %s);\n", bi, bi, bi, arr_);
   }
   if (!rg_walk_inst(c, ci, rootcur, root)) return 0;

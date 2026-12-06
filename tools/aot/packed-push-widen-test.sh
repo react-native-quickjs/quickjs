@@ -37,7 +37,16 @@ function dbl(n, k) {
   for (i = 0; i < a.length; i++) s = (s + (a[i] === null ? 7 : a[i])) | 0;
   return s + a.length;
 }
-function drive(m) { var i, h = 0; for (i = 0; i < m; i++) h = (h * 31 + collect(40, TRAIN ? 0 : i % 5 === 0 ? 20 : 0) + dbl(30, TRAIN ? 0 : i % 7 === 0 ? 10 : 0)) | 0; return h; }
+function cbs(kind, n) {
+  var a = [], i, h = 0;
+  for (i = 0; i < n; i++) a.push(kind === 0 ? i : kind === 1 ? i + 0.5 : i % 3 === 0 ? "s" : i);
+  var big = a.every(function (x) { return typeof x !== "number" || x >= 0; });
+  a.forEach(function (x, j) { h = (h + (typeof x === "number" ? x * 2 : 5) + j) | 0; });
+  var r = a.reduce(function (s, x) { return (s + (typeof x === "number" ? x : 1)) | 0; }, 0);
+  var s2 = a.some(function (x) { return x === 7; });
+  return h * 7 + r + (big ? 1 : 0) + (s2 ? 2 : 0);
+}
+function drive(m) { var i, h = 0; for (i = 0; i < m; i++) h = (h * 31 + collect(40, TRAIN ? 0 : i % 5 === 0 ? 20 : 0) + dbl(30, TRAIN ? 0 : i % 7 === 0 ? 10 : 0) + cbs(i % 3, 24)) | 0; return h; }
 var out = ['train ' + drive(600)];
 if (!TRAIN) out.push(drive(600), collect(10, 3), dbl(12, 4));
 var text = out.join(','), hsh = 0, ti;
