@@ -3749,6 +3749,12 @@ static int g_e_mc_site[E_MC_MAX], g_e_mc_grp[E_MC_MAX], g_e_mc_n;
 static signed char g_e_mono_st[E_MC_MAX];
 static char g_e_mono_callee[E_MC_MAX][33];
 static int g_e_mono_seq, g_e_mono_id;
+/* The callbacks of the array builtins a function runs here (q2_arr_cb): each site's loop is a function of its own with the callback's entry as a constant, so the loop is
+   allocated registers by itself and its call is direct. */
+#define E_ACB_MAX 16
+static int g_e_acb_n;
+static char g_e_acb_cb[E_ACB_MAX][33];
+static const char *g_e_acb_tmpl[E_ACB_MAX];
 /* QJS_AOT_OLDPIN=1: pin a method cell by the callee's bound entry only (a negative control for the identity pin). */
 static int e_oldpin(void) { return getenv("QJS_AOT_OLDPIN") != NULL; }
 static int g_e_sm_stat;
@@ -6110,11 +6116,20 @@ static int e_emit_forin_start_fast(
   return 1;
 }
 
+static int e_spread_keys(const Q2Func *fn, const Q2Insn *in, const char *hex,
+                         uint32_t *offs, int cap);
+static int e_spread_lazy(const Q2Func *fn, const Q2Insn *cp, const char *hex);
+static int e_spread_site(const Q2Func *fn, int pc);
+static int e_op_reg(const Q2Insn *x, int a);
+
 static int emit_typed_opcall(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     const uint64_t *live, char hex[33], int fi, int b) {
   const ERole *role = e_roles[in->rop];
   int r, any, iter_fast = 0, gencall_pc = -1;
+  /* a compiled spread literal: the keys that follow it, or -1 */
+  uint32_t spread_offs[32];
+  int spread_n = (!g_e_fl && !g_e_inl) ? e_spread_keys(fn, in, hex, spread_offs, 32) : -1;
 
   if (getenv("QJS_AOT_DEBUG_OPCALL") != NULL && !g_e_quiet && in->own == 0) {
     char nm_[64];
@@ -6173,7 +6188,7 @@ static int emit_typed_opcall(
   iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
               e_emit_forin_start_fast(f, fn, in, t, cur);
   (void)live;
-  if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0) {
+  if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0) {
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
     XsCur c;
     int k, q;
@@ -6223,6 +6238,37 @@ static int emit_typed_opcall(
   /* 3. The call, and 4. the sentinels plus the control-transfer test. */
   /* The spec body has no `code`/`ip` locals -- those names belong to the generic
      body -- so the wrapper brings its own. */
+  if (spread_n >= 0 && e_spread_lazy(fn, in, hex) >= 0 && cur != NULL) {
+    /* the spread makes the literal (its new_object made nothing): an object of the learned final shape with the source's values, a nursery cell
+       when the unit has them; otherwise the plain empty object, and the step copies */
+    int q, si = e_spread_site(fn, in->pc), toff = e_op_reg(in, 0) * 16, soff = e_op_reg(in, 1) * 16;
+    Q2ValueId tv = cur[toff / 16];
+    fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
+               "    static const uint32_t sp_offs_[%d] = {", spread_n > 0 ? spread_n : 1);
+    for (q = 0; q < spread_n; q++) fprintf(f, "%s%u", q ? ", " : "", spread_offs[q]);
+    if (spread_n == 0) fprintf(f, "0");
+    fprintf(f, "};\n"
+               "    void *fsh_ = qjs_aot_spread_shape(ctx, &q2_sp_site[%d], AOT_REG(fr, %d), code_, sp_offs_, %d);\n"
+               "    JSValue o_ = fsh_ ? q2_spread_new(ctx, fsh_, AOT_REG(fr, %d), *(const uint32_t *)((const unsigned char *)q2_sp_site[%d] + 8))\n"
+               "        : JS_NewObject(ctx);\n"
+               "    if (__builtin_expect(JS_IsException(o_), 0)) return qjs_aot_throw_here(ctx, f, %d);\n"
+               "    qjs_aot_set_reg_p(ctx, fr, %d, o_);\n",
+            si, soff, spread_n, soff, si, in->pc, toff);
+    if (tv != Q2_NO_VALUE && tv != E_UNDEF) fprintf(f, "    v%u = o_;\n", (unsigned)tv);
+    fprintf(f, "    ip_ = fsh_ ? code_ + %d : qjs_aot_step(code_ + %d, fr, f, ctx);\n", in->next, in->pc);
+  } else if (spread_n >= 0) {
+    /* the spread gives the literal its final shape when the source has the learned one; otherwise the step copies */
+    int q;
+    fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
+               "    static void *sp_site_;\n"
+               "    static const uint32_t sp_offs_[%d] = {", spread_n > 0 ? spread_n : 1);
+    for (q = 0; q < spread_n; q++) fprintf(f, "%s%u", q ? ", " : "", spread_offs[q]);
+    if (spread_n == 0) fprintf(f, "0");
+    fprintf(f, "};\n"
+               "    ip_ = qjs_aot_spread(ctx, &sp_site_, fr, code_ + %d, code_, sp_offs_, %d) ? code_ + %d\n"
+               "        : qjs_aot_step(code_ + %d, fr, f, ctx);\n",
+            in->pc, spread_n, in->next, in->pc);
+  } else
   fprintf(
       f,
       "    { uint8_t *code_ = q2_code(f), *ip_;\n"
@@ -6376,11 +6422,155 @@ static int e_wrappable(const Q2Func *fn, const Q2Insn *in, const ERole *role) {
      the engine's), so the wrapper does them; tail calls, eval and the rest of
      the family leave the function. */
   if (e_is_call_family(in->rop) && in->rop != ROP_construct &&
-      in->rop != ROP_apply_arguments)
+      in->rop != ROP_apply_arguments && in->rop != ROP_apply)
     return 0;
   if (e_must_exit(fn, in)) return 0;
   if (role->writes_regs && in->nredef == 0 && e_xfer_src_off(in) < 0) return 0;
   return 1;
+}
+
+/* A spread `{...src, k1: v1, ..., kn: vn}` the profile saw with one source
+   shape: the code offsets of the atoms of k1..kn, the define_field
+   instructions on the literal's register that follow the copy_props in pc
+   order, up to the first instruction that otherwise reads or writes that
+   register (a getter, a method, a computed key, a second spread, the literal's
+   use). The engine gives the object its final shape at the spread
+   (qjs_aot_spread), so the keys must be exactly the ones defined next, in
+   order. Returns the count (0..cap), or -1 when the site is not compiled. */
+int qjs_aot_prof_spread(const uint8_t dg[16], int pc);
+static int e_spread_keys(const Q2Func *fn, const Q2Insn *in, const char *hex,
+                         uint32_t *offs, int cap) {
+  const uint8_t *code = fn->g != NULL ? fn->g->code : NULL;
+  uint8_t dg[16];
+  int k, j, n = 0, treg;
+  if (in->rop != ROP_copy_props || code == NULL || in->own != 0 || in->pc + 7 > fn->g->len) return -1;
+  if (getenv("QJS_AOT_NOSPREAD") != NULL) return -1;
+  for (k = 0; k < 16; k++) {
+    unsigned v;
+    if (sscanf(hex + 2 * k, "%2x", &v) != 1) return -1;
+    dg[k] = (uint8_t)v;
+  }
+  if (qjs_aot_prof_spread(dg, in->pc) < 0) return -1;
+  treg = (code[in->pc + 1] | code[in->pc + 2] << 8) / 16;
+  {
+    /* the registers holding the literal: its own, and the copies moves make of it */
+    int held[16], nheld = 1, h;
+    held[0] = treg;
+#define SP_HELD(r_) ({ int f_ = 0; for (h = 0; h < nheld; h++) if (held[h] == (r_)) f_ = 1; f_; })
+    for (j = (int)(in - fn->insns) + 1; j < fn->ninsns && nheld > 0; j++) {
+      const Q2Insn *x = &fn->insns[j];
+      int reads = 0, u;
+      if (x->own != 0 || x->licm_mov || x->pc <= in->pc) continue;
+      if (x->rop == ROP_define_field && x->nuse >= 1 && x->use[0] >= 0 && x->use[0] < fn->nvalues &&
+          SP_HELD(fn->values[x->use[0]].reg)) {
+        int vr = x->nuse >= 2 && x->use[1] >= 0 && x->use[1] < fn->nvalues ? fn->values[x->use[1]].reg : -1;
+        if (vr >= 0 && SP_HELD(vr)) break; /* the literal stored into itself */
+        if (n == cap) break;
+        offs[n++] = (uint32_t)(x->pc + 3);
+        continue;
+      }
+      if ((x->rop == ROP_move || x->rop == ROP_move_s || x->rop == ROP_move_xfer) &&
+          x->nuse == 1 && x->ndef == 1 && x->use[0] >= 0 && x->use[0] < fn->nvalues &&
+          x->def[0] >= 0 && x->def[0] < fn->nvalues && SP_HELD(fn->values[x->use[0]].reg)) {
+        int d = fn->values[x->def[0]].reg;
+        if (!SP_HELD(d)) {
+          if (nheld == 16) break;
+          held[nheld++] = d;
+        }
+        continue;
+      }
+      for (u = 0; u < x->nuse && !reads; u++)
+        if (x->use[u] >= 0 && x->use[u] < fn->nvalues && SP_HELD(fn->values[x->use[u]].reg)) reads = 1;
+      for (h = 0; h < nheld && !reads; h++)
+        if (x->win_n > 0 && held[h] >= x->win_reg && held[h] < x->win_reg + x->win_n) reads = 1;
+      if (reads) break;
+      /* a register overwritten no longer holds the literal */
+      for (u = 0; u < x->ndef; u++)
+        if (x->def[u] >= 0 && x->def[u] < fn->nvalues)
+          for (h = 0; h < nheld; h++)
+            if (held[h] == fn->values[x->def[u]].reg) held[h--] = held[--nheld];
+    }
+#undef SP_HELD
+  }
+  return n;
+}
+
+
+/* The compiled spread sites, numbered across the unit: q2_sp_site[i] is the
+   engine's record of site i, keyed by function and copy_props pc. */
+int g_e_spread_sites;
+static const void *g_sp_key_fn[4096];
+static int g_sp_key_pc[4096];
+static int e_spread_site(const Q2Func *fn, int pc) {
+  int i;
+  for (i = 0; i < g_e_spread_sites; i++)
+    if (g_sp_key_fn[i] == (const void *)fn->g && g_sp_key_pc[i] == pc) return i;
+  if (g_e_spread_sites == 4096) return -1;
+  g_sp_key_fn[i] = fn->g;
+  g_sp_key_pc[i] = pc;
+  return g_e_spread_sites++;
+}
+
+static int e_op_reg(const Q2Insn *x, int a) {
+  if (x->narg <= a || x->arg[a].kind != 'r' || x->arg[a].val < 0 || (x->arg[a].val & 15)) return -1;
+  return (int)(x->arg[a].val / 16);
+}
+
+/* A compiled spread whose literal is made by the spread itself: the
+   new_object of its target register comes right before it, with only
+   constant loads of other registers between and no other way into the
+   instructions between (no block starts there with another predecessor),
+   so nothing can read the register, leave the body or hand off before the
+   spread. That new_object makes nothing; the spread makes the object.
+   Returns the new_object's instruction index, or -1. */
+static int e_spread_lazy(const Q2Func *fn, const Q2Insn *cp, const char *hex) {
+  uint32_t offs[32];
+  int j, k, treg, ci = (int)(cp - fn->insns);
+  if (g_e_fl || g_e_inl || cp->own != 0 || getenv("QJS_AOT_NOSPREADYOUNG") != NULL) return -1;
+  if (e_spread_keys(fn, cp, hex, offs, 32) < 0) return -1;
+  treg = e_op_reg(cp, 0);
+  if (treg < 0 || e_op_reg(cp, 1) < 0) return -1;
+  for (j = ci - 1; j >= 0; j--) {
+    const Q2Insn *x = &fn->insns[j];
+    if (x->own != 0 || x->licm_mov) return -1;
+    if (x->rop == ROP_new_object) {
+      if (e_op_reg(x, 0) != treg) return -1;
+      break;
+    }
+    if ((x->rop != ROP_load_null && x->rop != ROP_load_undefined) || e_op_reg(x, 0) == treg) return -1;
+  }
+  if (j < 0) return -1;
+  for (k = 0; k < fn->nblocks; k++) {
+    const Q2Block *bk = &fn->blocks[k];
+    if (bk->start_pc > fn->insns[j].pc && bk->start_pc <= cp->pc && bk->npreds != 1) return -1;
+  }
+  return j;
+}
+
+/* The new_object `in` whose object a following spread makes (e_spread_lazy). */
+static int e_spread_lazy_new(const Q2Func *fn, const Q2Insn *in, const char *hex) {
+  int j, ii = (int)(in - fn->insns);
+  if (in->rop != ROP_new_object) return 0;
+  for (j = ii + 1; j < fn->ninsns && j <= ii + 8; j++)
+    if (fn->insns[j].rop == ROP_copy_props) return e_spread_lazy(fn, &fn->insns[j], hex) == ii;
+  return 0;
+}
+
+/* The compiled spread site whose literal `in` (a define_field) defines, and
+   which of its keys it is: the site index, -1 when none. */
+static int e_spread_define(const Q2Func *fn, const Q2Insn *in, const char *hex, int *key) {
+  int j;
+  for (j = 0; j < fn->ninsns; j++) {
+    const Q2Insn *cp = &fn->insns[j];
+    uint32_t offs[32];
+    int n, k;
+    if (cp->rop != ROP_copy_props || cp->pc >= in->pc) continue;
+    if (e_spread_lazy(fn, cp, hex) < 0) continue;
+    n = e_spread_keys(fn, cp, hex, offs, 32);
+    for (k = 0; k < n; k++)
+      if ((int)offs[k] == in->pc + 3) { *key = k; return e_spread_site(fn, cp->pc); }
+  }
+  return -1;
 }
 
 /* A conditional terminator through the engine's own handler, deciding which way
@@ -6444,6 +6634,14 @@ static int emit_term_wrapper(
   const ERole *role = e_roles[in->rop];
   const Q2Block *blk = &fn->blocks[b];
   if (t == NULL || !e_term_wrappable(fn, in, role, blk)) return 0;
+  if (in->rop == ROP_catch_enter && !g_e_fl && !g_e_inl && blk->nsucc == 2 && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' &&
+      blk->succ_pc[0] == blk->succ_pc[1] + (int)in->arg[1].val) {
+    /* a catch handler is pushed on the frame's control stack (the exception's register, the handler's pc); the body goes on at the fall-through, the handler's block is reached only by an exception */
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)blk->succ_pc[0]);
+    g_e_opcalls++;
+    e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
+    return 1;
+  }
   fprintf(f, "    { int c_;\n");
   e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, 0);
   g_e_opcalls++;
@@ -6470,6 +6668,13 @@ static int emit_try_term(
   if (in->ndef != 0 || in->nredef != 0 || blk->nsucc < 1 || blk->nsucc > 2) return 0;
   for (k = 0; k < blk->nsucc; k++)
     if (blk->succ_block[k] < 0 || blk->succ_block[k] >= fn->nblocks) return 0;
+  if (in->rop == ROP_catch_enter && blk->nsucc == 2 && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' && blk->succ_pc[0] == blk->succ_pc[1] + (int)in->arg[1].val) {
+    /* a catch handler is pushed on the frame's control stack (the exception's register, the handler's pc); the body goes on at the fall-through, the handler's block is reached only by an exception */
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)blk->succ_pc[0]);
+    g_e_opcalls++;
+    e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
+    return 1;
+  }
   if (blk->nsucc == 2) {
     fprintf(f, "    { int c_;\n");
     e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, 0);
@@ -6479,6 +6684,13 @@ static int emit_try_term(
     fprintf(f, "    } else {\n");
     e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
     fprintf(f, "    }\n    }\n");
+    return 1;
+  }
+  if (in->rop == ROP_catch_enter && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' && blk->nsucc == 1) {
+    /* a catch handler is pushed on the frame's control stack: the exception's register and the handler's pc; the body goes on at the fall-through */
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)in->arg[1].val);
+    g_e_opcalls++;
+    e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
     return 1;
   }
   if (!g_e_presynced) e_emit_presync(f, fn, in, t, cur);
@@ -6552,7 +6764,7 @@ static int emit_typed_branch_loc(
   inv = (sub & REG_CMP_INVERT) != 0;
   base = sub & ~REG_CMP_INVERT;
   if (!(base >= REG_BIN_LT && base <= REG_BIN_GTE) && base != REG_BIN_EQ &&
-      base != REG_BIN_NEQ && base != REG_BIN_STRICT_EQ && base != REG_BIN_STRICT_NEQ)
+      base != REG_BIN_NEQ && base != REG_BIN_STRICT_EQ && base != REG_BIN_STRICT_NEQ && base != REG_BIN_AND && base != REG_BIN_OR && base != REG_BIN_XOR)
     return 0;
   ai = 1;
   bi = 2;
@@ -6569,6 +6781,18 @@ static int emit_typed_branch_loc(
         : (base == REG_BIN_NEQ || base == REG_BIN_STRICT_NEQ) ? "!="
                                                                : "==";
   fprintf(f, "    { int c_; JSValue _a = %s, _b = %s;\n", ea, eb);
+  if (base == REG_BIN_AND || base == REG_BIN_OR || base == REG_BIN_XOR) {
+    /* `if (a & b)`: the branch is on the truth of the bitwise result; two ints decide inline, anything else is the instruction's own step */
+    fprintf(f, "    if (__builtin_expect(JS_VALUE_IS_BOTH_INT(_a, _b), 1))\n        c_ = ((JS_VALUE_GET_INT(_a) %s JS_VALUE_GET_INT(_b)) != 0) ^ %d;\n    else {\n",
+            base == REG_BIN_AND ? "&" : base == REG_BIN_OR ? "|" : "^", inv);
+    e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, 0);
+    fprintf(f, "    }\n    if (c_) {\n");
+    e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
+    fprintf(f, "    } else {\n");
+    e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
+    fprintf(f, "    }\n    }\n");
+    return 1;
+  }
   fprintf(
       f,
       "    if (__builtin_expect(JS_VALUE_IS_BOTH_INT(_a, _b), 1))\n"
@@ -6576,9 +6800,17 @@ static int emit_typed_branch_loc(
       "    else if ((JS_VALUE_GET_TAG(_a) == JS_TAG_INT || JS_VALUE_GET_TAG(_a) == JS_TAG_FLOAT64) &&\n"
       "             (JS_VALUE_GET_TAG(_b) == JS_TAG_INT || JS_VALUE_GET_TAG(_b) == JS_TAG_FLOAT64))\n"
       "        c_ = ((JS_VALUE_GET_TAG(_a) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(_a) : JS_VALUE_GET_FLOAT64(_a)) %s\n"
-      "              (JS_VALUE_GET_TAG(_b) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(_b) : JS_VALUE_GET_FLOAT64(_b))) ^ %d;\n"
-      "    else {\n",
+      "              (JS_VALUE_GET_TAG(_b) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(_b) : JS_VALUE_GET_FLOAT64(_b))) ^ %d;\n",
       cop, inv, cop, inv);
+  /* A strict comparison of two values that are each null, undefined, a boolean or an object needs no engine call: the
+     tags decide, and equal tags compare the object pointer or the boolean. */
+  if (base == REG_BIN_STRICT_EQ || base == REG_BIN_STRICT_NEQ)
+    fprintf(
+        f,
+        "    else if (q2_strict_simple(_a) && q2_strict_simple(_b))\n"
+        "        c_ = (q2_strict_same(_a, _b)) %s ^ %d;\n",
+        base == REG_BIN_STRICT_NEQ ? "^ 1" : "", inv);
+  fprintf(f, "    else {\n");
   e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, 0);
   fprintf(f, "    }\n    if (c_) {\n");
   e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
@@ -7230,7 +7462,7 @@ static int emit_typed_private(
       fprintf(f, "      unsigned char *_rt = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT); int _h;\n"
                  "      static uint64_t _pac[4];\n"
                  "      _rt[QJS_AOT_OFF_RT_GC_HOLD]++;\n"
-                 "      _h = !Q2_FORCE_MISS && qjs_aot_define_private_hit_c(ctx, f, %s, %s, %s, _pac);\n"
+                 "      _h = !Q2_FORCE_MISS && qjs_aot_define_private_hit_c(ctx, q2_fbc(f), %s, %s, %s, _pac);\n"
                  "      _rt[QJS_AOT_OFF_RT_GC_HOLD]--;\n"
                  "      if (__builtin_expect(_h, 1)) {\n", a[0], a[1], a[2]);
       if (dv != Q2_NO_VALUE) fprintf(f, "        v%u = %s;\n", (unsigned)dv, a[0]);
@@ -7238,7 +7470,7 @@ static int emit_typed_private(
     case ROP_add_brand:
       fprintf(f, "      unsigned char *_rt = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT); int _h;\n"
                  "      _rt[QJS_AOT_OFF_RT_GC_HOLD]++;\n"
-                 "      _h = !Q2_FORCE_MISS && qjs_aot_add_brand_hit(ctx, f, %s, %s);\n"
+                 "      _h = !Q2_FORCE_MISS && qjs_aot_add_brand_hit(ctx, q2_fbc(f), %s, %s);\n"
                  "      _rt[QJS_AOT_OFF_RT_GC_HOLD]--;\n"
                  "      if (__builtin_expect(_h, 1)) {\n", a[0], a[1]);
       break;
@@ -7372,12 +7604,35 @@ static int emit_typed_define_field(
   if (ov == Q2_NO_VALUE || ov == E_UNDEF || ov >= (Q2ValueId)t->nvalues || vv == Q2_NO_VALUE || vv == E_UNDEF || vv >= (Q2ValueId)t->nvalues) return 0;
   if (!e_priv_arg(t, ov, ao, sizeof(ao), 1) || !e_priv_arg(t, vv, av, sizeof(av), 0)) return 0;
   if (!e_redef_carry_ok(fn, in, t, cur, -1)) return 0;
-  fprintf(f, "    {\n"
-             "      unsigned char *_rt = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT); int _h;\n"
-             "      _rt[QJS_AOT_OFF_RT_GC_HOLD]++;\n"
-             "      _h = !Q2_FORCE_MISS && qjs_aot_define_field_hit(ctx, f, %s, qjs_aot_ld_u32(q2_code(f) + %d), %s);\n"
-             "      _rt[QJS_AOT_OFF_RT_GC_HOLD]--;\n"
-             "      if (__builtin_expect(_h, 1)) {\n", ao, in->arg[1].off, av);
+  {
+    int key = 0, si = g_e_fl ? -1 : e_spread_define(fn, in, hex, &key);
+    fprintf(f, "    {\n"
+               "      unsigned char *_rt = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT); int _h = 0;\n");
+    if (si >= 0)
+      /* a key of a compiled spread literal: a store into its slot of the learned final shape (the young test made here, since a collection
+         while the value was computed may have promoted the cell) */
+      fprintf(f, "      { const unsigned char *r_ = (const unsigned char *)q2_sp_site[%d]; JSValue o_ = %s;\n"
+                 "        if (r_ != 0 && JS_VALUE_GET_TAG(o_) == JS_TAG_OBJECT &&\n"
+                 "            *(void *const *)r_ == *(void *const *)((unsigned char *)JS_VALUE_GET_PTR(o_) + QJS_AOT_OFF_JSOBJECT_SHAPE)) {\n"
+                 "          uint32_t sl_ = *(const uint32_t *)(r_ + 48 + 4 * %d);\n"
+                 "          JSValue nv_ = %s, *slp_, old_;\n"
+                 "          if (!Q2_CLAIM_BAD(o_, sl_ * 16, nv_)) {\n"
+                 "            Q2YD_R(o_);\n"
+                 "            slp_ = *(JSValue **)((unsigned char *)JS_VALUE_GET_PTR(o_) + QJS_AOT_OFF_JSOBJECT_PROP) + sl_;\n"
+                 "            old_ = *slp_;\n"
+                 "            Q2Y_DUP(nv_);\n"
+                 "            *slp_ = nv_;\n"
+                 "            if (JS_VALUE_HAS_REF_COUNT(old_)) { Q2Y_REL(JS_FreeValue(ctx, old_)); }\n"
+                 "            _h = 1;\n"
+                 "          }\n"
+                 "        } }\n", si, ao, key, av);
+    fprintf(f, "      if (!_h) {\n"
+               "      _rt[QJS_AOT_OFF_RT_GC_HOLD]++;\n"
+               "      _h = !Q2_FORCE_MISS && qjs_aot_define_field_hit(ctx, f, %s, qjs_aot_ld_u32(q2_code(f) + %d), %s);\n"
+               "      _rt[QJS_AOT_OFF_RT_GC_HOLD]--;\n"
+               "      }\n"
+               "      if (__builtin_expect(_h, 1)) {\n", ao, in->arg[1].off, av);
+  }
   e_redef_carry(f, fn, in, t, cur, -1);
   fprintf(f, "      } else {\n");
   if (!g_e_fl) {
@@ -8228,8 +8483,9 @@ static int emit_array_op(
   return 1;
 }
 
-/* the direct call of `X.call(...)`: measured +2.5 Minstr on deltablue (25k calls per unit, ~150 instructions saved each, less than the code it adds): opt-in */
-static int e_thru_on(void) { return getenv("QJS_AOT_THRU") != NULL; }
+/* the direct call of `X.call(...)`: the compiled callee is entered without the builtin `call` and its generic-function round trip
+   (call.fn_call_apply: -30% cycles). QJS_AOT_NOTHRU=1 leaves the site on the builtin. */
+static int e_thru_on(void) { return getenv("QJS_AOT_NOTHRU") == NULL; }
 static int emit_inl_nested_call(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     char hex[33]) {
@@ -8250,20 +8506,31 @@ static int emit_inl_nested_call(
   char nrx[32], nrxe[64], rax[64], rrx[48], rrset[96] = "";
   int site_e = 0;
   int tlay = g_e_facts != NULL ? g_e_facts->thislay[e_insn_idx(fn, in)] : 0;
+  /* `f.apply(thisArg, arguments)`: the callee is window register 0 and the receiver register 2; the arguments are this body's own */
+  const int aa = in->rop == ROP_apply_arguments;
+  char nas[16] = "", wina[16] = "", aex[96] = "";
   const char *popr = g_e_inl ? "        if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
 
   if (t == NULL || cur == NULL) return 0;
-  th = call_this_off(in);
+  th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
 #define NC_OK(k_) \
   (((kind[k_] == 1 && qjs_aot_unit_has(callee[k_]) && in->win_n >= qjs_aot_unit_argc(callee[k_])) || \
     (kind[k_] == 4 && e_thru_on() && th >= 0 && in->win_n >= 1 && qjs_aot_unit_has(callee[k_]) && \
      in->win_n - 1 >= qjs_aot_unit_argc(callee[k_]))) && \
    qjs_aot_native_capable(callee[k_]))
-  if (!call_site_shaped(fn, in)) {
+  if (aa) {
+    if (in->win_n != 3 || in->ndef < 1 || dest_off(fn, in) < 0 || (unsigned)(in->win_reg + in->win_n) > (unsigned)fn->nregs ||
+        getenv("QJS_AOT_NOAPPLYARGS") != NULL) {
+      e_fl_block("an unshaped apply", in);
+      return 0;
+    }
+    snprintf(nas, sizeof(nas), "argc");
+    snprintf(wina, sizeof(wina), "argv");
+  } else if (!call_site_shaped(fn, in)) {
     e_fl_block("an unshaped call", in);
     return 0;
   }
-  if (!qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits)) {
+  if (!aa && !qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits)) {
     e_fl_block("a call with no profile", in);
     return 0;
   }
@@ -8273,12 +8540,12 @@ static int emit_inl_nested_call(
     if (g_e_inl && !qjs_aot_inline_has(callee[k]) && qjs_aot_inline_pending(callee[k]))
       g_e_inl_pending = 1;
   }
-  if (nb == 0) {
+  if (nb == 0 && !aa) {
     e_fl_block("a call to no compiled callee", in);
     return 0;
   }
-  cc = call_callee_off(in);
-  th = call_this_off(in);
+  cc = aa ? in->win_reg * 16 : call_callee_off(in);
+  th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
   off = dest_off(fn, in);
   na = in->win_n;
   if (g_e_inl_r)
@@ -8371,6 +8638,16 @@ static int emit_inl_nested_call(
       snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
     else
       e_reg_stub_text(cexp, sizeof(cexp), fn, cc);
+    if (aa) {
+      /* the method value must be the engine's own `apply`; anything else leaves for the generic body */
+      Q2ValueId av = cur[in->win_reg + 1];
+      char ax[64];
+      if (av != Q2_NO_VALUE && av != E_UNDEF && av != E_INFRAME && av < (Q2ValueId)t->nvalues && t->lb[av] == E_LB_TAG)
+        snprintf(ax, sizeof(ax), "v%u", (unsigned)av);
+      else
+        e_reg_stub_text(ax, sizeof(ax), fn, (in->win_reg + 1) * 16);
+      snprintf(aex, sizeof(aex), "qjs_aot_is_args_apply(%s) && ", ax);
+    }
     if (th < 0)
       snprintf(recv, sizeof(recv), "JS_UNDEFINED");
     else if (tv != Q2_NO_VALUE && tv != E_UNDEF && tv != E_INFRAME &&
@@ -8623,10 +8900,10 @@ static int emit_inl_nested_call(
   if (!g_e_inl) {
     fprintf(
         f,
-        "    if (JS_IsFunction(ctx, %s)) {\n"
-        "        JSValue _o = JS_Call(ctx, %s, %s, %d, %s);\n"
+        "    if (%sJS_IsFunction(ctx, %s)) {\n"
+        "        JSValue _o = JS_Call(ctx, %s, %s, %s, %s);\n"
         "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n",
-        cexp, cexp, recv, na, winp);
+        aex, cexp, cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp);
     if (!g_e_inl && t->lb[dv] == E_LB_TAG && !dead) {
       /* The owned result parks in the published window, then its count is dropped (the
          drop can run a collection); the next safepoint gives the value a slot. */
@@ -8646,7 +8923,7 @@ static int emit_inl_nested_call(
     if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
     e_emit_group_recheck(f, fn, in, cur);
     fprintf(f, "        goto cd_%d;\n    }\n", in->pc);
-  } else if (nb > 0 && getenv("QJS_AOT_NOINLGENERIC") == NULL) {
+  } else if ((nb > 0 || aa) && getenv("QJS_AOT_NOINLGENERIC") == NULL) {
     /* An inlined body calls any other function through the engine as well, with the record and the published window its candidates use: a callee that
        is gated, or a twin the unit does not bind, costs the call and not the exit of the whole body. (Not for a `.call` site: it has a different receiver.) */
     int any_thru = 0;
@@ -8665,11 +8942,11 @@ static int emit_inl_nested_call(
           in->next - 1, rrset, in->next - 1, nrxe, (g_e_inl_r ) ? "ra_x_ ? NULL : ra_" : "NULL");
       fprintf(
           f,
-          "    if (JS_IsFunction(ctx, %s)) {\n"
+          "    if (%sJS_IsFunction(ctx, %s)) {\n"
           "        JSValue _o; int _r = 1; (void)_r;\n%s%s"
-          "        _o = JS_Call(ctx, %s, %s, %d, %s);\n"
+          "        _o = JS_Call(ctx, %s, %s, %s, %s);\n"
           "%s        if (__builtin_expect(JS_IsException(_o), 0)) %s\n",
-          cexp, allleaf ? spl : "", pushg, cexp, recv, na, winp, popr, excret);
+          aex, cexp, allleaf ? spl : "", pushg, cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp, popr, excret);
       g_e_inl_dirty = 1;
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
       if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
@@ -9890,7 +10167,7 @@ static int emit_store_call(
       slot = in->rop - ROP_put_local_s0;
       if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / 16 >= fn->nregs)
         return 0;
-      snprintf(call, sizeof(call), "(qjs_aot_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
+      snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                slot, E_ROFF(in->arg[0]));
       break;
     case ROP_put_local_xfer_s0:
@@ -9901,7 +10178,7 @@ static int emit_store_call(
       slot = in->rop - ROP_put_local_xfer_s0;
       if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / 16 >= fn->nregs)
         return 0;
-      snprintf(call, sizeof(call), "(qjs_aot_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
+      snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                slot, E_ROFF(in->arg[0]));
       break;
     case ROP_put_local:
@@ -9909,7 +10186,7 @@ static int emit_store_call(
       if (in->narg < 2 || in->arg[0].kind != 'u' || in->arg[1].kind != 'r' ||
           E_ROFF(in->arg[1]) / 16 >= fn->nregs)
         return 0;
-      snprintf(call, sizeof(call), "(qjs_aot_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
+      snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                (int)in->arg[0].val, E_ROFF(in->arg[1]));
       break;
     case ROP_set_name:
@@ -10134,12 +10411,13 @@ static int emit_fl_alloc_op(
      inline slots (the slots hold the template's undefined; nothing here allocates, so C locals stay valid). Anything
      else takes the engine's fill. */
   if (fill && na > 0 && na <= 16 && getenv("QJS_AOT_NOFUSEDFILL") == NULL) {
-    fprintf(f, "    { const unsigned char *fsh_ = (const unsigned char *)q2_shape_of(v%u);\n", (unsigned)ov);
+    /* a young object (a nursery literal) takes the values uncounted */
+    fprintf(f, "    { const unsigned char *fsh_ = (const unsigned char *)q2_shape_of(v%u); Q2YD_R(v%u);\n", (unsigned)ov, (unsigned)ov);
     fprintf(f, "      if (__builtin_expect(fsh_ != NULL && *(const int *)(fsh_ + QJS_AOT_OFF_JSSHAPE_PROP_COUNT) == %d, 1)) {\n", na);
     for (r = 0; r < na; r++) {
       char ex[64];
       e_fl_window_expr(ex, sizeof(ex), fn, t, cur, in->win_reg + r);
-      fprintf(f, "        { JSValue nv_ = %s; q2_dup(nv_); *q2_slotp(v%u, %uu * QJS_AOT_SIZEOF_JSPROPERTY) = nv_; }\n", ex,
+      fprintf(f, "        { JSValue nv_ = %s; Q2Y_DUP(nv_); *q2_slotp(v%u, %uu * QJS_AOT_SIZEOF_JSPROPERTY) = nv_; }\n", ex,
               (unsigned)ov, (unsigned)r);
     }
     fprintf(f, "        Q2_ADD_FILLED(ctx, v%u, fsh_);\n      } else {\n", (unsigned)ov);
@@ -10482,8 +10760,11 @@ static int g_e_fuse_atom_off = -1;
 
 /* The allocating ops a copied callee cannot lower with its own bytecode (see emit_alloc_op). */
 static int e_alloc_op_exits_in_copy(int rop) {
-  return rop == ROP_get_element || rop == ROP_special_object || rop == ROP_apply_arguments;
+  return rop == ROP_get_element || rop == ROP_special_object || rop == ROP_apply_arguments || rop == ROP_apply || rop == ROP_append;
 }
+
+/* A spread call the emitter fuses (e_try_fuse_spread_call): the call text of its `apply`, set while that instruction is emitted. */
+static char g_e_spread_call[160];
 
 static int emit_alloc_op(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
@@ -10555,13 +10836,15 @@ static int emit_alloc_op(
   if (!nodest && !redef_mode && t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 &&
       t->lb[dv] != E_LB_F64 && t->lb[dv] != E_LB_BOOL && !e_def_dead(in, dv))
     return 0;
-  if (in->win_n > 0 || in->rop == ROP_apply_arguments) {
+  if ((in->win_n > 0 || in->rop == ROP_apply_arguments) && !g_e_spread_call[0]) {
     if ((unsigned)(in->win_reg + in->win_n) > (unsigned)fn->nregs) return 0;
     na = in->win_n;
   }
   switch (in->rop) {
     case ROP_new_object:
-      snprintf(call, sizeof(call), "(_o = JS_NewObject(ctx), JS_IsException(_o) ? -1 : 0)");
+      /* the object of a literal a compiled spread makes is made there (e_spread_lazy) */
+      if (e_spread_lazy_new(fn, in, hex)) snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, 0)");
+      else snprintf(call, sizeof(call), "(_o = JS_NewObject(ctx), JS_IsException(_o) ? -1 : 0)");
       break;
     case ROP_object_template:
       if (in->narg < 2) return 0;
@@ -10705,6 +10988,25 @@ static int emit_alloc_op(
                    ? 0 : (int)in->arg[1].val);
       handler_ok = 1;
       okc = "_rc == 0"; /* 1: a kind the handler keeps */
+      break;
+    case ROP_append:
+      /* the spread of an iterable into the array being built (window: array, next index, iterable): the helper writes the next index into the frame */
+      if (in->win_n < 3) return 0;
+      snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, qjs_aot_append(ctx, &AOT_REG(fr, %d)))", in->win_reg * 16);
+      handler_ok = 1;
+      okc = "_rc > 0";
+      break;
+    case ROP_apply:
+      if (g_e_spread_call[0]) {
+        snprintf(call, sizeof(call), "%s", g_e_spread_call);
+        handler_ok = 1;
+        okc = "_rc > 0";
+        break;
+      }
+      if (in->win_n < 3 || in->narg < 3) return 0;
+      snprintf(call, sizeof(call), "qjs_aot_apply(ctx, &AOT_REG(fr, %d), %d, &_o)", in->win_reg * 16, (int)in->arg[2].val);
+      handler_ok = 1;
+      okc = "_rc > 0";
       break;
     case ROP_apply_arguments:
       if (in->win_n < 3) return 0;
@@ -11086,11 +11388,12 @@ static int emit_inl_guard(
         "      const uint8_t *pr_ = *(const uint8_t *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC);\n"
         /* a callee that has not run yet has no cache array: it is made here (memory only, no collection), else the first call of a
            callee inside a loop would leave the whole activation to the generic body */
-        "      if (__builtin_expect(pr_ == NULL, 0)) {\n"
+        /* a callee with no cache sites never has a cache array, and its body reads none */
+        "      if (__builtin_expect(pr_ == NULL, 0) && *(const uint16_t *)(cbk_ + QJS_AOT_OFF_FNBC_PIC_COUNT) != 0) {\n"
         "        if (qjs_aot_pic_ensure(ctx, (JSObject *)JS_VALUE_GET_PTR(%s)) < 0) { %s return JS_EXCEPTION; }\n"
         "        pr_ = *(const uint8_t *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC);\n"
+        "        if (__builtin_expect(pr_ == NULL, 0)) E_GOTO(vx, %d);\n"
         "      }\n"
-        "      if (__builtin_expect(pr_ == NULL, 0)) E_GOTO(vx, %d);\n"
         "      ipic_%d = pr_ - (size_t)%d * QJS_AOT_SIZEOF_JSREGPIC;\n"
         "      iholders_%d = *(void *const *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC_HOLDER) - %d;\n"
         "      ins_%d = (uint32_t)*(const uint16_t *)(cbk_ + QJS_AOT_OFF_FNBC_PIC_COUNT);\n"
@@ -11691,13 +11994,14 @@ static int emit_copy_ext_call(
     e_group_test(test, sizeof(test), 0, 0, recv, g, site, 1);
     fprintf(
         f,
-        "        if (__builtin_expect(!(%s || q2_is_proto(%s)), 1)) {\n"
+        /* a counted replacement: a young receiver (its slots uncounted) takes the general store */
+        "        if (__builtin_expect(!(%s || q2_is_proto(%s) || Q2_YCR(%s)), 1)) {\n"
         "          JSValue *_sp = q2_slotp(%s, %s);\n"
         "          JSValue _old = *_sp;\n"
         "          *_sp = _o;\n"
         "          if (Q2_HRC(_old)) JS_FreeValue(ctx, _old);\n"
         "        } else\n",
-        test, recv, recv, woff);
+        test, recv, recv, recv, woff);
   }
   fprintf(
       f,
@@ -11793,6 +12097,29 @@ static int emit_copy_real_call(
   g_e_inl_dirty = 1;
   g_e_miss_exit_seen = 1;
   return 1;
+}
+
+/* The compiled function a callback value is: a closure this function makes (through moves), as the hex of its digest; 0 when it is not
+   one, or the unit cannot call it natively with `maxargs` arguments. */
+int qjs_aot_unit_argc(const char hex[33]);
+int qjs_aot_native_capable(const char hex[33]);
+static int e_callback_fn(const Q2Func *fn, Q2ValueId v, char hex[33], int maxargs) {
+  int hops, a, k;
+  static const uint8_t zero[16];
+  for (hops = 0; hops < 8; hops++) {
+    const Q2Insn *d;
+    if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)fn->nvalues) return 0;
+    if (fn->values[v].insn < 0 || fn->values[v].insn >= fn->ninsns) return 0;
+    d = &fn->insns[fn->values[v].insn];
+    if ((d->rop == ROP_move || d->rop == ROP_move_s || d->rop == ROP_move_xfer) && d->nuse == 1) { v = d->use[0]; continue; }
+    if (d->rop != ROP_make_closure) return 0;
+    for (a = 0; a < d->narg && d->arg[a].kind != 'c'; a++) {}
+    if (a >= d->narg || fn->g->cpool_fn == NULL || d->arg[a].val < 0 || d->arg[a].val >= fn->g->cpool_count) return 0;
+    if (memcmp(fn->g->cpool_fn[d->arg[a].val], zero, 16) == 0) return 0;
+    for (k = 0; k < 16; k++) snprintf(hex + 2 * k, 3, "%02x", fn->g->cpool_fn[d->arg[a].val][k]);
+    return qjs_aot_unit_has(hex) && qjs_aot_native_capable(hex) && qjs_aot_unit_argc(hex) <= maxargs;
+  }
+  return 0;
 }
 
 static int emit_typed_call(
@@ -11959,6 +12286,51 @@ static int emit_typed_call(
             cexp, cexp, xa, xb);
     e_builtin_call_tail(f, fn, in, t, cur, dv, off);
     fprintf(f, "      }\n    }\n");
+  }
+
+  /* The array builtins that call a callback per element, with a callback this function makes and the unit compiled: the loop runs here,
+     the callback called directly per element; a call that is not that builtin with that callback is made below. Each entry names the
+     profiled callee (C function and magic), the prelude template that runs it and the callback's argument count. QJS_AOT_NOARRCB=1 turns
+     them off. */
+  {
+    static const struct { const char *callee; const char *tmpl; int magic, cbargs; } arrcb[] = {
+      { "js_array_every:0", "q2_arr_cb", 0, 3 }, { "js_array_every:1", "q2_arr_cb", 1, 3 },
+      { "js_array_every:2", "q2_arr_cb", 2, 3 }, { "js_array_every:3", "q2_arr_cb", 3, 3 },
+      { "js_array_every:4", "q2_arr_cb", 4, 3 },
+      { "js_array_reduce:0", "q2_arr_reduce", 0, 4 }, { "js_array_reduce:1", "q2_arr_reduce", 1, 4 },
+    };
+    int bi = -1, q;
+    if (!g_e_inl && !g_e_fl && n == 1 && kind[0] == 2 && th >= 0 && cur != NULL && (na == 1 || na == 2) &&
+        getenv("QJS_AOT_NOARRCB") == NULL)
+      for (q = 0; q < (int)(sizeof(arrcb) / sizeof(arrcb[0])); q++)
+        if (strcmp(callee[0], arrcb[q].callee) == 0) bi = q;
+    if (bi >= 0) {
+    char cbh[33], a0[96], a1[96] = "JS_UNDEFINED";
+    Q2ValueId cbv = in->win_reg < fn->nregs ? cur[in->win_reg] : Q2_NO_VALUE;
+    if (e_callback_fn(fn, cbv, cbh, arrcb[bi].cbargs)) {
+      char acbn[64], acbx[200] = "";
+      if (g_e_acb_n < E_ACB_MAX && g_e_mono_id != 0) {
+        snprintf(acbn, sizeof(acbn), "e_acb_%d_%d", g_e_mono_id, g_e_acb_n);
+        snprintf(g_e_acb_cb[g_e_acb_n], sizeof(g_e_acb_cb[0]), "%s", cbh);
+        g_e_acb_tmpl[g_e_acb_n++] = arrcb[bi].tmpl;
+      } else {
+        snprintf(acbn, sizeof(acbn), "%s_i", arrcb[bi].tmpl);
+        snprintf(acbx, sizeof(acbx), "aot_n_%s, (const void *)aot_f_%s, ", cbh, cbh);
+      }
+      e_reg_box(a0, sizeof(a0), fn, t, cur, in->win_reg);
+      if (na == 2) e_reg_box(a1, sizeof(a1), fn, t, cur, in->win_reg + 1);
+      fprintf(f,
+              "#ifdef Q2_NATIVE_%s\n"
+              "    { JSValue _o, a_[2] = { %s, %s }; int _r;\n"
+              "      E_CAP(f, %d);\n"
+              "      _r = %s(ctx, f, %d, %s, %s, a_, %d, %s&_o);\n"
+              "      if (__builtin_expect(_r < 0, 0)) return qjs_aot_throw_here(ctx, f, %d);\n"
+              "      if (_r > 0) {\n",
+              cbh, a0, a1, in->next - 1, acbn, arrcb[bi].magic, cexp, recv, na, acbx, in->pc);
+      e_builtin_call_tail(f, fn, in, t, cur, dv, off);
+      fprintf(f, "      }\n    }\n#endif\n");
+    }
+    }
   }
 
   /* Array.prototype.push and pop on a dense array, done in place: the callee is checked to be the
@@ -12876,7 +13248,8 @@ static int emit_tag_cmp_value(
   else
     fprintf(
         f,
-        "      else if (q2_str_eq(v%u, v%u, &c_))\n        c_ = %sc_;\n",
+        "      else if (q2_str_eq(v%u, v%u, &c_))\n        c_ = %sc_;\n"
+        ,
         (unsigned)av, (unsigned)bv, strcmp(cop, "!=") == 0 ? "!" : "");
   {
     int mk = in->rop == ROP_lt ? 0 : in->rop == ROP_lte ? 1 : in->rop == ROP_gt ? 2
@@ -13187,7 +13560,7 @@ static int emit_typed_field_chain(
   /* A typed SECOND def is a guard on the second link's raw result (the first
      link and the raw result go to the frame first, so an exit at the next
      instruction finds both). Only the grouped form has that guard. */
-  if (t->lb[d1v] != E_LB_TAG &&
+  if (t->lb[d1v] != E_LB_TAG && t->lb[d1v] != E_LB_I32 && t->lb[d1v] != E_LB_F64 && t->lb[d1v] != E_LB_BOOL &&
       !(e_exit_group(fn, in, s1) >= 0 && e_exit_group(fn, in, s2) >= 0))
     return 0;
   rreg = fn->values[rv].reg;
@@ -13255,7 +13628,17 @@ static int emit_typed_field_chain(
   fprintf(f, "        v%u = _c0;\n", (unsigned)d0v);
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * 16);
   e_fprint_hit(f, fn, "        ", "_c0", s2, "&_c1", pent_p);
-  fprintf(f, "          v%u = _c1;\n", (unsigned)d1v);
+  if (t->lb[d1v] == E_LB_TAG) fprintf(f, "          v%u = _c1;\n", (unsigned)d1v);
+  else {
+    /* A typed second result (the profile saw one number or boolean type there): the value is tested where it arrives, and a failed test leaves with
+       both results in their frame slots, as the instruction's own exit expects them. */
+    e_sweep_guard(f, "dx", in->next);
+    fprintf(f, "          if (__builtin_expect(!(");
+    if (t->lb[d1v] == E_LB_I32) fprintf(f, "Q2_I32_OK(_c1, i%u)", (unsigned)d1v);
+    else if (t->lb[d1v] == E_LB_F64) fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_INT ? (d%u = (double)JS_VALUE_GET_INT(_c1), 1) : JS_VALUE_GET_TAG(_c1) == JS_TAG_FLOAT64 ? (d%u = JS_VALUE_GET_FLOAT64(_c1), 1) : 0)", (unsigned)d1v, (unsigned)d1v);
+    else fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_BOOL ? (b%u = JS_VALUE_GET_BOOL(_c1), 1) : 0)", (unsigned)d1v);
+    fprintf(f, "), 0)) { AOT_SET_B(ctx, fr, %d, _c1); E_GOTO(dx, %d); }\n", d1reg * 16, in->next);
+  }
   fprintf(f, "        } else {\n");
   if (str_mid)
     fprintf(f,
@@ -15487,8 +15870,8 @@ static int emit_typed_var_ref_store(
       f,
       "    { JSValue *_p = qjs_aot_var_ref_ptr(f, %d);\n"
       "      JSValue _old = *_p;\n"
-      "      *_p = JS_DupValue(ctx, %s);\n"
-      "      JS_FreeValue(ctx, _old); }\n",
+      "      *_p = Q2_DUPC(ctx, %s);\n"
+      "      Q2_FREEC(ctx, _old); }\n",
       slot, box);
   e_inl_store_mark(f);
   (void)cur;
@@ -16754,7 +17137,8 @@ static int emit_typed_branch(
           fprintf(
               f,
               "    else if (q2_str_eq(v%u, v%u, &c_))\n"
-              "        c_ = %sc_;\n",
+              "        c_ = %sc_;\n"
+              ,
               (unsigned)av, (unsigned)bv,
               (base == REG_BIN_NEQ || base == REG_BIN_STRICT_NEQ) ? "!" : "");
         else if (base >= REG_BIN_LT && base <= REG_BIN_GTE)
@@ -17150,7 +17534,7 @@ static int emit_typeof_cmp(FILE *f, const Q2Func *fn, const Q2Insn *cmp, const E
 }
 
 /* The id of a predefined atom by its text, or 0. */
-static uint32_t e_builtin_atom_id(const char *str) {
+uint32_t e_builtin_atom_id(const char *str) {
   uint32_t id;
   const char *s;
   for (id = 1; (s = e_builtin_atom_str(id)) != NULL; id++)
@@ -17518,6 +17902,164 @@ static int e_ta_keeps(const Q2Func *fn, const Q2Insn *in, const ETypes *t) {
   return 1;
 }
 
+/* A call with spread arguments, `f(...a)`, `o.m(x, ...a, ...b)`: the bytecode makes an array (array_from of the leading arguments), appends each iterable
+   to it and applies the function to it. The straight-line run from the array_from to the apply, made only of register moves, constants and appends,
+   whose registers are all dead after the apply, becomes one call that applies the function to the arguments directly (qjs_aot_spread_call): the same
+   result, with no array when each iterable is a pristine packed array. The run's instructions are marked done; the call is emitted as the apply. */
+static int e_spread_val(const Q2Func *fn, const ETypes *t, const uint8_t *inS, Q2ValueId v, char *buf, size_t n) {
+  int guard;
+  for (guard = 0; guard < 12; guard++) {
+    const Q2Insn *d;
+    if (fn->values[v].insn < 0 || !inS[fn->values[v].insn]) {
+      e_boxed_operand(buf, n, t, v);
+      return 1;
+    }
+    d = &fn->insns[fn->values[v].insn];
+    if ((d->rop == ROP_move || d->rop == ROP_move_s || d->rop == ROP_move_xfer) && d->nuse >= 1) { v = d->use[0]; continue; }
+    if (d->rop == ROP_append) {
+      /* a register the step rewrites with the value it had: the value before the step */
+      int j, r = fn->values[v].reg, found = 0;
+      for (j = (int)(d - fn->insns) - 1; j >= 0 && !found; j--) {
+        const Q2Insn *e = &fn->insns[j];
+        int q;
+        for (q = 0; q < e->ndef && !found; q++) if (fn->values[e->def[q]].reg == r) { v = e->def[q]; found = 1; }
+        for (q = 0; q < e->nredef && !found && e->redef_reg != NULL && e->redef_val != NULL; q++) if (e->redef_reg[q] == r) { v = e->redef_val[q]; found = 1; }
+      }
+      if (!found) return 0;
+      continue;
+    }
+    if (d->rop == ROP_load_undefined) { snprintf(buf, n, "JS_UNDEFINED"); return 1; }
+    if (d->rop == ROP_load_null) { snprintf(buf, n, "JS_NULL"); return 1; }
+    if ((d->rop == ROP_load_i8 || d->rop == ROP_load_i8_s) && d->narg >= 2) { snprintf(buf, n, "JS_MKVAL(JS_TAG_INT, %d)", (int)d->arg[1].val); return 1; }
+    return 0;
+  }
+  return 0;
+}
+
+static int e_try_fuse_spread_call(
+    FILE *f, const Q2Func *fn, int i2, int b, int blk_end, const ETypes *t, Q2ValueId *cur,
+    int have_types, char hex[33], int fi) {
+  const Q2Insn *in = &fn->insns[i2], *ap = NULL;
+  int S[48], nS = 0, ib = b, ie = i2 + 1, iend = blk_end, k, np, ns = 0, nused, guard;
+  uint8_t *inS;
+  Q2ValueId arrset[48];
+  int narr = 0;
+  char buf[96];
+  char decl[1500];
+  int dl = 0;
+
+  if (getenv("QJS_AOT_NOSPREADCALL") != NULL) return 0;
+  if (!have_types || t == NULL || g_e_fl || cur == NULL || g_e_pre_done == NULL) return 0;
+  if (in->rop != ROP_array_from || in->own != 0 || in->ndef != 1 || in->narg < 3 || in->arg[2].kind != 'b' || in->xpc >= 0) return 0;
+  np = (int)in->arg[2].val;
+  if (np < 0 || np > 6 || in->win_n != np || (np > 0 && in->win_val == NULL)) return 0;
+  arrset[narr++] = in->def[0];
+  for (guard = 0; guard < 64 && !ap; guard++) {
+    for (; ie < iend && !ap; ie++) {
+      const Q2Insn *x = &fn->insns[ie];
+      if (x->own != 0 || x->inlg || x->vk || x->xpc >= 0 || nS >= 47) return 0;
+      switch (x->rop) {
+        case ROP_move: case ROP_move_s: case ROP_move_xfer:
+          if (x->nuse < 1 || x->ndef < 1 || narr >= 47) return 0;
+          { int q; for (q = 0; q < narr; q++) if (arrset[q] == x->use[0]) { arrset[narr++] = x->def[0]; break; } }
+          break;
+        case ROP_load_undefined: case ROP_load_null: case ROP_load_i8: case ROP_load_i8_s:
+          break;
+        case ROP_append: {
+          int q, ok = 0;
+          if (x->win_n < 3 || x->win_val == NULL) return 0;
+          for (q = 0; q < narr; q++) if (arrset[q] == x->win_val[0]) ok = 1;
+          if (!ok || e_must_exit(fn, x)) return 0;
+          /* the array register is rewritten by the step with the same array */
+          for (q = 0; q < x->nredef && x->redef_reg != NULL && x->redef_val != NULL; q++)
+            if (x->redef_reg[q] == x->win_reg && narr < 47) arrset[narr++] = x->redef_val[q];
+          ns++;
+          break;
+        }
+        case ROP_apply:
+          if (x->win_n != 3 || x->win_val == NULL || !(x->ndef == 1 || (x->ndef == 0 && x->nredef >= 1)) || x->narg < 3 || x->arg[2].val != 0 || e_must_exit(fn, x)) return 0;
+          { int q, ok = 0; for (q = 0; q < narr; q++) if (arrset[q] == x->win_val[2]) ok = 1; if (!ok) return 0; }
+          ap = x;
+          break;
+        default:
+          return 0;
+      }
+      S[nS++] = ie;
+    }
+    if (ap) break;
+    {
+      const Q2Block *blk = &fn->blocks[ib], *nb;
+      if (blk->nsucc != 1 || blk->succ_block[0] < 0 || blk->succ_block[0] >= fn->nblocks || blk->nedge_args[0] != 0) return 0;
+      nb = &fn->blocks[blk->succ_block[0]];
+      if (nb->npreds != 1 || nb->nparams != 0 || nb->ninsns < 1) return 0;
+      ib = blk->succ_block[0];
+      ie = nb->first_insn;
+      iend = nb->first_insn + nb->ninsns;
+    }
+  }
+  if (!ap || ns < 1 || ns > 4) return 0;
+  inS = calloc((size_t)fn->ninsns + 1, 1);
+  if (inS == NULL) return 0;
+  inS[i2] = 1;
+  for (k = 0; k < nS; k++) inS[S[k]] = 1;
+  /* the registers the run writes are dead after the apply, except the apply's own */
+  {
+    const uint64_t *lo = q2_live_out(fn, (int)(ap - fn->insns));
+    int bad = 0, kk;
+    if (lo == NULL) bad = 1;
+    for (k = -1; k < nS && !bad; k++) {
+      const Q2Insn *x = k < 0 ? in : &fn->insns[S[k]];
+      for (kk = 0; kk < x->ndef; kk++) {
+        int r = fn->values[x->def[kk]].reg;
+        if (x == ap) continue;
+        if (r >= 0 && r < fn->nregs && ((lo[r >> 6] >> (r & 63)) & 1)) bad = 1;
+      }
+      if (x->rop == ROP_append) {
+        /* the next index, in the register after the array's */
+        int r = x->win_reg + 1;
+        if (r >= 0 && r < fn->nregs && ((lo[r >> 6] >> (r & 63)) & 1)) bad = 1;
+      }
+      if (g_e_facts != NULL && g_e_facts->fwd != NULL && g_e_facts->fwd[x - fn->insns] != Q2_NO_VALUE) bad = 1;
+    }
+    if (bad) { free(inS); return 0; }
+  }
+  /* the operands: function, receiver, leading arguments, iterables */
+  nused = 2 + np + ns;
+  dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    JSValue spa_%d[%d];\n", i2, nused);
+  {
+    int slot = 0, ok = 1;
+    if (!e_spread_val(fn, t, inS, ap->win_val[0], buf, sizeof(buf))) ok = 0;
+    else { dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf); }
+    if (ok && !e_spread_val(fn, t, inS, ap->win_val[1], buf, sizeof(buf))) ok = 0;
+    else if (ok) { dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf); }
+    for (k = 0; ok && k < np; k++) {
+      if (!e_spread_val(fn, t, inS, in->win_val[k], buf, sizeof(buf))) { ok = 0; break; }
+      dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf);
+    }
+    for (k = 0; ok && k < nS; k++) {
+      const Q2Insn *x = &fn->insns[S[k]];
+      if (x->rop != ROP_append) continue;
+      if (!e_spread_val(fn, t, inS, x->win_val[2], buf, sizeof(buf))) { ok = 0; break; }
+      dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf);
+    }
+    if (!ok || dl >= (int)sizeof(decl) - 200) { free(inS); return 0; }
+  }
+  snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_call(ctx, spa_%d, %d, %d, &_o)", i2, np, ns);
+  fputs(decl, f);
+  {
+    int ok = emit_alloc_op(f, fn, ap, t, cur, have_types, hex, fi, b);
+    g_e_spread_call[0] = 0;
+    if (!ok) {
+      fprintf(stderr, "qjsaot: spread call at pc %d: the emitter declined after output\n", in->pc);
+      e_fatal("internal inconsistency (see the message above)", NULL);
+    }
+  }
+  e_note_defs(cur, fn, in);
+  for (k = 0; k < nS; k++) g_e_pre_done[S[k]] = 1;
+  free(inS);
+  return 1;
+}
+
 static int e_try_fuse_atom_get(
     FILE *f, const Q2Func *fn, int i2, int b, int blk_end, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi) {
@@ -17759,6 +18301,10 @@ static int e_dispatch_rop(
     case ROP_make_closure:
     case ROP_object_fill:
     case ROP_apply_arguments:
+      if ((g_e_inl || g_e_fl) && e_vargs_slot(fn) >= 0) return emit_inl_nested_call(f, fn, in, t, cur, hex);
+      return emit_alloc_op(f, fn, in, t, cur, have_types, hex, fi, b);
+    case ROP_apply:
+    case ROP_append:
     case ROP_get_super:
       return emit_alloc_op(f, fn, in, t, cur, have_types, hex, fi, b);
     case ROP_special_object:
@@ -17792,6 +18338,11 @@ static int e_dispatch_rop(
       return emit_typed_var_ref_check(f, in, t, cur, have_types);
     case ROP_put_var_ref:
       return emit_typed_var_ref_store(f, fn, in, t, cur, have_types);
+    case ROP_sentinel_drop:
+      /* the innermost control record comes off the frame's control stack (no register is read or written) */
+      if (g_e_fl || g_e_inl) break;
+      fprintf(f, "    qjs_aot_ctl_drop(ctx, f);\n");
+      return 1;
     case ROP_check_ctor:
       /* A construct-entry copy is entered only from construct sites, whose object and call form already
          answer the check; every other body leaves it to the entry. */
@@ -18346,7 +18897,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     if (!g_e_inl && g_e_fl_calls) e_pure_emit_fn(out != NULL ? out : f);
     fprintf(
         f,
-        "#define q2_arg_buf(f_) (argv)\n%s"
+        "#define q2_arg_buf(f_) (argv)\n#undef q2_fbc\n#define q2_fbc(f_) (*(void **)((uint8_t *)co + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE))\n%s"
         "%s"
         "#undef qjs_aot_get_var_ref\n#undef qjs_aot_var_ref_ptr\n#define qjs_aot_get_var_ref(f_, i_) q2_vref_get(co, (i_))\n"
         "#define qjs_aot_var_ref_ptr(f_, i_) q2_vref_ptr(co, (i_))\n",
@@ -18522,7 +19073,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     /* A function first called from compiled code has no cache table yet (the interpreter's call makes it): the entry makes it, as an
        exit does, rather than refusing and running the whole call in the generic body. It allocates through the runtime only, which
        starts no collection. An inline body leaves instead (its text returns only 0, 1 or 2). QJS_AOT_NOPICENTRY=1 refuses as before. */
-    if (!g_e_inl && getenv("QJS_AOT_NOPICENTRY") == NULL)
+    if (!g_e_inl && getenv("QJS_AOT_NOPICENTRY") == NULL && fn->g->pic_count > 0)
       fprintf(f, "    if (__builtin_expect(*(void **)(cb + QJS_AOT_OFF_FNBC_REGVM_PIC) == NULL, 0) && qjs_aot_pic_ensure(ctx, co) < 0) return JS_EXCEPTION;\n");
     fprintf(
         f,
@@ -18648,6 +19199,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       g_e_epoch_skip = (ngu > 0 || ngf > 0 || g_pm_n > 0) && getenv("QJS_AOT_NOEPOCHSKIP") == NULL;
       if (!g_e_epoch_skip) g_pm_n = 0;
       g_e_mc_n = 0;
+      g_e_acb_n = 0;
       memset(g_e_mc_of, -1, sizeof(g_e_mc_of));
       memset(g_kval, 0, sizeof(g_kval));
       memset(g_e_pe_flag, 0, sizeof(g_e_pe_flag));
@@ -19272,6 +19824,12 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         lowered_to = i2 + 1;
         continue;
       }
+      if (e_try_fuse_spread_call(f, fn, i2, b, blk->first_insn + blk->ninsns, &types, cur, have_types, hex, fi)) {
+        if (g_e_ta_used) fprintf(f, "    ta_ok = 0;\n");
+        g_e_n_opcall++;
+        lowered_to = i2 + 1;
+        continue;
+      }
       {
         int fz = e_try_fuse_atom_get(f, fn, i2, b, blk->first_insn + blk->ninsns, &types, cur,
                                      have_types, hex, fi);
@@ -19471,6 +20029,16 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     }
     n_left += blk->first_insn + blk->ninsns - lowered_to;
     if (term_lowered) {
+      free(cur);
+      continue;
+    }
+    if (g_e_inl && lowered_to == blk->first_insn && lowered_to < blk->first_insn + blk->ninsns && !g_e_inl_dirty && getenv("QJS_AOT_NOCOLDINL") == NULL &&
+        fn->insns[lowered_to].own == 0 && e_cold_cut(fn, &fn->insns[lowered_to]) && cur != NULL) {
+      /* A block the profile never ran, in an inline body that has had no effect yet: reaching it is a miss like a failed guard,
+         which leaves at the block's first instruction. */
+      e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, fn->insns[lowered_to].pc, cur, NULL);
+      e_sweep_guard(f, "vx", fn->insns[lowered_to].pc);
+      fprintf(f, "    E_GOTO(vx, %d);\n", fn->insns[lowered_to].pc);
       free(cur);
       continue;
     }
@@ -19950,7 +20518,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   if (g_e_fl)
     fprintf(
         f,
-        "#undef q2_arg_buf\n#undef E_RTOF\n#define E_RTOF(c_) (*(uint8_t *const *)((const uint8_t *)(c_) + QJS_AOT_OFF_CTX_RT))\n#undef E_RLINK\n#define E_RLINK(r_) ((void)0)\n#undef qjs_aot_get_var_ref\n"
+        "#undef q2_arg_buf\n#undef q2_fbc\n#define q2_fbc(f_) q2_b(f_)\n#undef E_RTOF\n#define E_RTOF(c_) (*(uint8_t *const *)((const uint8_t *)(c_) + QJS_AOT_OFF_CTX_RT))\n#undef E_RLINK\n#define E_RLINK(r_) ((void)0)\n#undef qjs_aot_get_var_ref\n"
         "#undef qjs_aot_var_ref_ptr\n#define qjs_aot_get_var_ref(f_, i_) (*q2_vref_fr_ptr((f_), (i_)))\n#define qjs_aot_var_ref_ptr(f_, i_) q2_vref_fr_ptr((f_), (i_))\n");
   if (g_e_lazy_ra) {
     fprintf(f, "#undef ra_\n");
@@ -20015,6 +20583,15 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             fprintf(out, "  NULL,\n");
         }
         fprintf(out, "};\n");
+      }
+      if (g_e_mono_id != 0) {
+        int ag;
+        for (ag = 0; ag < g_e_acb_n; ag++) {
+          const char *h_ = g_e_acb_cb[ag];
+          fprintf(out, "#ifdef Q2_NATIVE_%s\nstatic __attribute__((noinline, flatten)) int e_acb_%d_%d(JSContext *ctx, JSRegRun *f, int special, JSValue callee, JSValue arr, JSValue *args, int argc, JSValue *out)\n"
+                       "{ return %s_i(ctx, f, special, callee, arr, args, argc, aot_n_%s, (const void *)aot_f_%s, out); }\n#endif\n",
+                  h_, g_e_mono_id, ag, g_e_acb_tmpl[ag], h_, h_);
+        }
       }
       fwrite(mbuf, 1, mlen, out);
       if (g_opm != NULL && g_opm_ops != NULL) {
@@ -20165,6 +20742,11 @@ int e_vargs_slot(const Q2Func *fn) {
       if (in->narg < 2 || in->arg[1].val != 8) return -1;
       continue;
     }
+    /* `f.apply(thisArg, arguments)`: the call takes the arguments themselves, so the elided slot is never read */
+    if (in->rop == ROP_apply_arguments) {
+      if (in->narg < 3 || (int)in->arg[2].val != top) return -1;
+      continue;
+    }
     e_rop_name(in->rop, nm, sizeof(nm));
     if (strstr(nm, "local") || strstr(nm, "loc_") || strstr(nm, "_loc") || strstr(nm, "apply_arguments") ||
         strstr(nm, "make_") || strstr(nm, "close_") || strstr(nm, "_ref"))
@@ -20223,6 +20805,10 @@ static const char *e_fl_prefilter(const Q2Func *fn) {
     }
     if (fn->insns[i].rop == ROP_array_from || fn->insns[i].rop == ROP_object_fill)
       continue;
+    if (fn->insns[i].rop == ROP_apply_arguments && getenv("QJS_AOT_NOAPPLYARGS") == NULL) {
+      has_calls = 1;
+      continue;
+    }
     if ((fn->insns[i].rop == ROP_call || fn->insns[i].rop == ROP_call_method) &&
         getenv("QJS_AOT_NOFLCALLS") == NULL &&
         e_call_has_compiled_callee(fn, &fn->insns[i])) {
@@ -20481,7 +21067,7 @@ static int e_emit_inline_body_v(
     snprintf(why, whyn, "frame over 16 KB");
     return 0;
   }
-  if (g->light_var_count > 0) {
+  if (g->light_var_count > 0 && e_vargs_slot(fn) < 0) {
     snprintf(why, whyn, "variable area");
     return 0;
   }
@@ -20517,6 +21103,10 @@ static int e_emit_inline_body_v(
        the allowance declines keeps the refusal the call-family test would give it. */
     if (in->rop == ROP_construct && e_inl_construct_allowed(fn, in)) {
       ncalls++; /* it runs the constructor's compiled entry, so it is a call */
+      continue;
+    }
+    if (in->rop == ROP_apply_arguments && e_vargs_slot(fn) >= 0 && getenv("QJS_AOT_NOAPPLYARGS") == NULL) {
+      ncalls++; /* the call it forwards to runs through the engine */
       continue;
     }
     if (e_is_call_family(in->rop) && in->rop != ROP_call &&

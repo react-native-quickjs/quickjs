@@ -29,10 +29,76 @@
         case ROP_check_ctor:
           if (is_root || I->par_kind != 1) return rg_fail(c, "pc %d: check_ctor outside an expanded construct (how the function was entered is not known)", in->pc);
           break;
+        /* `super` in an expanded method or derived constructor: the home object, the function itself and new.target are only operands of the super lookup and the super construct, which the
+           region resolves at init (rg_sup_add); the values are not made. An exit before the call resumes at the first of these ops (the call's read pc), so they run again in the generic body. */
+        case ROP_special_object: case ROP_get_super: {
+          int kind_ = in->rop == ROP_special_object && in->narg >= 2 ? (int)in->arg[1].val : -1;
+          int dd_ = rg_defless_dst(in);
+          if (dd_ < 0 || is_root || !rg_trust_on() || getenv("QJS_AOT_REGION_NOSUPER") != NULL ||
+              (in->rop == ROP_special_object && !(kind_ == 4 || (I->dctor && (kind_ == 2 || kind_ == 3)))))
+            return rg_fail(c, "pc %d: %s is not in the region subset (and the profile executed it) [kind %d root %d dctor %d nvar %d dv %d]", in->pc, in->rop == ROP_special_object ? "special_object" : "get_super", kind_, is_root, I->dctor, I->nvar_, dd_);
+          if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* %s: resolved at init */\n", I->pfx, dd_, in->rop == ROP_special_object ? "special object" : "get_super");
+          break;
+        }
+        case ROP_super_get: {
+          int id_, cv_, k_, dd_ = rg_defless_dst(in);
+          char key_[40];
+          const Q2Insn *cl_ = NULL;
+          if (dd_ < 0 || is_root || !rg_trust_on() || getenv("QJS_AOT_REGION_NOSUPER") != NULL || !rg_super_key_of(fn, in, key_, sizeof(key_)))
+            return rg_fail(c, "pc %d: super_get is not in the region subset (and the profile executed it)", in->pc);
+          cv_ = rg_base(fn, (Q2ValueId)dd_);
+          for (k_ = I->curidx + 1; k_ < fn->ninsns && cl_ == NULL; k_++) {
+            const Q2Insn *x_ = &fn->insns[k_];
+            if (x_->rop == ROP_call_method && x_->nuse >= 1 && rg_base(fn, x_->use[0]) == cv_) cl_ = x_;
+          }
+          if (cl_ == NULL) return rg_fail(c, "pc %d: super_get whose value is not called", in->pc);
+          {
+            /* the call's own resume point: the first op of the lookup, which re-runs in the generic body */
+            const Q2Insn *gs_ = NULL, *so_ = NULL;
+            int h_ = in->nuse >= 2 ? rg_base(fn, in->use[1]) : -1;
+            if (h_ >= 0 && h_ < fn->nvalues && fn->values[h_].insn >= 0) gs_ = &fn->insns[fn->values[h_].insn];
+            if (gs_ != NULL && gs_->rop == ROP_get_super && gs_->nuse >= 2) {
+              int sv_ = rg_base(fn, gs_->use[1]);
+              if (sv_ >= 0 && sv_ < fn->nvalues && fn->values[sv_].insn >= 0) so_ = &fn->insns[fn->values[sv_].insn];
+            }
+            if (so_ == NULL || so_->rop != ROP_special_object || so_->narg < 2 || so_->arg[1].val != 4) return rg_fail(c, "pc %d: super_get whose home object is not the method's", in->pc);
+            snprintf(I->mname[cv_], 40, "<super>");
+            I->mpc[cv_] = so_->pc;
+          }
+          {
+            const JSAotGenFunc *tg_[2];
+            int nt_ = qjs_aot_bundle_targets(I->g, cl_->pc, tg_, 2);
+            if (nt_ != 1) return rg_fail(c, "pc %d: super call with %d targets", cl_->pc, nt_);
+            id_ = rg_sup_add(c, I, key_, 0, tg_[0]->digest);
+            if (id_ < 0) return rg_fail(c, "pc %d: super call in a function the init does not hold (%s)", in->pc, I->co);
+          }
+          if (c->emit) fprintf(o, "        %sv%d = JS_MKPTR(JS_TAG_OBJECT, rg_su_%s_%d);   /* super.%s: held at init */\n", I->pfx, dd_, c->hex, id_, key_);
+          break;
+        }
+        case ROP_put_var_ref: {
+          int slot_ = in->narg >= 1 ? (int)in->arg[0].val : -1;
+          char src_[40];
+          if (!I->cbk || slot_ < 0 || u0 < 0) return rg_fail(c, "pc %d: put_var_ref is not in the region subset", in->pc);
+          if (slot_ >= I->g->closure_count || I->g->closure_type[slot_] != 0) return rg_fail(c, "pc %d: put_var_ref of a variable that is not a root local", in->pc);
+          snprintf(src_, sizeof(src_), "%sv%d", I->pfx, u0);
+          if (c->emit) {
+            if (u0 >= fn->nvalues) return rg_fail(c, "pc %d: a captured variable is stored from no value", in->pc);
+            fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s;\n", src_, xl);
+            fprintf(o, "        { JSValue *vp_ = q2_var_buf(f) + %d; if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(*vp_) || JS_VALUE_GET_TAG(*vp_) == JS_TAG_UNINITIALIZED, 0)) goto %s; *vp_ = %s; }\n", (int)I->g->closure_idx[slot_], xl, src_);
+          }
+          I->cbeff = 1;   /* an exit after this cannot resume the builtin: the slot already holds the new value */
+          break;
+        }
         case ROP_get_var_ref: {
           int slot_ = in->narg >= 2 ? (int)in->arg[1].val : -1;
           int cellq_ = -1;
           if (dv < 0 || slot_ < 0) return rg_fail(c, "pc %d: get_var_ref", in->pc);
+          if (I->cbk) {
+            /* a variable of the root captured by an array builtin's callback: the slot of the root's variable area, which nothing but the callback itself writes while the loop runs, read without a reference */
+            if (slot_ >= I->g->closure_count || I->g->closure_type[slot_] != 0) return rg_fail(c, "pc %d: get_var_ref of a variable that is not a root local", in->pc);
+            if (c->emit) fprintf(o, "        { JSValue t_ = q2_var_buf(f)[%d]; if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED, 0)) goto %s; %sv%d = t_; }\n", (int)I->g->closure_idx[slot_], xl, I->pfx, dv);
+            break;
+          }
           if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: get_var_ref in an inlined callee whose function object is not known", in->pc);
           if (getenv("QJS_AOT_REGION_NOVARREF") != NULL) return rg_fail(c, "pc %d: get_var_ref is not in the region subset (and the profile executed it)", in->pc);
           rg_note_park(c, ii);
@@ -44,7 +110,10 @@
           }
           if (cellq_ >= 0 && rg_fc_fixed(I, is_root)) rg_fc_add(c, I, slot_, cellq_);
           if (cellq_ < 0 && rg_fc_fixed(I, is_root) && rg_fc_undef(I, slot_, dv)) rg_fc_add(c, I, slot_, -2);
-          if (c->emit && cellq_ < 0 && rg_fc_ok(c, I, slot_, -2)) {
+          if (c->emit && rg_only_private_key(fn, (Q2ValueId)dv)) {
+            /* a private name read only to key the private accesses: they name their field, so the symbol is not read (no reference is taken) */
+            fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the private name of cell %d: only the keyed accesses use it, and they name the field */\n", I->pfx, dv, slot_);
+          } else if (c->emit && cellq_ < 0 && rg_fc_ok(c, I, slot_, -2)) {
             /* a const cell the profile only saw empty (a class without fields: its field initialiser is never called): the init checked it holds undefined */
             fprintf(o, "        %sv%d = JS_UNDEFINED;   /* const cell %d, checked by the init */\n", I->pfx, dv, slot_);
           } else if (c->emit && cellq_ >= 0 && rg_fc_ok(c, I, slot_, cellq_)) {

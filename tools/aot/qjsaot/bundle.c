@@ -208,6 +208,7 @@ typedef struct BRun {
 static BRun *R;
 static void bn_run_ix_reset(void);
 static void ev_add(int inst, int pc, int blk, int site, int name, int callee, const struct BSet *this_set);
+static void privtab_set(const JSAotGenFunc *g, int pc, int name);
 static int g_cur_inst = -1;
 static int g_dbg_events;
 static void cls_str_fwd(unsigned c, char *out, size_t n);
@@ -757,8 +758,8 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
     char want_[96]; int wpc_ = -1; char *col_;
     snprintf(want_, sizeof(want_), "%s", g_readdbg);
     col_ = strrchr(want_, ':');
-    if (col_) { *col_ = 0; wpc_ = atoi(col_ + 1); }
-    if (pc == wpc_ && strstr(fn_name(fn), want_) != NULL) {
+    if (col_) { *col_ = 0; wpc_ = atoi(col_ + 1); if (wpc_ == 0 && col_[1] == 0) wpc_ = -1; }
+    if ((pc == wpc_ || wpc_ == -1) && strstr(fn_name(fn), want_) != NULL) {
       int ss_, shown_ = 0;
       fprintf(stderr, "readdbg: %s pc %d .%s recv cls=%u nsites=%d\n", fn_name(fn), pc, nm, (unsigned)R->nd[recv].cls, bs_count(&R->nd[recv].pts));
       BS_FOR(ss_, &R->nd[recv].pts) if (site_is_ext(ss_) || bs_has(&R->esc, ss_) || shown_ < 4) { shown_++; fprintf(stderr, "readdbg:   site %d %s kind=%s ext=%d esc=%d\n", ss_, R->st[ss_].label, sk_names[R->st[ss_].kind], site_is_ext(ss_), bs_has(&R->esc, ss_)); }
@@ -769,7 +770,7 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
     nd_flow(dst, f);
     if (bs_count(&R->nd[recv].pts) > 0 || R->nd[recv].cls & K_UNK) {}
     /* a name no store ever gives stays an external read (builtins) */
-    if (R->fl[fl_find(-1, name, 0)].nwrites == 0) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
+    if (R->fl[fl_find(-1, name, 0)].nwrites == 0 && strcmp(nm, "bind") != 0)   /* `bind` of a function is a builtin the second run models */ { nd_cls(dst, K_UNK); nd_site(dst, 0); }
     return;
   }
   BS_FOR(s, &R->nd[recv].pts) {
@@ -777,8 +778,12 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
     int stack[64], sp = 0, found = 0, depth = 0, clean = 1;
     pts_work(1);
     if (site_is_ext(s) || bs_has(&R->esc, s)) {
-      nd_cls(dst, K_UNK);
-      nd_site(dst, 0);
+      /* a function's `call` / `apply` / `bind` is Function.prototype's: no store of the name is in the program, and an escaped function is read like any other (a unit that stores the name
+         through code the analysis cannot see is outside its claims, as for every name read from an escaped object whose stores are all seen) */
+      if (!(!site_is_ext(s) && R->st[s].kind == SK_FUNC && (g_bn_flags[name] & NF_CAB) && R->fl[fl_find(-1, name, 0)].nwrites == 0 && getenv("QJS_AOT_BUNDLE_NOFNBI") == NULL)) {
+        nd_cls(dst, K_UNK);
+        nd_site(dst, 0);
+      }
       if (site_is_ext(s)) continue;
     }
     if (R->st[s].kind == SK_ARR && (g_bn_flags[name] & NF_LENGTH)) { nd_cls(dst, K_INT); continue; }
@@ -1221,18 +1226,46 @@ static void mark_flags(int node, int f) {
   if (g_mark[node].cnt != c) { g_mark[node].cnt = c; g_mark[node].mask = f; } else g_mark[node].mask |= f;
 }
 
+static const Q2Insn *bn_def(const BInst *I, Q2ValueId v);
+/* the receiver of the call is the global Object, which the program never defines */
+static int recv_is_object_global(const BInst *I, const Q2Insn *in) {
+  const Q2Insn *d;
+  char gn[64];
+  if (in->nuse < 2) return 0;
+  d = bn_def(I, in->use[1]);
+  return d != NULL && d->rop == ROP_get_global && bn_atom(d, NULL, gn, sizeof(gn), 0) && strcmp(gn, "Object") == 0 && !g_gdef[bn_name("Object")];
+}
+
+static int callee_is_named(const BInst *I, const Q2Insn *in, const char *want) {
+  const Q2Insn *d;
+  char nm[64];
+  if (in->nuse < 1) return 0;
+  d = bn_def(I, in->use[0]);
+  return d != NULL && (d->rop == ROP_get_field2 || d->rop == ROP_get_field) && bn_atom(d, NULL, nm, sizeof(nm), 0) && strcmp(nm, want) == 0;
+}
+
 /* an unknown call: arguments reach unknown code */
 static void unknown_call(const BInst *I, const Q2Insn *in, int dst, int recv_node, int is_obj_arg_check) {
   int k, any = 0;
   (void)is_obj_arg_check;
+  if (!R->pts && callee_is_named(I, in, "bind")) {
+    /* `f.bind(...)` in the first run: the second run models it on the functions of the bundle, and escapes the arguments of any other `bind` */
+    if (dst >= 0) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
+    return;
+  }
   for (k = 0; k < in->win_n && in->win_val != NULL; k++) {
     int n = vnode(I, in->win_val[k]);
+    if (k == 0 && !R->pts && recv_is_object_global(I, in) && callee_is_named(I, in, "create")) continue;   /* Object.create(proto): the prototype is linked, not handed to unknown code */
     g_cur_why = "argument of an unknown call";
     esc_add(&R->nd[n].pts);
     if (bs_count(&R->nd[n].pts) > 0) any = 1;
     mark_flags(n, SF_UNKARG);
   }
-  if (recv_node >= 0) { escape_node(recv_node); mark_flags(recv_node, SF_UNKARG); if (bs_count(&R->nd[recv_node].pts) > 0) any = 1; }
+  if (recv_node >= 0 && ((R->pts && bs_count(&R->nd[recv_node].pts) == 1 && bs_has(&R->nd[recv_node].pts, S_OBJCTOR)) ||
+                         (!R->pts && recv_is_object_global(I, in)))) {
+    /* a static builtin of Object (assign, keys, freeze...) never uses its receiver: the constructor and its fields stay modelled */
+    any = 1;
+  } else if (recv_node >= 0) { escape_node(recv_node); mark_flags(recv_node, SF_UNKARG); if (bs_count(&R->nd[recv_node].pts) > 0) any = 1; }
   if (dst >= 0) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
   (void)any;
 }
@@ -1320,6 +1353,10 @@ static int g_diag_nocoerce;
 static int g_skip_elemchk;   /* DIAG_NOCOERCEELEM (a vkit knock-out): coerce_arg ignores computed-store content on the chain */
 static int g_this_site = -1; /* method dispatch: the one receiver this target is called on */
 
+/* A bound function (`f.bind(thisArg, a0, ...)`): a site of its own holding the target, the bound `this` and the bound arguments, called by link_target with them in front of the call's. */
+static int g_bound_nb[BN_MAXSITES];   /* the number of bound arguments of a bound site, +1 (0: not a bound site) */
+static int g_bound = -1;              /* the bound site whose target link_target is calling */
+static int bound_name(int k) { char b[16]; snprintf(b, sizeof(b), "#ba%d", k); return bn_name(b); }
 static void math_builtin_call(const BInst *I, const Q2Insn *in, int dst, const char *nm);
 static void link_target(const BInst *I, const Q2Insn *in, int s, int kind, int recv_node, int shift, int dst, int inloop, BCall *cs) {
   BSite *S = &R->st[s];
@@ -1347,6 +1384,8 @@ static void link_target(const BInst *I, const Q2Insn *in, int s, int kind, int r
             if (bs_add(&R->st[inst].proto, pp)) R->changed = 1;
       }
     }
+  } else if (g_bound >= 0) {
+    nd_flow(T->thisn, fnode(g_bound, bn_name("#bthis"), 1));
   } else if (shift > 0 && in->win_n >= 1 && in->win_val != NULL) {
     if (R->collect) ev_add(g_cur_inst, in->pc, -1, -1, -1, ti, &R->nd[vnode(I, in->win_val[0])].pts);
     nd_flow(T->thisn, vnode(I, in->win_val[0]));
@@ -1361,6 +1400,18 @@ static void link_target(const BInst *I, const Q2Insn *in, int s, int kind, int r
     mark_flags(recv_node, SF_THIS);
   } else {
     nd_cls(T->thisn, K_UNDEF);
+  }
+  if (g_bound >= 0) {
+    int nb = g_bound_nb[g_bound] - 1;
+    for (k = 0; k < 16; k++) {
+      int src = -1;
+      if (k < nb) src = fnode(g_bound, bound_name(k), 1);
+      else if (k - nb < in->win_n && in->win_val != NULL) src = vnode(I, in->win_val[k - nb]);
+      if (src >= 0) { nd_flow(T->parn[k < T->npar ? k : 16], src); if (k >= T->npar) nd_flow(T->extra[k], src); }
+      else if (k < T->npar) nd_cls(T->parn[k], K_UNDEF);
+    }
+    if (dst >= 0 && kind != 2) nd_flow(dst, T->retn);
+    return;
   }
   for (k = 0; k < 16; k++) {
     if (k + shift < in->win_n && in->win_val != NULL) {
@@ -1508,6 +1559,13 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
       }
     }
   }
+  if (getenv("QJS_AOT_BUNDLE_CALLUSE") != NULL && R->collect && R->pts && strcmp(fn_name(I->fn), getenv("QJS_AOT_BUNDLE_CALLUSE")) == 0 && kind == 2) {
+    int u_;
+    fprintf(stderr, "calluse: %s pc %d nuse=%d win_n=%d:", fn_name(I->fn), in->pc, in->nuse, in->win_n);
+    for (u_ = 0; u_ < in->nuse; u_++) { const Q2Insn *d_ = bn_def(I, in->use[u_]); char rn_[40] = "-"; if (d_) e_rop_name((uint16_t)d_->rop, rn_, sizeof(rn_)); fprintf(stderr, " u%d=v%d(r%d,%s,pc%d)", u_, (int)in->use[u_], g_bfn[I->fn].q.values[in->use[u_]].reg, rn_, d_ ? d_->pc : -1); }
+    for (u_ = 0; u_ < in->win_n && in->win_val; u_++) fprintf(stderr, " w%d=v%d", u_, (int)in->win_val[u_]);
+    fprintf(stderr, "\n");
+  }
   if (kind == 2 && in->nuse >= 1) {
     /* `super(...)`: the construct of the constructor `get_super` read runs on the object being constructed (the caller's `this`), not on a new one; the result is that object. A parent
        the bundle does not hold may return another object, so the object being constructed then escapes. */
@@ -1533,6 +1591,18 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
       if (R->collect && kind == 1 && recv_node >= 0) rcv_add(I->fn, in->pc, -1, 1);
       nknown++;
       link_target(I, in, s, kind, recv_node, 0, dst, inloop, cs);
+    } else if (S->kind == SK_OBJ && g_bound_nb[s] > 0) {
+      /* a bound function: its target runs with the bound this and arguments first */
+      int ts;
+      BS_FOR(ts, &R->nd[fnode(s, bn_name("#bt"), 1)].pts) {
+        if (R->st[ts].kind == SK_FUNC && R->st[ts].fn >= 0 && g_bfn[R->st[ts].fn].ok && !site_is_ext(ts) && kind != 2) {
+          nknown++;
+          g_bound = s;
+          link_target(I, in, ts, kind, recv_node, 0, dst, inloop, cs);
+          g_bound = -1;
+        } else unknown = 1;
+      }
+      if (bs_count(&R->nd[fnode(s, bn_name("#bt"), 1)].pts) == 0) unknown = 1;
     } else if (S->kind == SK_BUILTIN) {
       const char *bn = g_bn_names[S->fn];
       int rs;
@@ -1573,6 +1643,17 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
         if (cs) cs->thru = 1;
         if (R->collect) R->thru_calls++;
         builtins--; nknown++;
+      } else if (strcmp(bn, "bind") == 0 && strncmp(R->st[s].label, "Function.", 9) == 0 && recv_node >= 0 && in->win_n <= 8 && (in->win_n == 0 || in->win_val != NULL)) {
+        /* `f.bind(thisArg, a0, ...)` on a function of the bundle: a bound site; nothing reaches unknown code */
+        int ns = st_new(SK_OBJ, -4, I->fn, in->pc, I->ctx, ""), k;
+        if (R->st[ns].label[0] == 0) snprintf(R->st[ns].label, sizeof(R->st[ns].label), "bound@%s:%d", fn_name(I->fn), in->pc);
+        g_bound_nb[ns] = (in->win_n > 0 ? in->win_n - 1 : 0) + 1;
+        nd_site(dst, ns);
+        nd_flow(fnode(ns, bn_name("#bt"), 1), recv_node);
+        if (in->win_n > 0) nd_flow(fnode(ns, bn_name("#bthis"), 1), vnode(I, in->win_val[0])); else nd_cls(fnode(ns, bn_name("#bthis"), 1), K_UNDEF);
+        for (k = 1; k < in->win_n; k++) nd_flow(fnode(ns, bound_name(k - 1), 1), vnode(I, in->win_val[k]));
+        for (k = 0; k < in->win_n; k++) mark_flags(vnode(I, in->win_val[k]), SF_STORED);
+        mark_flags(recv_node, SF_STORED);
       } else if (strcmp(bn, "defineProperty") == 0) {
         builtin_define_property(I, in, dst);
       } else if (strcmp(bn, "create") == 0) {
@@ -1949,6 +2030,40 @@ static int literal_store_name(const BFn *F, int ii, Q2ValueId v) {
 }
 
 /* one instruction */
+static int getter_model_on(void) { static int on = -1; if (on < 0) on = getenv("QJS_AOT_BUNDLE_NOGETTER") == NULL; return on; }
+/* The getters a read of `name` on `recv` may run: for each receiver site, the functions kept under `get:name` on its prototype chain are called with the receiver as `this`, and their result is the read's. */
+static void link_getters(const BInst *I, const Q2Insn *in, int recv, int dst, int inloop, const char *nm) {
+  char gn[48];
+  int gname, s;
+  BCall *cs = NULL;
+  if (!getter_model_on() || !R->pts || dst < 0) return;
+  snprintf(gn, sizeof(gn), "get:%s", nm);
+  gname = bn_name(gn);
+  BS_FOR(s, &R->nd[recv].pts) {
+    BSet seen;
+    int stack[64], sp = 0, depth = 0;
+    if (site_is_ext(s)) continue;
+    memset(&seen, 0, sizeof(seen));
+    stack[sp++] = s;
+    bs_add(&seen, s);
+    while (sp > 0 && depth++ < 200) {
+      int c = stack[--sp], f, p, fs;
+      f = fl_find(c, gname, 0);
+      if (f >= 0) {
+        BS_FOR(fs, &R->nd[R->fl[f].node].pts) {
+          if (R->st[fs].kind != SK_FUNC) continue;
+          if (cs == NULL && R->collect) cs = note_call(I->fn, in->pc, in->rop, inloop, nm);
+          g_this_site = s;
+          link_target(I, in, fs, 1, recv, 0, dst, inloop, cs);
+          g_this_site = -1;
+          if (R->collect) { rcv_add(I->fn, in->pc, recv, 0); rt_add(I->fn, in->pc, s, R->st[fs].fn); }
+        }
+        break;
+      }
+      BS_FOR(p, &R->st[c].proto) if (!bs_has(&seen, p) && sp < 60) { bs_add(&seen, p); stack[sp++] = p; }
+    }
+  }
+}
 static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   const BFn *F = &g_bfn[I->fn];
   const Q2Insn *in = &F->q.insns[ii];
@@ -1958,7 +2073,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   int k, handled = 1;
   BFn *WF = &g_bfn[I->fn];
   int rdst = -1;   /* the register a defless fallback instruction writes: the redefined register that held no value before it */
-  if (in->ndef == 0 && in->rop == ROP_special_object) {
+  if (in->ndef == 0 && (in->rop == ROP_special_object || in->rop == ROP_get_private || in->rop == ROP_define_private || in->rop == ROP_super_get || in->rop == ROP_private_symbol)) {
     for (k = 0; k < in->nredef; k++)
       if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / 16)) rdst = vnode(I, in->redef_val[k]);
   }
@@ -2002,7 +2117,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     char want_[96]; int wpc_ = -1; char *col_;
     snprintf(want_, sizeof(want_), "%s", getenv("QJS_AOT_BUNDLE_RECVDBG"));
     col_ = strrchr(want_, ':');
-    if (col_) { *col_ = 0; wpc_ = atoi(col_ + 1); }
+    if (col_) { *col_ = 0; wpc_ = atoi(col_ + 1); if (wpc_ == 0 && col_[1] == 0) wpc_ = -1; }
     if (in->pc == wpc_ && strstr(fn_name(I->fn), want_) != NULL) {
       char sl_[400] = "-", cl_[128] = "-";
       int rn_ = vnode(I, in->use[0]);
@@ -2069,7 +2184,10 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
     case ROP_get_var_ref:
       if (CELLS_ON) {
         int cf, ia, ix;
-        if (in->narg >= 2 && vref_cell(I->fn, (int)in->arg[1].val, 0, &cf, &ia, &ix)) nd_flow(dst, cell_node(cf, ia, ix));
+        if (in->narg >= 2 && vref_cell(I->fn, (int)in->arg[1].val, 0, &cf, &ia, &ix)) {
+          nd_flow(dst, cell_node(cf, ia, ix));
+          if (R->collect && R->pts && getenv("QJS_AOT_BUNDLE_GVRDBG") != NULL && strcmp(fn_name(I->fn), getenv("QJS_AOT_BUNDLE_GVRDBG")) == 0) { char sl_[200] = "-"; set_str_fwd(R, &R->nd[cell_node(cf, ia, ix)].pts, sl_, sizeof(sl_), 4); fprintf(stderr, "gvr: %s pc %d slot %d -> cell fn %d arg %d idx %d cls=%u [%s]\n", fn_name(I->fn), in->pc, (int)in->arg[1].val, cf, ia, ix, R->nd[cell_node(cf, ia, ix)].cls, sl_); }
+        }
         else { nd_cls(dst, K_UNK); nd_site(dst, 0); }   /* a variable the tables do not resolve: unknown contents */
       } else nd_flow(dst, R->varref_node);
       break;
@@ -2200,6 +2318,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (!g_x_nodst2 && (in->rop == ROP_get_field2 || in->rop == ROP_get_field2_own) && dst2 >= 0) nd_flow(dst2, recv);   /* the receiver copy a method call takes as its `this` */
       read_field(dst, recv, bn_name(nm), I->fn, in->pc);
+      if (in->rop == ROP_get_field || in->rop == ROP_get_field_own) link_getters(I, in, recv, dst, inloop, nm);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), recv);
       mark_flags(recv, SF_RECV);
       break;
@@ -2217,6 +2336,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) { int fv_ = local_fwd(I, in, slot); nd_flow(dst2, fv_ >= 0 ? vnode(I, (Q2ValueId)fv_) : locnode(I, slot)); }   /* the object copy a method call takes as its `this` */
       read_field(dst, locnode(I, slot), bn_name(nm), I->fn, in->pc);
+      if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), locnode(I, slot));
       mark_flags(locnode(I, slot), SF_RECV);
       break;
     }
@@ -2224,6 +2344,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) nd_flow(dst2, argnode(I, (int)in->arg[1].val));
       read_field(dst, argnode(I, (int)in->arg[1].val), bn_name(nm), I->fn, in->pc);
+      if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), argnode(I, (int)in->arg[1].val));
       break;
     }
     case ROP_get_field_chain: case ROP_get_field_chain_own: {
@@ -2390,7 +2511,13 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         if (acc_kind != 0 && !g_x_noacc) {
           /* an accessor: reading or writing the property RUNS the function, from code the analysis cannot see: the function escapes and the slot is unknown */
           g_cur_why = "an accessor function";
-          escape_node(val);
+          if (acc_kind == 1 && getter_model_on() && R->pts) {
+            /* a getter is called from the reads of its name: the function is kept under `get:name` on the object it is defined on, and link_getters calls it from each read */
+            char gn_[48];
+            snprintf(gn_, sizeof(gn_), "get:%s", nm);
+            BS_FOR(s, &R->nd[tgt].pts) write_field(tgt, bn_name(gn_), val, I->fn, in->pc, blk);
+            mark_flags(val, SF_STORED);
+          } else escape_node(val);
           BS_FOR(s, &R->nd[tgt].pts) { int fn_ = fnode(s, bn_name(nm), 1); nd_cls(fn_, K_UNK); nd_site(fn_, 0); }
           if (R->collect) R->accessors++;
           if (dst >= 0) nd_flow(dst, tgt);
@@ -2403,6 +2530,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
             for (pp = R->st[s].own_head - 1; pp >= 0; pp = R->st[pp].own_next - 1) if (R->st[pp].kind == SK_PROTO && R->st[pp].owner == s) nd_site(fnode(pp, bn_name(nm), 1), 0);
           }
         }
+        if (R->pts) { int fs_; BS_FOR(fs_, &R->nd[val].pts) if (R->st[fs_].kind == SK_FUNC) nd_flow(fnode(fs_, bn_name("#home"), 1), tgt); }   /* a method's home object is the object it is defined on */
         if (dst >= 0) nd_flow(dst, tgt);
         mark_flags(val, SF_STORED);
       } else {
@@ -2478,6 +2606,16 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         if (!any_) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
         break;
       }
+      if (!noargs && kind_ == 4) {
+        /* the home object of the running method: what set_home_object recorded on this function's sites */
+        int q2_, any_ = 0;
+        nd_cls(dst, K_OBJ);
+        if (!R->pts) break;
+        for (q2_ = 1; q2_ < R->nst; q2_++)
+          if (R->st[q2_].kind == SK_FUNC && R->st[q2_].fn == I->fn) { nd_flow(dst, fnode(q2_, bn_name("#home"), 1)); any_ = 1; }
+        if (!any_) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
+        break;
+      }
       nd_cls(dst, K_UNK); nd_site(dst, 0); if (R->collect) R->special_args++;
       break;
     }
@@ -2543,6 +2681,43 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       break;
     }
     case ROP_local_uninit: case ROP_local_check: case ROP_local_check_init: case ROP_var_ref_check: case ROP_var_ref_check_init: case ROP_check_ctor: break;   /* checks and writes of a variable's slot: no register is written, the live registers carry their values on */
+    case ROP_private_symbol:
+      /* A private name: a symbol value only the private-field instructions take; the registers live across it keep their values. */
+      if (dst >= 0 && bn_atom(in, NULL, nm, sizeof(nm), 0)) {
+        /* one site per private name: the instructions that take it name their field by its description */
+        int ns = st_new(SK_OBJ, -5, I->fn, in->pc, I->ctx, "");
+        if (R->st[ns].label[0] == 0) snprintf(R->st[ns].label, sizeof(R->st[ns].label), "%s", nm);
+        nd_site(dst, ns);
+      } else if (dst >= 0) { nd_cls(dst, K_UNK); nd_site(dst, 0); }
+      break;
+    case ROP_get_private: case ROP_put_private: case ROP_define_private: {
+      /* The private fields of an object are properties named by the private name's description ("#private" when the name is not known). The IR lists a fallback's operands in
+         order, the destination register first: get_private d, obj, key (uses: d, obj, key); put_private obj, value, key; define_private d, obj, key, value. */
+      int get = in->rop == ROP_get_private, put = in->rop == ROP_put_private;
+      int need = get ? 3 : put ? 3 : 4, recv, valn = -1, keyn, pname = bn_name("#private");
+      if (in->nuse < need) { handled = 0; break; }
+      recv = vnode(I, in->use[put ? 0 : 1]);
+      keyn = vnode(I, in->use[2]);
+      if (!get) valn = vnode(I, in->use[put ? 1 : 3]);
+      if (in->rop == ROP_define_private && dst >= 0) nd_flow(dst, recv);
+      {
+        int ps_, cnt_ = 0, only_ = -1;
+        BS_FOR(ps_, &R->nd[keyn].pts) { cnt_++; only_ = ps_; }
+        if (cnt_ == 1 && R->st[only_].kind == SK_OBJ && R->st[only_].label[0] == '#' && R->st[only_].owner == -1) pname = bn_name(R->st[only_].label);
+      }
+      if (R->collect && R->pts && getenv("QJS_AOT_BUNDLE_PRIVDBG") != NULL) { char sl_[200] = "-"; set_str_fwd(R, &R->nd[keyn].pts, sl_, sizeof(sl_), 4); fprintf(stderr, "priv: %s pc %d rop %d key cls=%u [%s] -> %s\n", fn_name(I->fn), in->pc, (int)in->rop, R->nd[keyn].cls, sl_, g_bn_names[pname]); }
+      if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, pname);
+      if (get) read_field(dst, recv, pname, I->fn, in->pc);
+      else {
+        write_field(recv, pname, valn, I->fn, in->pc, blk);
+        mark_flags(valn, SF_STORED);
+        if (R->collect) WF->wn[pname >> 6] |= 1ull << (pname & 63);
+      }
+      if (R->collect && get) acc_add(I->fn, in->pc, 0, pname, recv);
+      if (R->collect && put) acc_add(I->fn, in->pc, 1, pname, recv);
+      mark_flags(recv, SF_RECV);
+      break;
+    }
     case ROP_close_local: break;   /* detaches a captured local's cell: no register changes, the redefined registers carry their values on */
     case ROP_get_super:
     {
@@ -2559,11 +2734,34 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
           if (site_is_ext(s2) || bs_has(&R->esc, s2) || (R->st[s2].kind != SK_FUNC && R->st[s2].kind != SK_PROTO) || bs_count(&R->st[s2].proto) == 0) { nd_cls(rn, K_UNK); nd_site(rn, 0); }
           else if (bs_or(&R->nd[rn].pts, &R->st[s2].proto)) R->changed = 1;
         }
-        if (bs_count(&R->nd[vnode(I, in->use[1])].pts) == 0 && (R->nd[vnode(I, in->use[1])].cls & K_UNK)) { nd_cls(rn, K_UNK); nd_site(rn, 0); }
+        if (R->pts && bs_count(&R->nd[vnode(I, in->use[1])].pts) == 0 && (R->nd[vnode(I, in->use[1])].cls & K_UNK)) { nd_cls(rn, K_UNK); nd_site(rn, 0); }
       }
     }
       break;
-    case ROP_set_home_object: break;   /* records the object a method's `super` looks through: no value moves and neither operand reaches other code */
+    case ROP_super_get: {
+      /* `super.name`: the property read on the super object, with the current object as the receiver. The result replaces the register the instruction writes (the first operand's).
+         A named key reads that field; accessors already leave their slots unknown. */
+      char key_[64];
+      int rr = -1, k2, done = 0;
+      if (in->nuse >= 4 && (int32_t)in->use[0] >= 0 && (int32_t)in->use[0] < F->q.nvalues) rr = F->q.values[in->use[0]].reg;
+      if (rr >= 0 && bn_const_name(I, in->use[3], key_, sizeof(key_)))
+        for (k2 = 0; k2 < in->nredef; k2++) {
+          if (in->redef_reg[k2] != rr) continue;
+          read_field(vnode(I, in->redef_val[k2]), vnode(I, in->use[2]), bn_name(key_), I->fn, in->pc);
+          mark_flags(vnode(I, in->use[2]), SF_RECV);
+          done = 1;
+        }
+      if (!done) handled = 0;
+      break;
+    }
+    case ROP_set_home_object: {
+      /* the object a method's `super` looks through is kept on the function's site, where the method's own special object reads it back */
+      int s3;
+      if (in->nuse >= 2 && R->pts)
+        BS_FOR(s3, &R->nd[vnode(I, in->use[0])].pts)
+          if (R->st[s3].kind == SK_FUNC) nd_flow(fnode(s3, bn_name("#home"), 1), vnode(I, in->use[1]));
+      break;
+    }   /* records the object a method's `super` looks through: no value moves and neither operand reaches other code */
     case ROP_with_get_ref_undef: if (R->collect) R->with_ops++; handled = 0; break;
     case ROP_delete: if (R->collect) R->delete_ops++; handled = 0; break;
     case ROP_copy_props: {
@@ -2587,11 +2785,11 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   if (handled) {
     /* a store to a global binding changes no register, but the IR gives the registers live after it new versions (see build.c): each is the value the register held before, so the
        flow continues through it. (Left empty, every later use of `this` or a local was an empty set: calls through them went unresolved and their targets looked unreachable.) */
-    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local ||
+    if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local || in->rop == ROP_private_symbol ||
                               in->rop == ROP_define_method || in->rop == ROP_define_method_computed || in->rop == ROP_local_uninit || in->rop == ROP_local_check ||
                               in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check || in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor ||
                               in->rop == ROP_set_home_object || in->rop == ROP_get_super || in->rop == ROP_define_field || (in->ndef == 0 && rdst >= 0) ||
-                              (in->rop == ROP_special_object && in->ndef == 0))) {
+                              (in->rop == ROP_special_object && in->ndef == 0) || in->rop == ROP_put_private)) {
       for (k = 0; k < in->nredef; k++) {
         if (in->rop == ROP_get_super && in->nuse >= 1 && (int32_t)in->use[0] >= 0 && in->redef_reg[k] == F->q.values[in->use[0]].reg) continue;   /* the register the instruction writes */
         if (rdst >= 0 && vnode(I, in->redef_val[k]) == rdst) continue;
@@ -2701,6 +2899,27 @@ static void apply_escapes(void) {
   while (changed && guard++ < 64) {
     changed = 0;
     BS_FOR(s, &R->esc) {
+      int bnd_ = R->st[s].kind == SK_OBJ && g_bound_nb[s] > 0 && getenv("QJS_AOT_BUNDLE_NOBOUNDESC") == NULL;   /* a bound function: unknown code can only call it */
+      if (bnd_) {
+        /* what unknown code does with a bound function is call it with arguments of its own after the bound ones: the target runs with the bound this and arguments, the arguments it is
+           called with are unknown, and its result reaches the caller. Nothing else of the bound function (its target, this, arguments) is reachable. */
+        int ts, k, nb = g_bound_nb[s] - 1;
+        BS_FOR(ts, &R->nd[fnode(s, bn_name("#bt"), 1)].pts) {
+          const BInst *T;
+          int ti;
+          if (R->st[ts].kind != SK_FUNC || R->st[ts].fn < 0 || !g_bfn[R->st[ts].fn].ok || site_is_ext(ts)) { g_cur_fn = -1; g_cur_pc = s; g_cur_why = "target of an escaped bound function"; esc_add(&R->nd[fnode(s, bn_name("#bt"), 1)].pts); continue; }
+          ti = inst_get(R->st[ts].fn, 0);
+          T = &R->in[ti];
+          if (!R->in[ti].live) { R->in[ti].live = 1; R->changed = 1; }
+          nd_flow(T->thisn, fnode(s, bn_name("#bthis"), 1));
+          for (k = 0; k < 17; k++) {
+            if (k < nb) { int src = fnode(s, bound_name(k), 1); nd_flow(T->parn[k], src); if (k < 16 && k >= T->npar) nd_flow(T->extra[k], src); }
+            else { nd_cls(T->parn[k], K_UNK); nd_site(T->parn[k], 0); if (k < 16) { nd_cls(T->extra[k], K_UNK); nd_site(T->extra[k], 0); } }
+          }
+          { int before = bs_count(&R->esc); g_cur_fn = -1; g_cur_pc = s; g_cur_why = "result of an escaped bound function"; esc_add(&R->nd[T->retn].pts); if (bs_count(&R->esc) != before) changed = 1; }
+        }
+        continue;
+      }
       if (R->pts) {
         for (f = R->st[s].fl_head - 1; f >= 0; f = R->fl[f].fl_next - 1) {
             g_cur_fn = -1; g_cur_pc = s; g_cur_why = "reachable from an escaped object";
@@ -3995,6 +4214,25 @@ int qjs_aot_bundle_cls_plain(unsigned cls) { return cls != 0 && !(cls & (K_STR |
 int qjs_aot_bundle_cls_object(unsigned cls) { return cls == K_OBJ; }
 
 /* The name of an atom, for the generated text. */
+/* the field a private-name instruction reads or writes, by the private name's description (the last run's) */
+static struct { const JSAotGenFunc *g; int pc, name; } g_privtab[8192];
+static int g_nprivtab;
+static void privtab_set(const JSAotGenFunc *g, int pc, int name) {
+  int i;
+  for (i = 0; i < g_nprivtab; i++) if (g_privtab[i].g == g && g_privtab[i].pc == pc) { g_privtab[i].name = name; return; }
+  if (g_nprivtab < 8192) { g_privtab[g_nprivtab].g = g; g_privtab[g_nprivtab].pc = pc; g_privtab[g_nprivtab].name = name; g_nprivtab++; }
+}
+int qjs_aot_bundle_private_name(const JSAotGenFunc *g, int pc, char *out, size_t cap) {
+  int i;
+  for (i = 0; i < g_nprivtab; i++)
+    if (g_privtab[i].g == g && g_privtab[i].pc == pc) {
+      const char *nm = g_bn_names[g_privtab[i].name];
+      if (nm[0] != '#' || strcmp(nm, "#private") == 0) return 0;
+      snprintf(out, cap, "%s", nm);
+      return 1;
+    }
+  return 0;
+}
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap) {
   size_t len;
   const char *nm;

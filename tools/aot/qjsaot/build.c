@@ -65,6 +65,7 @@ static uint32_t prof_to_q2(unsigned types) {
   return t;
 }
 
+void e_rop_name(uint16_t rop, char *out, size_t n);
 static int q2_ri(int off) {
   return off >> 4;
 }
@@ -1357,6 +1358,13 @@ static int q2_fallback_writes(const Q2Insn *in, int m) {
      written by the unwinder, which enters the handler in the generic body */
   if (in->rop == ROP_catch_enter || in->rop == ROP_finally_enter || in->rop == ROP_finally_leave)
     return 0;
+  /* the private-name instructions and `super.name` write their destination register and no other (a store writes none) */
+  if (in->rop == ROP_get_private || in->rop == ROP_define_private || in->rop == ROP_private_symbol || in->rop == ROP_super_get)
+    return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
+  if (in->rop == ROP_put_private) return 0;
+  /* `nip_catch` removes the catch entry and moves the returned value into its destination; the variable-slot ops write their one register */
+  if (in->rop == ROP_nip_catch || in->rop == ROP_get_local_s0 || in->rop == ROP_put_local_xfer_s0)
+    return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
   if (in->rop == ROP_iter_next && in->win_n >= 2)
     return m == in->win_reg || m == in->win_reg + 2 || m == in->win_reg + 3;
   if (in->rop == ROP_iter_start && in->win_n >= 1) return m == in->win_reg || m == in->win_reg + 1;
@@ -2401,6 +2409,85 @@ static int q2_apply_rewrites(
   return 0;
 }
 
+/* ---- variable slots as registers (the region's view of a function with try/catch) ----
+   A function's variable slots live in frame memory and its fused local ops (`get_local_field`, `binary_reg_loc`, `branch_cmp_loc_reg`, ...) name a slot, not a
+   value. For a region that expands such a function, each slot (and each argument a field is read from) is made a register of its own above the function's: the fused op
+   becomes the plain op on that register, in place (same pc, same size), so every analysis sees values. An exit writes these registers back to the slots. */
+static int g_q2_vr;
+int q2_vr_regs(const JSAotGenFunc *g, int *vbase, int *nvar, int *abase, int *nargs) {
+  *vbase = g->reg_count; *nvar = g->var_count; *abase = g->reg_count + g->var_count; *nargs = g->arg_count;
+  return g->reg_count + g->var_count + g->arg_count;
+}
+static void q2_vr_set(Q2Insn *in, int n, int kind, int64_t val) { in->arg[n].kind = (char)kind; in->arg[n].val = val; in->arg[n].off = -1; }
+static int q2_vr_binop(int sub) {
+  switch (sub) {
+    case REG_BIN_MUL: return ROP_mul; case REG_BIN_DIV: return ROP_div; case REG_BIN_MOD: return ROP_mod; case REG_BIN_ADD: return ROP_add;
+    case REG_BIN_SUB: return ROP_sub; case REG_BIN_SHL: return ROP_shl; case REG_BIN_SAR: return ROP_sar; case REG_BIN_SHR: return ROP_shr;
+    case REG_BIN_AND: return ROP_bitand; case REG_BIN_XOR: return ROP_bitxor; case REG_BIN_OR: return ROP_bitor; case REG_BIN_POW: return ROP_pow;
+    case REG_BIN_LT: return ROP_lt; case REG_BIN_LTE: return ROP_lte; case REG_BIN_GT: return ROP_gt; case REG_BIN_GTE: return ROP_gte;
+    case REG_BIN_EQ: return ROP_eq; case REG_BIN_NEQ: return ROP_neq; case REG_BIN_STRICT_EQ: return ROP_strict_eq; case REG_BIN_STRICT_NEQ: return ROP_strict_neq;
+    default: return -1;
+  }
+}
+/* 0 rewritten or untouched, -1 an op on a slot the rewrite does not model */
+static int q2_vr_rewrite(const JSAotGenFunc *g, Q2Insn *in) {
+  int vb = g->reg_count, ab = g->reg_count + g->var_count, rop = in->rop, K = -1;
+  Q2Arg a0 = in->arg[0], a1 = in->arg[1], a2 = in->arg[2], a3 = in->arg[3];
+#define VR(slot) ((int64_t)(vb + (slot)) * 16)
+#define AR(slot) ((int64_t)(ab + (slot)) * 16)
+  if (in->narg > 8) return -1;
+  switch (rop) {
+    case ROP_get_local: if (in->narg < 2 || a1.val < 0 || a1.val >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 1, 'r', VR(a1.val)); return 0;
+    case ROP_get_local_s0: case ROP_get_local_s1: case ROP_get_local_s2: case ROP_get_local_s3:
+      K = rop - ROP_get_local_s0; if (K >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 1, 'r', VR(K)); return 0;
+    case ROP_put_local: case ROP_put_local_xfer:
+      if (in->narg < 2 || a0.val < 0 || a0.val >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 0, 'r', VR(a0.val)); in->arg[1] = a1; return 0;
+    case ROP_put_local_s0: case ROP_put_local_s1: case ROP_put_local_s2: case ROP_put_local_s3:
+      K = rop - ROP_put_local_s0; if (K >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 0, 'r', VR(K)); in->arg[1] = a0; return 0;
+    case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
+      K = rop - ROP_put_local_xfer_s0; if (K >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 0, 'r', VR(K)); in->arg[1] = a0; return 0;
+    case ROP_get_local_field:
+      if (in->narg < 4 || a1.val < 0 || a1.val >= g->var_count) return -1; in->rop = ROP_get_field; q2_vr_set(in, 1, 'r', VR(a1.val)); return 0;
+    case ROP_get_arg_field:
+      if (in->narg < 4 || a1.val < 0 || a1.val >= g->arg_count) return -1; in->rop = ROP_get_field; q2_vr_set(in, 1, 'r', AR(a1.val)); return 0;
+    case ROP_get_local_field_0: case ROP_get_local_field_1: case ROP_get_local_field_2: case ROP_get_local_field_3:
+      K = rop - ROP_get_local_field_0; if (K >= g->var_count || in->narg < 3) return -1;
+      in->rop = ROP_get_field; in->narg = 4; q2_vr_set(in, 1, 'r', VR(K)); in->arg[2] = a1; in->arg[3] = a2; return 0;
+    case ROP_binary_reg_loc: case ROP_binary_loc_reg: case ROP_binary_loc_loc: {   /* d, sub, a|slot, b|slot */
+      int op = q2_vr_binop((int)a1.val), sl2 = rop != ROP_binary_reg_loc, sl3 = rop != ROP_binary_loc_reg;
+      if (in->narg < 4 || op < 0) return -1;
+      if (sl2 && (a2.val < 0 || a2.val >= g->var_count)) return -1;
+      if (sl3 && (a3.val < 0 || a3.val >= g->var_count)) return -1;
+      in->rop = (uint16_t)op; in->narg = 3;
+      if (sl2) q2_vr_set(in, 1, 'r', VR(a2.val)); else in->arg[1] = a2;
+      if (sl3) q2_vr_set(in, 2, 'r', VR(a3.val)); else in->arg[2] = a3;
+      return 0;
+    }
+    case ROP_branch_cmp_loc_reg:   /* sub, slot, reg, target */
+      if (in->narg < 4 || a1.val < 0 || a1.val >= g->var_count) return -1; in->rop = ROP_branch_cmp_reg_reg; q2_vr_set(in, 1, 'r', VR(a1.val)); return 0;
+    case ROP_branch_cmp_reg_loc:   /* sub, reg, slot, target */
+      if (in->narg < 4 || a2.val < 0 || a2.val >= g->var_count) return -1; in->rop = ROP_branch_cmp_reg_reg; q2_vr_set(in, 2, 'r', VR(a2.val)); return 0;
+    case ROP_branch_cmp_loc_loc:   /* sub, slot, slot, target */
+      if (in->narg < 4 || a1.val < 0 || a1.val >= g->var_count || a2.val < 0 || a2.val >= g->var_count) return -1;
+      in->rop = ROP_branch_cmp_reg_reg; q2_vr_set(in, 1, 'r', VR(a1.val)); q2_vr_set(in, 2, 'r', VR(a2.val)); return 0;
+    case ROP_local_uninit: case ROP_local_check: case ROP_local_check_init: case ROP_local_rmw_imm: case ROP_local_rmw_branch: case ROP_make_closure:
+    case ROP_close_local: case ROP_put_arg: case ROP_put_arg_xfer:
+      return -1;
+    default:
+      return 0;
+  }
+#undef VR
+#undef AR
+}
+
+int q2_build_vr(const JSAotGenFunc *g, Q2Func *f) {
+  int rc;
+  g_q2_vr = 1;
+  rc = q2_build_ex(g, NULL, 0, f);
+  g_q2_vr = 0;
+  return rc;
+}
+
 int q2_build(const JSAotGenFunc *g, Q2Func *f) { return q2_build_ex(g, NULL, 0, f); }
 
 int q2_build_ex(const JSAotGenFunc *g, const Q2Extra *ex, int nex, Q2Func *f) {
@@ -2431,6 +2518,7 @@ int q2_build_ea(
   f->g = g;
   f->nregs = g->reg_count;
   f->norig = g->reg_count;
+  if (g_q2_vr) f->nregs = g->reg_count + g->var_count + g->arg_count;
   for (i = 0; i < nex; i++)
     if (ex[i].newreg + 1 > f->nregs) f->nregs = ex[i].newreg + 1;
   /* each copied callee gets its own registers and one per parameter */
@@ -2479,9 +2567,24 @@ int q2_build_ea(
       in->arg[n].val = cur.arg[n].val;
       in->arg[n].off = cur.arg[n].off;
     }
+    if (g_q2_vr && q2_vr_rewrite(g, in) < 0) {
+      f->why = "an operation on a variable slot the register view does not model";
+      return -1;
+    }
     q2_decode_roles(g, in);
     f->ninsns++;
     i += cur.size;
+  }
+  if (getenv("QJS_AOT_DUMP_IR") != NULL && g->name != NULL && strcmp(getenv("QJS_AOT_DUMP_IR"), g->name) == 0) {
+    int q;
+    for (q = 0; q < f->ninsns; q++) {
+      char nm[48] = "?";
+      int k;
+      e_rop_name(f->insns[q].rop, nm, sizeof(nm));
+      fprintf(stderr, "ir %s pc %d %s", g->name, f->insns[q].pc, nm);
+      for (k = 0; k < f->insns[q].narg; k++) fprintf(stderr, " %c%lld", f->insns[q].arg[k].kind, (long long)f->insns[q].arg[k].val);
+      fprintf(stderr, "\n");
+    }
   }
   if (f->ninsns == 0) {
     f->why = "no instructions";

@@ -26,6 +26,8 @@
 void e_fatal(const char *what, const char *hex);
 void e_fatal_set_hex(const char *h);
 int e_fatal_taken(void);
+/* Nonzero while a function is emitted again with its callees left as calls (set after a refused first emission). */
+extern int e_plan_off;
 int e_body_stub_taken(void);
 void e_fatal_reset(void);
 int e_emit_body(FILE *f, const JSAotGenFunc *g, char hex[33]);

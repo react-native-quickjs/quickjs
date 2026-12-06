@@ -64,6 +64,11 @@
             case REG_UN_NEG: case REG_UN_INC: case REG_UN_DEC: case REG_UN_NOT: case REG_UN_PLUS: case REG_UN_TO_NUMERIC:
             case REG_UN_IS_UNDEFINED: case REG_UN_IS_NULL: case REG_UN_IS_UNDEFINED_OR_NULL: case REG_UN_LNOT:
             case REG_UN_TYPEOF_IS_UNDEFINED: case REG_UN_TYPEOF_IS_FUNCTION: break;
+            case REG_UN_TYPEOF:
+              if (e_builtin_atom_id("number") && e_builtin_atom_id("string") && e_builtin_atom_id("boolean") && e_builtin_atom_id("undefined") && e_builtin_atom_id("object") &&
+                  e_builtin_atom_id("function"))
+                break;
+              /* fall through */
             default:
               if (rg_cold(I, in)) { if (c->emit) fprintf(o, "        goto %s; /* unary: never executed in the profile */\n", xl); goto unary_done; }
               return rg_fail(c, "pc %d: unary sub-operation %d is not in the region subset", in->pc, sub);
@@ -104,6 +109,21 @@
                 fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) { double d_ = JS_VALUE_GET_FLOAT64(x_); %sv%d = d_ == 0 || d_ != d_ ? JS_TRUE : JS_FALSE; }\n", P, dv);
                 /* an object is truthy (no code runs) unless it is an HTMLDDA object, which leaves */
                 fprintf(o, "          else if (tg_ == JS_TAG_OBJECT && !Q2_HTMLDDA(ctx)) %sv%d = JS_FALSE; else goto %s; }\n", P, dv, xl);
+                break;
+              case REG_UN_TYPEOF:
+                /* `typeof x`: the name is a predefined atom, whose string the runtime never frees, so the result is borrowed. A number, a string, a boolean, undefined, null and an object are decided
+                   here (an object by its class, which runs nothing); a symbol, a bigint or anything else leaves before the instruction */
+                fprintf(o, "          uint32_t ta_;\n"
+                           "          if (tg_ == JS_TAG_INT || JS_TAG_IS_FLOAT64(tg_)) ta_ = %uu;\n"
+                           "          else if (tg_ == JS_TAG_STRING || tg_ == JS_TAG_STRING_ROPE) ta_ = %uu;\n"
+                           "          else if (tg_ == JS_TAG_OBJECT) { int k_ = qjs_aot_obj_typeof(ctx, x_); ta_ = k_ == 2 ? %uu : k_ == 1 ? %uu : %uu; }\n"
+                           "          else if (tg_ == JS_TAG_UNDEFINED) ta_ = %uu;\n"
+                           "          else if (tg_ == JS_TAG_NULL) ta_ = %uu;\n"
+                           "          else if (tg_ == JS_TAG_BOOL) ta_ = %uu;\n"
+                           "          else goto %s;\n"
+                           "          %sv%d = q2_atom_str(ctx, ta_); if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_UNINITIALIZED, 0)) goto %s; }\n",
+                        e_builtin_atom_id("number"), e_builtin_atom_id("string"), e_builtin_atom_id("function"), e_builtin_atom_id("object"), e_builtin_atom_id("undefined"),
+                        e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), xl, P, dv, P, dv, xl);
                 break;
               case REG_UN_TYPEOF_IS_UNDEFINED:
                 fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, xl);

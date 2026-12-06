@@ -36,7 +36,7 @@
             }
             break;
           }
-          if (I->wrap && in->rop == ROP_local_uninit) break;   /* a forwarding constructor's slot 1: an exit writes it from its resume pc */
+          if ((I->wrap && in->rop == ROP_local_uninit) || (I->dctor && (in->rop == ROP_local_uninit || in->rop == ROP_local_check_init))) break;   /* a forwarding constructor's slot 1: an exit writes it from its resume pc */
           e_rop_name((uint16_t)in->rop, nm, sizeof(nm));
           if (rg_cold(I, in)) {
             if (c->emit) fprintf(o, "        goto %s; /* %s: never executed in the profile */\n", xl, nm);

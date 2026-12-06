@@ -326,6 +326,9 @@ typedef struct {
   int multi;
   unsigned types; /* the PT_* set of the register, 0 when the record carries none */
 } ProfRes;
+/* The `ord` of a ProfRes that holds a `Y` record (a spread's source shape)
+   rather than a register the instruction wrote. */
+#define PROF_ORD_SPREAD 0x5350
 
 /* A `Q` record: the shape table. One entry per distinct shape any field site
    observed, with the prototype it belongs to and its ordered property list.
@@ -969,7 +972,7 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
     }
     if ((line[0] != 'F' && line[0] != 'L' && line[0] != 'R' && line[0] != 'C' &&
          line[0] != 'P' && line[0] != 'S' && line[0] != 'U' && line[0] != 'T' &&
-         line[0] != 'K' && line[0] != 'W' && line[0] != 'N' && line[0] != 'A') ||
+         line[0] != 'K' && line[0] != 'W' && line[0] != 'Y' && line[0] != 'N' && line[0] != 'A') ||
         line[1] != ' ')
       continue;
     if (hex_to_bytes16(line + 2, dg) < 0) continue;
@@ -1422,12 +1425,15 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
         ps->aadd += strtoull(pa + 5, NULL, 10);
         ps->aoth += strtoull(pt + 7, NULL, 10);
       }
-    } else if (line[0] == 'W') {
+    } else if (line[0] == 'W' || line[0] == 'Y') {
       /* W <hex> pc=<n> rshape=<id> rmulti=<0|1>: merged by pc; two records
-         that disagree on the shape count as several shapes. */
+         that disagree on the shape count as several shapes.
+         Y <hex> pc=<n> sshape=<id> smulti=<0|1> n=<count>: a spread's source
+         shape, kept as a result record of order PROF_ORD_SPREAD. */
+      const int spread = line[0] == 'Y';
       char *p = strstr(line + 2, "pc=");
-      char *q = strstr(line + 2, "rshape=");
-      char *m = strstr(line + 2, "rmulti=");
+      char *q = strstr(line + 2, spread ? "sshape=" : "rshape=");
+      char *m = strstr(line + 2, spread ? "smulti=" : "rmulti=");
       if (p && q && m) {
         int pc = (int)strtol(p + 3, NULL, 10);
         int sh = (int)strtol(q + 7, NULL, 10);
@@ -1436,7 +1442,7 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
         unsigned types = ty != NULL ? (unsigned)strtoul(ty + 6, NULL, 10) : 0;
         int k;
         const char *od = strstr(line + 2, "ord=");
-        int ord = od != NULL ? (int)strtol(od + 4, NULL, 10) : 0;
+        int ord = spread ? PROF_ORD_SPREAD : od != NULL ? (int)strtol(od + 4, NULL, 10) : 0;
         for (k = 0; k < e->nres; k++)
           if (e->res[k].pc == pc && e->res[k].ord == ord) break;
         if (k == e->nres) {
@@ -1851,6 +1857,18 @@ const ProfReg *qjs_aot_prof_regs(const uint8_t dg[16], int *n) {
    scaled back up; it is an estimate and is reported as one. */
 unsigned long long qjs_aot_prof_pc_count(const uint8_t dg[16], int pc);
 unsigned long long qjs_aot_prof_entries(const uint8_t dg[16]);
+/* The source shape (a Q id) of the spread at `pc` when the profile saw exactly
+   one, else -1. */
+int qjs_aot_prof_spread(const uint8_t dg[16], int pc);
+int qjs_aot_prof_spread(const uint8_t dg[16], int pc) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int k;
+  if (!e) return -1;
+  for (k = 0; k < e->nres; k++)
+    if (e->res[k].pc == pc && e->res[k].ord == PROF_ORD_SPREAD)
+      return e->res[k].multi ? -1 : e->res[k].shape;
+  return -1;
+}
 unsigned long long qjs_aot_prof_entries(const uint8_t dg[16]) {
   const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
   return e ? e->entries : 0;
@@ -2094,9 +2112,33 @@ int qjs_aot_prof_access_shapes(const uint8_t dg[16], int pc, int which, const ch
     out->hits[d] = ps->hits[k];
     out->n++;
   }
+  /* a receiver of the census that no cache fill recorded (a read the caches do not serve: the property is on no object of the chain) and whose shape lacks the field */
+  for (k = 0; k < ps->nr && !write && out->n < 4 && getenv("QJS_AOT_NOABSENT") == NULL; k++) {
+    const ProfShape *sh;
+    int d = out->n, seen = 0;
+    for (j = 0; j < ps->nshapes; j++) if (ps->shape[j] == ps->rshape[k]) seen = 1;
+    if (seen) continue;
+    sh = prof_shape_by_id((int)ps->rshape[k]);
+    if (sh == NULL || sh->proto != 1 || sh->isproto || sh->nprops != sh->nfields || sh->nfields > 32 || sh->nfields < 1) continue;
+    for (f = 0; f < sh->nfields; f++) {
+      if (sh->field[f] == NULL || strlen(sh->field[f]) >= 40 || sh->flags[f] != 7 || strcmp(sh->field[f], name) == 0) break;
+    }
+    if (f < sh->nfields) continue;
+    out->pk[d] = sh->pk;
+    out->proto[d] = sh->proto;
+    snprintf(out->digest[d], 33, "%s", sh->digest);
+    out->nf[d] = sh->nfields;
+    for (f = 0; f < sh->nfields; f++) snprintf(out->f[d][f], 40, "%s", sh->field[f]);
+    out->slot[d] = -1;
+    out->absent[d] = 1;
+    out->hits[d] = (unsigned)ps->rcount[k];
+    out->n++;
+  }
   /* hottest first: a stable insertion sort on hits */
   for (i = 1; i < out->n; i++) {
     for (j = i; j > 0 && out->hits[j] > out->hits[j - 1]; j--) {
+      int ab_ = out->absent[j];
+      out->absent[j] = out->absent[j - 1]; out->absent[j - 1] = ab_;
       unsigned long long pk_ = out->pk[j]; unsigned h_ = out->hits[j]; int nf_ = out->nf[j], sl_ = out->slot[j], pr_ = out->proto[j];
       char dg_[33], f_[32][40];
       memcpy(dg_, out->digest[j], 33); memcpy(f_, out->f[j], sizeof(f_));
@@ -3286,10 +3328,8 @@ static EmitBuf *g_inl_c_eb;
 static uint8_t *g_inl_c_leaf, *g_inl_c_ok, *g_inl_c_nx, *g_inl_c_lvl;
 static int *g_inl_c_rz;
 static uint8_t *g_inl_c_tl;
-/* The born-dead nursery: QJS_AOT_NURSERY=0 turns the young-cell forms off in a unit; the default is on. Young cells are made only by a fused
-   construct site (its `static Q2Fz fz_` cache), so a unit whose emitted bodies have none never sees a young cell and carries the ordinary
-   counted forms: every store and release would otherwise pay the young-cell test for nothing. The decision is taken when the unit's prologue
-   is written, once every body is out, and checked again after the bodies are written. */
+/* The young-cell forms: QJS_AOT_NURSERY=0 turns them off in a unit; the default is on. The interpreter and the built-ins make young cells
+   too, so a unit without the forms would have every young cell that reaches compiled code promoted first (the engine's formless mode). */
 static int g_nursery_decided = -1;
 static int e_bodies_have_fused_site(const EmitBuf *eb, const EmitBuf *inl, const char *sel, int n) {
   int i;
@@ -3299,12 +3339,14 @@ static int e_bodies_have_fused_site(const EmitBuf *eb, const EmitBuf *inl, const
     /* a region that makes class instances on the heap makes them as nursery cells (q2_new_from_shape_cap under Q2_REGION_YOUNG) */
     if (eb[i].buf && eb[i].len && getenv("QJS_AOT_REGION_NOYOUNG") == NULL && (memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_cap(ctx, rgc_s_", 33) != NULL || memmem(eb[i].buf, eb[i].len, "q2_new_from_shape_k(ctx, rgc_s_", 31) != NULL)) return 1;
     if (inl && inl[i].buf && inl[i].len && memmem(inl[i].buf, inl[i].len, "static Q2Fz fz_", 15) != NULL) return 1;
+    /* a compiled spread literal makes its object as a nursery cell (q2_spread_new) */
+    if (eb[i].buf && eb[i].len && memmem(eb[i].buf, eb[i].len, "q2_spread_new(ctx", 17) != NULL) return 1;
   }
   return 0;
 }
 static void e_nursery_decide(const EmitBuf *eb, const EmitBuf *inl, const char *sel, int n) {
   const char *e = getenv("QJS_AOT_NURSERY");
-  g_nursery_decided = e != NULL && *e == '1' ? 1 : (e == NULL || *e != '0') && e_bodies_have_fused_site(eb, inl, sel, n);
+  g_nursery_decided = e == NULL || *e != '0';
 }
 static int e_nursery(void) { return g_nursery_decided > 0; }
 static uint8_t *g_inl_nx; /* the inline body exits through aot_nx_ */
@@ -4166,6 +4208,21 @@ int qjsaot_driver_main(int argc, char **argv) {
       e_fatal_reset(); e_fatal_set_hex(hex);
       ninsn = e_emit_body(mf, &funcs[i], hex);
       fclose(mf);
+      /* A body whose inlined callees left a register without a value at an exit is emitted again with the callees as calls:
+         a refused function runs in the interpreter, which costs far more than the missing inlining. */
+      if (e_fatal_taken() && !e_plan_off && getenv("QJS_AOT_NORETRY") == NULL) {
+        free(eb[i].buf);
+        eb[i].buf = NULL;
+        eb[i].len = 0;
+        fprintf(stderr, "qjsaot: function %s emitted again without inlined callees\n", hex);
+        e_plan_off = 1;
+        e_fatal_reset(); e_fatal_set_hex(hex);
+        mf = open_memstream(&eb[i].buf, &eb[i].len);
+        if (!mf) { e_plan_off = 0; fails++; continue; }
+        ninsn = e_emit_body(mf, &funcs[i], hex);
+        fclose(mf);
+        e_plan_off = 0;
+      }
       /* QJS_AOT_FATAL_FN=<name or digest prefix>: refuse that function as an emitter's e_fatal does (a test of the refusal path) */
       {
         const char *ff = getenv("QJS_AOT_FATAL_FN");
@@ -4724,9 +4781,6 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define QJS_AOT_OFF_FNBC_CTOR_FUSED_OK %uu\n"
           "#define QJS_AOT_OFF_FNBC_INST_INLINE_CAP %uu\n"
           "#define QJS_AOT_OBJECT_CTOR_MASK %uu\n"
-          "#define QJS_AOT_PLAIN_BSI { %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu }\n"
-          "#define QJS_AOT_PLAIN_ACCT { %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu, %uu }\n"
-          "#define QJS_AOT_PLAIN_HDR { 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull, 0x%08x%08xull }\n"
           "#define QJS_AOT_OFF_OBJECT_FUNC_VAR_REFS %uu\n"
           "#define QJS_AOT_LIGHT_PREFIX_SLOTS %uu\n"
           "#define QJS_AOT_REGVM_FLAG_LIGHT %uu\n"
@@ -4816,10 +4870,6 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.off_rt_gc_obj_list, lay.off_fnbc_objlit_tab, lay.sizeof_objlit_tpl, lay.off_tpl_shape, lay.off_tpl_prop_count,
           lay.off_object_u, lay.plain_gcbyte, lay.js_obj_inline_props,
           lay.off_fnbc_ctor_final_shape, lay.off_fnbc_ctor_fn_shape, lay.off_fnbc_ctor_proto_slot, lay.off_fnbc_ctor_fused_ok, lay.off_fnbc_inst_inline_cap, lay.object_ctor_mask,
-          lay.plain_bsi[0], lay.plain_bsi[1], lay.plain_bsi[2], lay.plain_bsi[3], lay.plain_bsi[4], lay.plain_bsi[5], lay.plain_bsi[6], lay.plain_bsi[7], lay.plain_bsi[8],
-          lay.plain_acct[0], lay.plain_acct[1], lay.plain_acct[2], lay.plain_acct[3], lay.plain_acct[4], lay.plain_acct[5], lay.plain_acct[6], lay.plain_acct[7], lay.plain_acct[8],
-          lay.plain_hdr_hi[0], lay.plain_hdr_lo[0], lay.plain_hdr_hi[1], lay.plain_hdr_lo[1], lay.plain_hdr_hi[2], lay.plain_hdr_lo[2],
-          lay.plain_hdr_hi[3], lay.plain_hdr_lo[3], lay.plain_hdr_hi[4], lay.plain_hdr_lo[4], lay.plain_hdr_hi[5], lay.plain_hdr_lo[5], lay.plain_hdr_hi[6], lay.plain_hdr_lo[6], lay.plain_hdr_hi[7], lay.plain_hdr_lo[7], lay.plain_hdr_hi[8], lay.plain_hdr_lo[8],
           lay.off_object_func_var_refs, lay.light_prefix_slots,
           lay.regvm_flag_light, lay.regvm_flag_c_entry, lay.regvm_flag_stack,
           lay.regvm_flag_trivial_ret, lay.regvm_flag_same_realm,
@@ -4832,6 +4882,17 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.off_array_iter_obj, lay.off_array_iter_kind, lay.off_array_iter_idx,
           lay.array_iter_kind_value, lay.off_cfunc_cproto, lay.cfunc_cproto_iterator_next,
           lay.cfunc_cproto_generic_magic);
+      /* per inline capacity 0..31: the arena class, the accounting delta of a block, the first 8 bytes of the body */
+      {
+          int c_;
+          fputs("#define QJS_AOT_PLAIN_BSI {", lf);
+          for (c_ = 0; c_ < 32; c_++) fprintf(lf, "%s %uu", c_ ? "," : "", lay.plain_bsi[c_]);
+          fputs(" }\n#define QJS_AOT_PLAIN_ACCT {", lf);
+          for (c_ = 0; c_ < 32; c_++) fprintf(lf, "%s %uu", c_ ? "," : "", lay.plain_acct[c_]);
+          fputs(" }\n#define QJS_AOT_PLAIN_HDR {", lf);
+          for (c_ = 0; c_ < 32; c_++) fprintf(lf, "%s 0x%08x%08xull", c_ ? "," : "", lay.plain_hdr_hi[c_], lay.plain_hdr_lo[c_]);
+          fputs(" }\n", lf);
+      }
       fprintf(lf, "#define QJS_AOT_OFF_SHAPE_YSITE %uu\n", lay.off_shape_ysite);
       fprintf(lf, "#define QJS_AOT_OFF_RT_PUT_EPOCH %uu\n", lay.off_rt_put_epoch);
       fprintf(lf, "#define QJS_AOT_OFF_RT_FORIN_SHAPE %uu\n#define QJS_AOT_OFF_RT_FORIN_KEY %uu\n#define QJS_AOT_OFF_RT_FORIN_IDX %uu\n",
@@ -4997,6 +5058,22 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline void *q2_b(JSRegRun *f)\n"
         "{\n"
         "  return *(void **)((unsigned char *)f + QJS_AOT_OFF_REGRUN_B);\n"
+        "}\n\n"
+        /* The running function's bytecode; a frameless or inlined body has no frame record and reads it from its function object. */
+        "#define q2_fbc(f_) q2_b(f_)\n\n"
+        /* Strict equality of two values that are each null, undefined, a boolean or an object: equal tags, and the pointer or the boolean. */
+        "static inline int q2_strict_simple(JSValue v)\n"
+        "{\n"
+        "  int t = JS_VALUE_GET_TAG(v);\n"
+        "  return t == JS_TAG_NULL || t == JS_TAG_UNDEFINED || t == JS_TAG_BOOL || t == JS_TAG_OBJECT;\n"
+        "}\n\n"
+        "static inline int q2_strict_same(JSValue a, JSValue b)\n"
+        "{\n"
+        "  int t = JS_VALUE_GET_TAG(a);\n"
+        "  if (t != JS_VALUE_GET_TAG(b)) return 0;\n"
+        "  if (t == JS_TAG_OBJECT) return JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);\n"
+        "  if (t == JS_TAG_BOOL) return JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b);\n"
+        "  return 1;\n"
         "}\n\n"
         /* The number of PIC sites in the running function: the stride between a
            site's caching ways. Read from the bytecode rather than baked into
@@ -6871,6 +6948,135 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (__builtin_expect(*cache == NULL, 0)) *cache = qjs_aot_array_builtin_fn(which);\n"
         "  return *(const void *const *)(p + QJS_AOT_OFF_CFUNC_C_FUNCTION) == *cache;\n"
         "}\n"
+        /* A builtin that shares its C function with others and tells them apart by magic (Array.prototype.every/some/forEach/map/filter) */
+        "static const void *e_arrevery_fn;\n"
+        "static inline __attribute__((always_inline)) int q2_builtin_is_m(JSValue callee, const void **cache, int which, int magic)\n"
+        "{\n"
+        "  const unsigned char *p;\n"
+        "  if (JS_VALUE_GET_TAG(callee) != JS_TAG_OBJECT) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(callee);\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_C_FUNCTION ||\n"
+        "      p[QJS_AOT_OFF_CFUNC_CPROTO] != QJS_AOT_CFUNC_CPROTO_GENERIC_MAGIC ||\n"
+        "      *(const int16_t *)(p + QJS_AOT_OFF_CFUNC_MAGIC) != magic)\n"
+        "    return 0;\n"
+        "  if (__builtin_expect(*cache == NULL, 0)) *cache = qjs_aot_array_builtin_fn(which);\n"
+        "  return *(const void *const *)(p + QJS_AOT_OFF_CFUNC_C_FUNCTION) == *cache;\n"
+        "}\n"
+        /* Array.prototype.every/some/forEach/map/filter (`special` 0..4, the builtin's magic) with a callback the unit compiled (`ent`, its native
+           entry; `ident`, the entry its function objects carry): the engine's own setup (length, callback check, species result), then each element
+           of a fast generic array below its count passed to the callback by a direct call. Anything else -- a slow, holey or packed array, an index
+           past the count, an interrupt poll -- runs the engine's own loop from that index with the result so far. 0 when the call is not this
+           builtin with this callback (nothing has run; the caller makes the call), 1 with the result in *out, -1 on an exception. */
+        "#define Q2_DUPC(c_, v_) (JS_VALUE_HAS_REF_COUNT(v_) ? JS_DupValue(c_, v_) : (v_))\n"
+        "#define Q2_FREEC(c_, v_) do { if (JS_VALUE_HAS_REF_COUNT(v_)) JS_FreeValue(c_, v_); } while (0)\n"
+        "static inline __attribute__((always_inline)) int q2_call_entry(JSValue fnv, const void *entry);\n"
+        "typedef JSValue (*q2_ent_t)(JSContext *, JSRegRun *, JSObject *, JSValue, JSValue *, int);\n"
+        "static inline __attribute__((always_inline)) int q2_arr_cb_i(JSContext *ctx, JSRegRun *f, int special, JSValue callee, JSValue arr,\n"
+        "                                                           JSValue *args, int argc, q2_ent_t ent, const void *ident, JSValue *out)\n"
+        "{\n"
+        "  JSValue obj, ret, func, thisv, r;\n"
+        "  int64_t len, k, n = 0;\n  int isarr_;\n"
+        "  uint32_t pq_ = Q2_POLL_BATCH;\n"
+        "  if (argc < 1 || !q2_builtin_is_m(callee, &e_arrevery_fn, 3, special) || !q2_call_entry(args[0], ident)) return 0;\n"
+        "  func = args[0];\n"
+        "  thisv = argc > 1 ? args[1] : JS_UNDEFINED;\n"
+        "  obj = qjs_aot_array_cb_begin(ctx, special, arr, argc, args, &len, &ret);\n"
+        "  if (__builtin_expect(JS_IsException(obj), 0)) return -1;\n"
+        "  isarr_ = JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(obj) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY;\n"
+"  for (k = 0; k < len; k++) {\n"
+        "    const unsigned char *p = (const unsigned char *)JS_VALUE_GET_PTR(obj);\n"
+        "    JSValue v, a3[3];\n"
+        "    if (__builtin_expect(!isarr_ ||\n"
+        "        !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(p) ||\n"
+        "        k >= (int64_t)*(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) || k > 0x7fffffff, 0))\n"
+        "      goto slow;\n"
+        "    if (Q2_POLL_HITB(ctx, pq_)) goto slow;\n"
+        "    v = Q2_DUPC(ctx, (*(JSValue *const *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[k]);\n"
+        "    qjs_aot_vcopy(&a3[0], v);\n"
+        "    a3[1] = JS_MKVAL(JS_TAG_INT, (int32_t)k);\n"
+        "    qjs_aot_vcopy(&a3[2], obj);\n"
+        "    [[clang::always_inline]] r = ent(ctx, f, (JSObject *)JS_VALUE_GET_PTR(func), thisv, a3, 3);\n"
+        "    if (__builtin_expect(JS_IsException(r), 0)) { Q2_FREEC(ctx, v); goto exc; }\n"
+        "    switch (special) {\n"
+        "    case 0: case 1: {\n"
+        "      int b = JS_VALUE_GET_TAG(r) == JS_TAG_BOOL ? JS_VALUE_GET_INT(r) != 0 : JS_ToBool(ctx, r);\n"
+        "      Q2_FREEC(ctx, r);\n"
+        "      Q2_FREEC(ctx, v);\n"
+        "      if (b != (special == 0)) { ret = JS_MKVAL(JS_TAG_BOOL, special == 1); goto done; }\n"
+        "      break; }\n"
+        "    case 2:\n"
+        "      Q2_FREEC(ctx, r);\n"
+        "      Q2_FREEC(ctx, v);\n"
+        "      break;\n"
+        "    case 3:\n"
+        "      Q2_FREEC(ctx, v);\n"
+        "      if (qjs_aot_array_cb_put(ctx, ret, k, r) < 0) goto exc;\n"
+        "      break;\n"
+        "    default: {\n"
+        "      int b = JS_VALUE_GET_TAG(r) == JS_TAG_BOOL ? JS_VALUE_GET_INT(r) != 0 : JS_ToBool(ctx, r);\n"
+        "      Q2_FREEC(ctx, r);\n"
+        "      if (b) { if (qjs_aot_array_cb_put(ctx, ret, n, v) < 0) goto exc; n++; }\n"
+        "      else Q2_FREEC(ctx, v);\n"
+        "      break; }\n"
+        "    }\n"
+        "  }\n"
+        " done:\n"
+        "  Q2_FREEC(ctx, obj);\n"
+        "  *out = ret;\n"
+        "  return 1;\n"
+        " slow:\n"
+        "  r = qjs_aot_array_cb_resume(ctx, obj, func, thisv, special, ret, k, n, len);\n"
+        "  if (__builtin_expect(JS_IsException(r), 0)) return -1;\n"
+        "  *out = r;\n"
+        "  return 1;\n"
+        " exc:\n"
+        "  Q2_FREEC(ctx, ret);\n"
+        "  Q2_FREEC(ctx, obj);\n"
+        "  return -1;\n"
+        "}\n"
+        /* Array.prototype.reduce/reduceRight (`special` 0/1) with a compiled callback, as q2_arr_cb: the engine's setup (which finds the first
+           accumulator), elements of a fast generic array passed to the callback directly, the engine's own loop from any element it does not handle. */
+        "static const void *e_arrreduce_fn;\n"
+        "static inline __attribute__((always_inline)) int q2_arr_reduce_i(JSContext *ctx, JSRegRun *f, int special, JSValue callee, JSValue arr,\n"
+        "                                                               JSValue *args, int argc, q2_ent_t ent, const void *ident, JSValue *out)\n"
+        "{\n"
+        "  JSValue obj, acc, func, r;\n"
+        "  int64_t len, k, k1;\n  int isarr_;\n"
+        "  uint32_t pq_ = Q2_POLL_BATCH;\n"
+        "  if (argc < 1 || !q2_builtin_is_m(callee, &e_arrreduce_fn, 4, special) || !q2_call_entry(args[0], ident)) return 0;\n"
+        "  func = args[0];\n"
+        "  obj = qjs_aot_array_reduce_begin(ctx, special, arr, argc, args, &len, &acc, &k);\n"
+        "  if (__builtin_expect(JS_IsException(obj), 0)) return -1;\n"
+        "  isarr_ = JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT && *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(obj) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY;\n"
+"  for (; k < len; k++) {\n"
+        "    const unsigned char *p = (const unsigned char *)JS_VALUE_GET_PTR(obj);\n"
+        "    JSValue v, a4[4];\n"
+        "    k1 = special ? len - k - 1 : k;\n"
+        "    if (__builtin_expect(!isarr_ ||\n"
+        "        !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(p) ||\n"
+        "        k1 >= (int64_t)*(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) || k1 > 0x7fffffff, 0))\n"
+        "      goto slow;\n"
+        "    if (Q2_POLL_HITB(ctx, pq_)) goto slow;\n"
+        "    v = Q2_DUPC(ctx, (*(JSValue *const *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[k1]);\n"
+        "    qjs_aot_vcopy(&a4[0], acc);\n"
+        "    qjs_aot_vcopy(&a4[1], v);\n"
+        "    a4[2] = JS_MKVAL(JS_TAG_INT, (int32_t)k1);\n"
+        "    qjs_aot_vcopy(&a4[3], obj);\n"
+        "    [[clang::always_inline]] r = ent(ctx, f, (JSObject *)JS_VALUE_GET_PTR(func), JS_UNDEFINED, a4, 4);\n"
+        "    Q2_FREEC(ctx, v);\n"
+        "    if (__builtin_expect(JS_IsException(r), 0)) { Q2_FREEC(ctx, acc); Q2_FREEC(ctx, obj); return -1; }\n"
+        "    Q2_FREEC(ctx, acc);\n"
+        "    acc = r;\n"
+        "  }\n"
+        "  Q2_FREEC(ctx, obj);\n"
+        "  *out = acc;\n"
+        "  return 1;\n"
+        " slow:\n"
+        "  r = qjs_aot_array_reduce_resume(ctx, obj, func, special, acc, k, len);\n"
+        "  if (__builtin_expect(JS_IsException(r), 0)) return -1;\n"
+        "  *out = r;\n"
+        "  return 1;\n"
+        "}\n"
         /* Function.prototype.apply: the builtin's function object (class C function, generic-magic entry with magic 0, the engine's own pointer) */
         "static const void *e_fnapply_fn;\n"
         "static inline __attribute__((always_inline)) int q2_is_fn_apply(JSValue callee)\n"
@@ -7000,6 +7206,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{\n"
         "  return *(JSValue **)((unsigned char *)f +\n"
         "                       QJS_AOT_OFF_REGRUN_VAR_BUF);\n"
+        "}\n\n"
+        /* A store to a variable slot: when neither the old value nor the new one is a reference, a plain store (the engine's put also frees the old value and takes a reference to the new). */
+        "static inline __attribute__((always_inline)) void q2_put_local(JSContext *ctx, JSValue *vb, int slot, JSValue v)\n"
+        "{\n"
+        "  if (__builtin_expect(!JS_VALUE_HAS_REF_COUNT(vb[slot]) && !JS_VALUE_HAS_REF_COUNT(v), 1)) vb[slot] = v;\n"
+        "  else qjs_aot_put_local(ctx, vb, slot, v);\n"
         "}\n\n"
         "static inline JSValue *q2_arg_buf(JSRegRun *f)\n"
         "{\n"
@@ -7458,6 +7670,12 @@ int qjsaot_driver_main(int argc, char **argv) {
        count; a store into a young cell neither takes nor drops a count, and a counted reference to one is noted as a root. With the nursery off the
        macros below collapse to the ordinary counted forms. */
     e_nursery_decide(eb, g_inl_eb, sel, nfuncs);
+    {
+      /* the compiled spread literals' engine records and learned final shapes (qjs_aot_spread_shape) */
+      extern int g_e_spread_sites;
+      fprintf(f, "static void *q2_sp_site[%d], *q2_sp_fin[%d];\n", g_e_spread_sites > 0 ? g_e_spread_sites : 1,
+              g_e_spread_sites > 0 ? g_e_spread_sites : 1);
+    }
     if (e_nursery())
       fputs(
           "extern unsigned long long qjs_y_ep48;\n"
@@ -7644,9 +7862,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         f,
         "extern void qjs_aot_dbg_note(int k);\n"
         "#ifdef Q2_OA_DEBUG\n#define q2_oa_note(k) qjs_aot_dbg_note(k)\n#else\n#define q2_oa_note(k) ((void)0)\n#endif\n"
-        "static const unsigned q2_plain_bsi[9] = QJS_AOT_PLAIN_BSI;\n"
-        "static const unsigned q2_plain_acct[9] = QJS_AOT_PLAIN_ACCT;\n"
-        "static const unsigned long long q2_plain_hdr[9] = QJS_AOT_PLAIN_HDR;\n"
+        "static const unsigned q2_plain_bsi[32] = QJS_AOT_PLAIN_BSI;\n"
+        "static const unsigned q2_plain_acct[32] = QJS_AOT_PLAIN_ACCT;\n"
+        "static const unsigned long long q2_plain_hdr[32] = QJS_AOT_PLAIN_HDR;\n"
         "static inline __attribute__((always_inline)) unsigned char *q2_alloc_plain(JSContext *ctx, const void *sh, unsigned cap)\n"
         "{\n"
         "#ifdef Q2_STRESS\n  (void)ctx; (void)sh; (void)cap; return 0;\n#endif\n"
@@ -7682,6 +7900,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  return p;\n"
         "}\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "static inline __attribute__((always_inline)) unsigned char *q2_yalloc(JSContext *ctx, const unsigned char *sh, unsigned room);\n"
+        "#endif\n"
         "static inline __attribute__((always_inline)) int q2_obj_template(JSContext *ctx, struct JSFunctionBytecode *cb, int idx, JSValue *out)\n"
         "{\n"
         "  const unsigned char *tpl = *(const unsigned char *const *)((const unsigned char *)cb + QJS_AOT_OFF_FNBC_OBJLIT_TAB) +\n"
@@ -7689,10 +7910,16 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  const unsigned char *sh = *(const unsigned char *const *)(tpl + QJS_AOT_OFF_TPL_SHAPE);\n"
         "  if (__builtin_expect(sh != 0, 1)) {\n"
         "    unsigned cap = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
-        "    if (__builtin_expect(cap - 1u < 8u &&\n"
+        "    if (__builtin_expect(cap - 1u < 31u &&\n"
         "          *(const void *const *)(sh + QJS_AOT_OFF_JSSHAPE_PROTO) ==\n"
         "          *(const void *const *)(*(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_CLASS_PROTO) + QJS_AOT_CLASS_OBJECT * 16), 1)) {\n"
-        "      unsigned char *p = q2_alloc_plain(ctx, sh, cap);\n"
+        "      unsigned char *p = 0;\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "      /* a literal is a nursery cell unless its site is pretenured or the nursery declines */\n"
+        "      p = q2_yalloc(ctx, sh, cap);\n"
+        "      if (__builtin_expect(p == 0, 0))\n"
+        "#endif\n"
+        "      p = q2_alloc_plain(ctx, sh, cap);\n"
         "      /* the cache a collection emptied, refilled from the arenas a batch at a time */\n"
         "      if (__builtin_expect(p == 0, 0) && q2_plain_bsi[cap] != 0xffu && qjs_aot_blk_refill(ctx, q2_plain_bsi[cap]))\n"
         "        p = q2_alloc_plain(ctx, sh, cap);\n"
@@ -7708,11 +7935,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  q2_oa_note(3);\n  return qjs_aot_object_template_b(ctx, cb, idx, out);\n"
         "}\n"
         "#ifdef Q2_REGION_YOUNG\n"
-        "/* a nursery cell of `room` fields (1..8) in shape sh, the fields not written: no shape reference, uncounted fields; 0 when the site is pretenured or the nursery\n"
+        "/* a nursery cell of `room` fields (1..31) in shape sh, the fields not written: no shape reference, uncounted fields; 0 when the site is pretenured or the nursery\n"
         "   declines (the caller takes the cache block) */\n"
         "static inline __attribute__((always_inline)) unsigned char *q2_yalloc(JSContext *ctx, const unsigned char *sh, unsigned room)\n"
         "{\n"
-        "  unsigned yc_ = room <= 4u ? room : room + 11u;   /* the engine's classes: 0..4 objects, 5..12 arrays, 16..19 instances of 5..8 fields */\n"
+        "  /* the engine's classes (y_plain_cls): 0..4 objects, 5..12 arrays, 16..19 objects of 5..8 fields, 20..23 objects rounded up to 12, 16, 24, 31 */\n"
+        "  unsigned yc_ = room <= 4u ? room : room <= 8u ? room + 11u : room <= 12u ? 20u : room <= 16u ? 21u : room <= 24u ? 22u : 23u;\n"
         "  QjsYCls *yk_ = &qjs_ycls[yc_];\n"
         "  unsigned si_ = *(const unsigned short *)(sh + QJS_AOT_OFF_SHAPE_YSITE);\n"
         "  QjsYSite *ys_;\n"
@@ -7722,6 +7950,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (__builtin_expect(ys_->pre, 0) && (++ys_->tick & 63)) return 0;\n"
         "  /* the nursery is process-wide: a cell is carved only by its owner runtime */\n"
         "  if (__builtin_expect(qjs_y_rt != *(void **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT), 0) && !qjs_y_claim(ctx)) return 0;\n"
+        "  room = room <= 8u ? room : room <= 12u ? 12u : room <= 16u ? 16u : room <= 24u ? 24u : 31u;\n"
         "  if (__builtin_expect((uintptr_t)yk_->bump + yk_->stride > (uintptr_t)yk_->end, 0) && !qjs_y_refill(ctx, yc_, q2_plain_bsi[room], QJS_AOT_PLAIN_GCBYTE)) return 0;\n"
         "  p = yk_->bump + 8;\n"
         "  yk_->bump += yk_->stride;\n"
@@ -7783,6 +8012,20 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  return q2_new_from_shape_cap(ctx, shape, cap);\n"
         "}\n"
+        "/* a compiled spread literal: an object of the learned final shape (a nursery cell when the unit has them), the source's ns values in its\n"
+        "   leading slots and undefined in the rest; a young cell takes no count on them, an old object one each */\n"
+        "static __attribute__((noinline)) JSValue q2_spread_new(JSContext *ctx, void *fsh, JSValue src, unsigned ns)\n"
+        "{\n"
+        "  unsigned n = (unsigned)*(const int *)((const unsigned char *)fsh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT), i;\n"
+        "  JSValue o = q2_new_from_shape_cap(ctx, fsh, n);\n"
+        "  JSValue *d, *s;\n"
+        "  if (__builtin_expect(JS_IsException(o), 0)) return o;\n"
+        "  d = *(JSValue **)((unsigned char *)JS_VALUE_GET_PTR(o) + QJS_AOT_OFF_JSOBJECT_PROP);\n"
+        "  s = *(JSValue **)((unsigned char *)JS_VALUE_GET_PTR(src) + QJS_AOT_OFF_JSOBJECT_PROP);\n"
+        "  { Q2YD_R(o);\n"
+        "    for (i = 0; i < ns; i++) { JSValue v = s[i]; Q2Y_DUP(v); d[i] = v; } }\n"
+        "  return o;\n"
+        "}\n"
         "");
     /* The cache-block (old-form) constructor fill, for builds with the nursery: the nursery's refusal (paused window, class not ready, region exhausted) goes
        through it inline instead of the engine's out-of-line constructor. Counted references: a moved argument keeps its count, a copied one gains one; either may be a nursery cell, which
@@ -7810,9 +8053,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) JSValue q2_fill_new(JSContext *ctx, const unsigned char *sh, unsigned cap, JSValue *argv, int na,\n"
         "                                                             const uint32_t *fm, uint32_t steal)\n"
         "{\n"
-        "  if (__builtin_expect(cap - 1u < QJS_AOT_OBJ_INLINE_PROPS, 1)) {\n"
+        "  if (__builtin_expect(cap - 1u < 31u, 1)) {\n"
         "    unsigned bsi_;\n"
-        "    QjsYCls *yk_ = &qjs_ycls[cap];\n"
+        /* the engine's young classes (y_plain_cls): 0..4 as is, 5..8 at 16..19, larger caps rounded up to 12, 16, 24, 31 at 20..23 */
+        "    unsigned yc_ = cap <= 4u ? cap : cap <= 8u ? cap + 11u : cap <= 12u ? 20u : cap <= 16u ? 21u : cap <= 24u ? 22u : 23u;\n"
+        "    unsigned rc_ = cap <= 8u ? cap : cap <= 12u ? 12u : cap <= 16u ? 16u : cap <= 24u ? 24u : 31u;\n"
+        "    QjsYCls *yk_ = &qjs_ycls[yc_];\n"
         "    unsigned si_ = *(const unsigned short *)(sh + QJS_AOT_OFF_SHAPE_YSITE);\n"
         "    QjsYSite *ys_;\n"
         "    if (__builtin_expect(si_ == 0, 0)) si_ = qjs_y_site_assign((void *)sh);\n"
@@ -7820,7 +8066,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    if (__builtin_expect(ys_->pre, 0) && (++ys_->tick & 63)) goto y_old;\n"
         "    if (__builtin_expect(qjs_y_rt != *(void **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT), 0) && !qjs_y_claim(ctx)) goto y_old;\n"
         "    if (__builtin_expect((uintptr_t)yk_->bump + yk_->stride > (uintptr_t)yk_->end, 0)) {\n"
-        "      bsi_ = q2_plain_bsi[cap]; if (!qjs_y_refill(ctx, cap, bsi_, QJS_AOT_PLAIN_GCBYTE)) goto y_old;\n"
+        "      bsi_ = q2_plain_bsi[rc_]; if (!qjs_y_refill(ctx, yc_, bsi_, QJS_AOT_PLAIN_GCBYTE)) goto y_old;\n"
         "    }\n"
         "    {\n"
         "      unsigned char *p = yk_->bump + 8;\n"
@@ -7830,7 +8076,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      *(unsigned long long *)(p - 8) = yk_->hdrw;\n"
         "      ys_->made++;\n"
         "      *(unsigned *)p = si_;\n"
-        "      *(unsigned long long *)(p + QJS_AOT_OFF_JSOBJECT_FLAGS_BYTE) = q2_plain_hdr[cap] | ((0x80ull << 40) | qjs_y_ep48);\n"
+        "      *(unsigned long long *)(p + QJS_AOT_OFF_JSOBJECT_FLAGS_BYTE) = q2_plain_hdr[rc_] | ((0x80ull << 40) | qjs_y_ep48);\n"
         "      *(const void **)(p + QJS_AOT_OFF_JSOBJECT_SHAPE) = sh;\n"
         "      *(unsigned char **)(p + QJS_AOT_OFF_JSOBJECT_PROP) = p + QJS_AOT_OFF_OBJECT_U;\n"
         "      *(void **)(p + QJS_AOT_OFF_JSOBJECT_PROP + 8) = 0;\n"
@@ -7850,7 +8096,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) JSValue q2_fill_new(JSContext *ctx, const unsigned char *sh, unsigned cap, JSValue *argv, int na,\n"
         "                                                             const uint32_t *fm, uint32_t steal)\n"
         "{\n"
-        "  if (__builtin_expect(cap - 1u < QJS_AOT_OBJ_INLINE_PROPS, 1)) {\n"
+        "  if (__builtin_expect(cap - 1u < 31u, 1)) {\n"
         "    unsigned char *p = q2_alloc_plain(ctx, sh, cap);\n"
         "    if (__builtin_expect(p != 0, 1)) {\n"
         "      unsigned nf = fm[0], i;\n"
@@ -7894,7 +8140,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  sh = *(const unsigned char *const *)(cb + QJS_AOT_OFF_FNBC_CTOR_FINAL_SHAPE);\n"
         "  if (sh == NULL || JS_VALUE_GET_TAG(pv) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(pv) != *(void *const *)(sh + QJS_AOT_OFF_JSSHAPE_PROTO)) return;\n"
         "  cap = (unsigned)*(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_SIZE);\n"
-        "  if (cap > QJS_AOT_OBJ_INLINE_PROPS) cap = 0;\n"
+        "  if (cap > 31u) cap = 0;\n"
         "  pa = JS_NewAtom(ctx, \"prototype\");\n"
         "  g = qjs_aot_fact_new(ctx, cv, JS_UNDEFINED, 0, &pa, 1);\n"
         "  JS_FreeAtom(ctx, pa);\n"
@@ -8069,6 +8315,80 @@ int qjsaot_driver_main(int argc, char **argv) {
         /* A store to a global the read cache holds and the cell says is plainly writable. A miss
            (no cell, another generation, a read-only or accessor property) takes the engine's
            own store. */
+        /* The read cache's cell for `atom` at the current generation, or NULL. */
+        "static inline __attribute__((always_inline)) const unsigned char *q2_gv_cell(JSContext *ctx, uint32_t atom)\n"
+        "{\n"
+        "  const unsigned char *rt = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  uint32_t gen = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_GV_CELL_GEN);\n"
+        "  const unsigned char *set = (const unsigned char *)ctx + QJS_AOT_OFF_CTX_GV_CELLS +\n"
+        "      (size_t)(atom & (QJS_AOT_GV_CELL_SETS - 1)) * QJS_AOT_GV_CELL_WAYS * QJS_AOT_SIZEOF_GV_CELL;\n"
+        "  unsigned w;\n"
+        "  for (w = 0; w < QJS_AOT_GV_CELL_WAYS; w++) {\n"
+        "    const unsigned char *c = set + (size_t)w * QJS_AOT_SIZEOF_GV_CELL;\n"
+        "    if (*(const uint32_t *)(c + QJS_AOT_OFF_GVC_ATOM) == atom && *(const uint32_t *)(c + QJS_AOT_OFF_GVC_GEN) == gen) return c;\n"
+        "  }\n"
+        "  return NULL;\n"
+        "}\n"
+        /* A borrowed read of a binding the cache holds (1), else 0 and the engine's lookup. */
+        /* A region site keeps the binding's slot for the context and cache generation it was found at; the generation moves with every change that could move, free
+           or re-attribute a slot (and with a context's end), so a matching pair names a live slot. The first access, or one after a change, goes through the cell cache. */
+        "typedef struct { JSContext *ctx; uint32_t gen; JSValue *slot; } q2_gsite;\n"
+        "#define Q2_GGEN(ctx_) (*(const uint32_t *)(*(const unsigned char *const *)((const unsigned char *)(ctx_) + QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_GV_CELL_GEN))\n"
+        "static __attribute__((noinline)) JSValue q2_gsite_get_slow(JSContext *ctx, uint32_t atom, q2_gsite *s)\n"
+        "{\n"
+        "  const unsigned char *c = q2_gv_cell(ctx, atom);\n"
+        "  JSValue o;\n"
+        "  if (c != NULL) {\n"
+        "    s->slot = (JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "    s->ctx = ctx; s->gen = Q2_GGEN(ctx);\n"
+        "    return *s->slot;\n"
+        "  }\n"
+        "  if (!qjs_aot_global_get(ctx, atom, &o)) return JS_UNINITIALIZED;\n"
+        "  return o;\n"
+        "}\n"
+        "static __attribute__((noinline)) int q2_gsite_put_slow(JSContext *ctx, uint32_t atom, JSValue v, int init, JSValue *old, q2_gsite *s)\n"
+        "{\n"
+        "  const unsigned char *c = init ? NULL : q2_gv_cell(ctx, atom);\n"
+        "  if (c != NULL && *(const uint32_t *)(c + QJS_AOT_OFF_GVC_WR)) {\n"
+        "    JSValue *p = (JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "    s->slot = p; s->ctx = ctx; s->gen = Q2_GGEN(ctx);\n"
+        "    *old = *p; q2_dupn(v); *p = v;\n"
+        "    return 1;\n"
+        "  }\n"
+        "  return qjs_aot_global_put(ctx, atom, v, init, old);\n"
+        "}\n"
+        /* The value of a global (a borrowed one), or JS_UNINITIALIZED when the engine's lookup declines. A put site only ever holds a slot a put found writable. */
+        "#define Q2_GSITE_GET(ctx_, atom_) ({ static _Thread_local q2_gsite s_; JSValue v_; \\\n"
+        "  if (__builtin_expect(s_.ctx == (ctx_) && s_.gen == Q2_GGEN(ctx_), 1)) v_ = *s_.slot; else v_ = q2_gsite_get_slow(ctx_, atom_, &s_); v_; })\n"
+        "#define Q2_GSITE_PUT(ctx_, atom_, v_, init_, old_) ({ static _Thread_local q2_gsite s_; int r_; \\\n"
+        "  if (__builtin_expect(s_.ctx == (ctx_) && s_.gen == Q2_GGEN(ctx_), 1)) { *(old_) = *s_.slot; q2_dupn(v_); *s_.slot = (v_); r_ = 1; } else r_ = q2_gsite_put_slow(ctx_, atom_, v_, init_, old_, &s_); r_; })\n"
+        /* The slot of a global's plain data property (writable when `wr`), or NULL: a region holds it across its run when nothing in the run can add or remove a global. */
+        "static inline __attribute__((always_inline)) JSValue *q2_gslot(JSContext *ctx, uint32_t atom, int wr)\n"
+        "{\n"
+        "  const unsigned char *c = q2_gv_cell(ctx, atom);\n"
+        "  if (c == NULL || (wr && !*(const uint32_t *)(c + QJS_AOT_OFF_GVC_WR))) return NULL;\n"
+        "  return (JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "}\n"
+        "static inline __attribute__((always_inline)) int q2_global_get_fast(JSContext *ctx, uint32_t atom, JSValue *out)\n"
+        "{\n"
+        "  const unsigned char *c = q2_gv_cell(ctx, atom);\n"
+        "  if (c == NULL) return qjs_aot_global_get(ctx, atom, out);\n"
+        "  *out = *(const JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  return 1;\n"
+        "}\n"
+        /* The store of qjs_aot_global_put for a plainly writable cached binding: the slot's reference moves to *old. */
+        "static inline __attribute__((always_inline)) int q2_global_put_fast(JSContext *ctx, uint32_t atom, JSValue v, int init, JSValue *old)\n"
+        "{\n"
+        "  const unsigned char *c = init ? NULL : q2_gv_cell(ctx, atom);\n"
+        "  if (c != NULL && *(const uint32_t *)(c + QJS_AOT_OFF_GVC_WR)) {\n"
+        "    JSValue *p = (JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "    *old = *p;\n"
+        "    q2_dupn(v);\n"
+        "    *p = v;\n"
+        "    return 1;\n"
+        "  }\n"
+        "  return qjs_aot_global_put(ctx, atom, v, init, old);\n"
+        "}\n"
         "static inline __attribute__((always_inline)) int q2_put_global_hit(JSContext *ctx, uint32_t atom, JSValue v)\n"
         "{\n"
         "  const unsigned char *rt = *(const unsigned char *const *)((const unsigned char *)ctx +\n"
@@ -8326,7 +8646,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    Q2Y_DUP(v);\n"
         "    *slot = v;\n"
         "    if (JS_VALUE_HAS_REF_COUNT(old)) {\n"
-        "      Q2Y_REL(JS_FreeValue(ctx, old));\n"
+        "      JS_FreeValue(ctx, old);\n"
         "    }\n"
         "  }\n"
         "  return 1;\n"

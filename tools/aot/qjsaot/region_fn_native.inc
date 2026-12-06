@@ -113,7 +113,7 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
     if (!c->emit) e_report_gcall(c->hex, I->g->name, call->pc, method, why_);
     if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: generic call .%s pc %d in %s: %s\n", method, call->pc, I->g->name[0] ? I->g->name : "<anon>", why_);
   }
-  if (!c->emit) { c->opaque = 1; c->nnative++; return 1; }   /* an out-of-line call runs code the region cannot see */
+  if (!c->emit) { c->opaque = 1; c->ool = 1; c->nnative++; return 1; }   /* an out-of-line call runs code the region cannot see */
   rg_mark_eff(c, ii);
   {
     char xr[32], xn[32], xo[32], rel_[96], rv[48];
@@ -156,6 +156,43 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
   return 1;
 }
 
+/* `recv.name` read out of line by the engine: an accessor (a getter runs code the region cannot see) or a property no class position proves. The result is owned by the site's slot. */
+static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int u0, int dv) {
+  RInst *I = c->in[ii];
+  FILE *o = c->o;
+  int ki, held_, reg;
+  if (rg_nat_off()) return rg_fail(c, "pc %d: .%s has no proven position", in->pc, nm);
+  if (!rg_trust_on()) return rg_fail(c, "pc %d: .%s: a native read needs TRUST", in->pc, nm);
+  if (dv < 0 || dv >= I->q.nvalues || I->q.values[dv].reg < 0) return rg_fail(c, "pc %d: the read's result has no register", in->pc);
+  if (strlen(nm) > 38) return rg_fail(c, "pc %d: property name too long", in->pc);
+  held_ = (I->ploop || I->curloop) && rg_carried_up(c, ii, dv);
+  ki = rg_cons(c, I->id, in->pc);
+  if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", in->pc);
+  c->cons[ki].kind = 2;
+  if (!c->emit) { c->opaque = 1; c->ool = 1; c->nnative++; return 1; }
+  rg_mark_eff(c, ii);
+  {
+    char xn[32], xo[32], rel_[96], rv[48];
+    snprintf(rv, sizeof(rv), "%sv%d", I->pfx, u0);
+    snprintf(rel_, sizeof(rel_), held_ ? "rg_own_put(ctx, &rgo_, &rgon_, &rgoc_, rn_%d)" : "JS_FreeValue(ctx, rn_%d)", ki);
+    rg_xlabel(c, rg_xit_x(c, ii, in->pc), in->pc, "native-null", xn, sizeof(xn));
+    fprintf(o, "    { /* .%s at pc %d: read out of line (an accessor or an unproven position) */\n", nm, in->pc);
+    fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED || JS_VALUE_GET_TAG(%s) == JS_TAG_NULL, 0)) goto %s;\n", rv, rv, xn);
+    rg_nat_atom(o, in->pc, nm);
+    rg_ool_live(c, ii, in, o);
+    rg_emit_cap(c, ii, in->pc, o);
+    fprintf(o, "        { JSValue r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
+    rg_emit_uncap(c, ii, o);
+    fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n");
+    fprintf(o, "          %s; rn_%d = r_; %sv%d = r_; }\n", rel_, ki, I->pfx, dv);
+    rg_xlabel(c, rg_xit_x(c, ii, in->next), in->pc, "native-facts", xo, sizeof(xo));
+    fprintf(o, "        if (__builtin_expect(!QJS_AOT_FACTS_OK(&rg_fw_%s, 1), 0)) goto %s;\n    }\n", c->hex, xo);
+    reg = I->q.values[dv].reg;
+    if (I->cur != NULL && reg >= 0 && reg < 256) snprintf(I->cur[reg], 40, "%sv%d", I->pfx, dv);
+  }
+  return 1;
+}
+
 /* `new G(args)` where G is a global the bundle has no single compiled constructor for (a native class, or a constructor the unit does not have): the
    constructor value is read from the global's binding every time, called by the engine, the result owned by the site's slot. A constructor that is not
    one leaves before any effect. */
@@ -171,7 +208,7 @@ static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn
   ki = rg_cons(c, I->id, in->pc);
   if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", in->pc);
   c->cons[ki].kind = 2;
-  if (!c->emit) { c->opaque = 1; return 1; }
+  if (!c->emit) { c->opaque = 1; c->ool = 1; return 1; }
   {
     char xo[32], rel_[96];
     snprintf(rel_, sizeof(rel_), held_ ? "rg_own_put(ctx, &rgo_, &rgon_, &rgoc_, rn_%d)" : "JS_FreeValue(ctx, rn_%d)", ki);

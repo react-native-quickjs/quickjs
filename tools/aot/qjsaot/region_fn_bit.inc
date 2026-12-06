@@ -9,7 +9,8 @@ static int rg_knockbuild(void) { static int v = -1; if (v < 0) v = getenv("QJS_A
 static void rg_toi32(FILE *o, const char *var, const char *a, const char *xl, const char *knob) {
   if (knob != NULL && rg_knockbuild())
     fprintf(o, "          if (getenv(\"%s\")) %s = JS_VALUE_GET_TAG(%s) == JS_TAG_INT ? JS_VALUE_GET_INT(%s) : JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64 ? (int32_t)JS_VALUE_GET_FLOAT64(%s) : 0; else\n", knob, var, a, a, a, a);
-  fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) %s = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) %s = q2_toi32(JS_VALUE_GET_FLOAT64(%s)); else goto %s;\n", a, var, a, a, var, a, xl);
+  /* undefined and null are NaN and 0, a boolean is 0 or 1: ToInt32 of each, with no code run */
+  fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) %s = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) %s = q2_toi32(JS_VALUE_GET_FLOAT64(%s)); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED || JS_VALUE_GET_TAG(%s) == JS_TAG_NULL) %s = 0; else if (JS_VALUE_GET_TAG(%s) == JS_TAG_BOOL) %s = JS_VALUE_GET_INT(%s); else goto %s;\n", a, var, a, a, var, a, a, a, var, a, var, a, xl);
 }
 
 /* dst = a <sub> b for OR AND XOR SHL SAR SHR MOD; b is C text of a JSValue, or NULL for the immediate `imm`. Returns 0 when sub is none of them. */

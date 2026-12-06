@@ -2992,11 +2992,13 @@ static int plan_copy(
 }
 
 int e_plan_nopoly, e_plan_used_poly;
+/* Set while a function is emitted again after its first emission was refused: callees stay calls. */
+int e_plan_off;
 int e_plan_inline(const Q2Func *fn, Q2InlReq **out) {
   int i, n = 0, copied = 0;
   *out = NULL;
   e_plan_used_poly = 0;
-  if (getenv("QJS_AOT_NOIRINLINE") != NULL) return 0;
+  if (e_plan_off || getenv("QJS_AOT_NOIRINLINE") != NULL) return 0;
   g_plan_poly = 0;
   int *ord = malloc(sizeof(int) * (size_t)(fn->ninsns > 0 ? fn->ninsns : 1)), oi;
   if (ord == NULL) return 0;

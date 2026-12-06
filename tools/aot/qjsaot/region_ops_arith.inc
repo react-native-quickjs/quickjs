@@ -8,8 +8,11 @@
               snprintf(a_, sizeof(a_), "%sv%d", I->pfx, u0); snprintf(b_, sizeof(b_), "%sv%d", I->pfx, u1); snprintf(d_, sizeof(d_), "%sv%d", I->pfx, dv);
               rg_arith(o, in->rop == ROP_lt ? REG_BIN_LT : in->rop == ROP_lte ? REG_BIN_LTE : in->rop == ROP_gt ? REG_BIN_GT : REG_BIN_GTE, d_, a_, b_, xl);
             } else {
-            fprintf(o, "        { int32_t x_, y_; if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT || JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s;\n", I->pfx, u0, I->pfx, u1, xl);
-            fprintf(o, "          x_ = JS_VALUE_GET_INT(%sv%d); y_ = JS_VALUE_GET_INT(%sv%d); %sv%d = x_ %s y_ ? JS_TRUE : JS_FALSE; }\n", I->pfx, u0, I->pfx, u1, I->pfx, dv, rg_cmpop(in->rop));
+            /* an equality as a value: two ints compare as ints; the other mixes of numbers, strings, booleans, null, undefined and objects that no code decides are rg_eqv's (an object against a number would run valueOf: it leaves) */
+            int strict_ = in->rop == ROP_strict_eq || in->rop == ROP_strict_neq, neg_ = in->rop == ROP_neq || in->rop == ROP_strict_neq;
+            fprintf(o, "        { int t_; if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) t_ = JS_VALUE_GET_INT(%sv%d) %s JS_VALUE_GET_INT(%sv%d);\n", I->pfx, u0, I->pfx, u1, I->pfx, u0, rg_cmpop(in->rop), I->pfx, u1);
+            fprintf(o, "          else if (rg_eqv(%sv%d, %sv%d, %d, &t_)) t_ = %st_;\n          else goto %s;\n", I->pfx, u0, I->pfx, u1, strict_, neg_ ? "!" : "", xl);
+            fprintf(o, "          %sv%d = t_ ? JS_TRUE : JS_FALSE; }\n", I->pfx, dv);
             }
           }
           break;

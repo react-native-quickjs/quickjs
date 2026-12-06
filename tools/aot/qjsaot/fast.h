@@ -17,6 +17,7 @@ int qjs_aot_bundle_field_named(const JSAotGenFunc *g, int pc, int kind, const ch
 int qjs_aot_bundle_cls_plain(unsigned cls);
 int qjs_aot_bundle_cls_object(unsigned cls);
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap);
+int qjs_aot_bundle_private_name(const JSAotGenFunc *g, int pc, char *out, size_t cap);
 int qjs_aot_bundle_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max);
 int qjs_aot_bundle_thru_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max);
 /* The bundle's call record for a site: its target count and why the callee is not a set of functions (a builtin, a value
@@ -129,6 +130,7 @@ typedef struct QjsAotSiteShapes {
   int proto[4];             /* 1: a constructor's prototype (digest), 2: Object.prototype (an object literal's shape) */
   char f[4][32][40];
   int slot[4];
+  int absent[4];            /* the receiver census (not a cache fill) saw this shape read at the site, and the shape has no such field: the read is expected to find nothing on the prototype chain (the init proves it) */
   unsigned hits[4];
 } QjsAotSiteShapes;
 /* driver.c: the shapes the profile saw at the `which`-th (0-based) property access of function `dg` at regvm pc `pc` (a chain read has two at one pc), for the field `name`. 1 and

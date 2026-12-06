@@ -523,11 +523,12 @@ static int e_inline_typed_ok(const Q2Func *fn) {
     if ((in->rop == ROP_branch_cmp_reg_reg || in->rop == ROP_branch_cmp_reg_reg_s) && in->narg >= 1 && in->arg[0].kind == 'b' &&
         ((int)in->arg[0].val & ~REG_CMP_INVERT) >= REG_BIN_IS_UNDEF)
       continue;
-    /* an equality of two tagged values is decided by the chain str_eq / mixed_cmp / ident_cmp, which never leaves: a copy needs no typed operands for it */
+    /* a strict equality of two tagged values is decided by the chain str_eq / mixed_cmp / ident_cmp, which never leaves: a copy needs no typed operands for it */
     if ((in->rop == ROP_branch_cmp_reg_reg || in->rop == ROP_branch_cmp_reg_reg_s) && in->nuse == 2 && in->narg >= 1 && in->arg[0].kind == 'b' &&
         in->use[0] < (Q2ValueId)types.nvalues && in->use[1] < (Q2ValueId)types.nvalues && getenv("QJS_AOT_NOCOPYEQ") == NULL) {
       int bs = (int)in->arg[0].val & ~REG_CMP_INVERT;
-      if ((bs == REG_BIN_EQ || bs == REG_BIN_NEQ || bs == REG_BIN_STRICT_EQ || bs == REG_BIN_STRICT_NEQ) &&
+      /* a loose equality of an object with a number or a string runs the object's valueOf: the chain leaves, and a copy cannot resume at a compare, so only the strict forms qualify */
+      if ((bs == REG_BIN_STRICT_EQ || bs == REG_BIN_STRICT_NEQ || ((bs == REG_BIN_EQ || bs == REG_BIN_NEQ) && getenv("QJS_AOT_COPYLOOSEEQ") != NULL)) &&
           types.lb[in->use[0]] == E_LB_TAG && types.lb[in->use[1]] == E_LB_TAG)
         continue;
     }

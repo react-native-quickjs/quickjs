@@ -361,6 +361,8 @@ static inline const struct JSAotGenFunc *q2_insn_g(const Q2Func *fn, const Q2Ins
 
 /* Build the IR for one function. Returns 0 on success, -1 with why set. */
 int q2_build(const struct JSAotGenFunc *g, Q2Func *out);
+int q2_build_vr(const struct JSAotGenFunc *g, Q2Func *out);
+int q2_vr_regs(const struct JSAotGenFunc *g, int *vbase, int *nvar, int *abase, int *nargs);
 
 /* A load copied to a point before a loop: the instruction at `src_pc` (a get_global) is
    defined into the new register `newreg` just before the instruction at `anchor_pc` (or, with

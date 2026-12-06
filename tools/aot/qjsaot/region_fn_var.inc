@@ -108,6 +108,11 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
     case ROP_binary_imm_s: case ROP_binary_imm:
       if (in->narg < 4 || in->arg[1].kind != 'b') return 0;
       sub = (int)in->arg[1].val;
+      if (sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR) {
+        /* an int32 operation: the immediate is the second operand */
+        a->kind = 7; a->sub = sub;
+        return rg_imm_of(in, &a->k);
+      }
       if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL && sub != REG_BIN_DIV) return 0;
       a->kind = 2; a->sub = sub;
       if (sub == REG_BIN_MUL || sub == REG_BIN_DIV) { a->k = (int32_t)in->arg[3].val; return 1; }
@@ -124,6 +129,11 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
       if (a->ktag == 1) a->k = (int32_t)pn;
       return a->ktag != 0;
     }
+    case ROP_bitand: a->kind = 6; a->sub = REG_BIN_AND; return 1;
+    case ROP_bitor: a->kind = 6; a->sub = REG_BIN_OR; return 1;
+    case ROP_bitxor: a->kind = 6; a->sub = REG_BIN_XOR; return 1;
+    case ROP_shl: a->kind = 6; a->sub = REG_BIN_SHL; return 1;
+    case ROP_sar: a->kind = 6; a->sub = REG_BIN_SAR; return 1;
     case ROP_neg: a->kind = 5; a->un = 'n'; return 1;
     case ROP_inc: a->kind = 5; a->un = 'i'; return 1;
     case ROP_dec: a->kind = 5; a->un = 'd'; return 1;
@@ -243,6 +253,15 @@ static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
         return rg_ty_bin(in->rop == ROP_mul_add || in->rop == ROP_add_mul ? REG_BIN_ADD : REG_BIN_SUB, tm, rg_tyof(I, u2), int_only);
       }
       case 5: if (d != 0 || u0 < 0) return RT_ANY; return rg_ty_un(ar.un, rg_tyof(I, u0), int_only, rec != NULL && rec->has_prof);
+      case 6: case 7: {
+        /* ToInt32 of both operands, so any number gives an int32 */
+        int ta, tb;
+        if (d != 0 || u0 < 0 || (ar.kind == 6 && u1 < 0)) return RT_ANY;
+        ta = rg_tyof(I, u0); tb = ar.kind == 6 ? rg_tyof(I, u1) : RT_I32;
+        if (ta == RT_ANY || tb == RT_ANY) return RT_ANY;
+        if (ta == RT_BOT || tb == RT_BOT) return RT_BOT;
+        return RT_I32;
+      }
     }
   }
   if ((in->rop == ROP_inc_branch_lt || in->rop == ROP_inc_branch_lt_s) && d == 0 && in->ndef >= 1 && u0 >= 0) {
@@ -328,7 +347,7 @@ static void rg_ty_decide(RCtx *c) {
     RInst *I = c->in[i];
     const Q2Func *fn;
     int k, d, b;
-    if (I == NULL || I->ool || I->g == NULL) continue;
+    if (I == NULL || I->ool || I->g == NULL || I->cbk) continue;
     fn = &I->q;
     I->ty = malloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1));
     I->rw = calloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1), 1);
@@ -414,7 +433,7 @@ static void rg_ty_decide(RCtx *c) {
         for (d = 0; d < in->ndef && d < 2; d++) {
           int v = (int)in->def[d], u;
           if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY) continue;
-          for (u = 0; u < (ar.kind == 4 ? 3 : ar.kind == 1 ? 2 : 1); u++)
+          for (u = 0; u < (ar.kind == 4 ? 3 : (ar.kind == 1 || ar.kind == 6) ? 2 : 1); u++)
             if (u < in->nuse && !rg_ty_num(I, (int)in->use[u])) { I->ty[v] = RT_ANY; changed = 1; break; }
         }
       }
@@ -451,7 +470,7 @@ static void rg_ty_decide(RCtx *c) {
         if (ar.kind != 5 && ar.sub == REG_BIN_DIV) continue;   /* the engine's division normalises */
         if (ar.kind == 3 && ar.ktag != 1) anyd = 1;
         if (ar.kind == 4 && d == 1 && I->ty[in->def[0]] == RT_F64) anyd = 1;
-        for (u = 0; u < (ar.kind == 4 ? 3 : ar.kind == 1 ? 2 : 1) && u < in->nuse; u++) if (rg_tyof(I, (int)in->use[u]) == RT_F64) anyd = 1;
+        for (u = 0; u < (ar.kind == 4 ? 3 : (ar.kind == 1 || ar.kind == 6) ? 2 : 1) && u < in->nuse; u++) if (rg_tyof(I, (int)in->use[u]) == RT_F64) anyd = 1;
         if (ar.kind == 5 && ar.un == 'p') continue;
         if (anyd) I->rw[v] = 1;
       }
@@ -637,6 +656,19 @@ static void rg_emit_bin(FILE *o, int sub, int rty, const char *dst, const ROpd *
   }
   fprintf(o, "        %s = %s %s %s;\n", dst, rg_dx(a, xs, sizeof(xs)), opc, rg_dx(b, ys, sizeof(ys)));
 }
+/* dst (an int32) = a <bitwise sub> b: each operand is ToInt32 of its number (an int32 as it is, a double through q2_toi32); shifts take the count mod 32 and wrap */
+static void rg_emit_bit(FILE *o, int sub, const char *dst, const ROpd *a, const ROpd *b) {
+  char x[80], y[80];
+  if (a->ty == RT_I32) snprintf(x, sizeof(x), "%s", a->s); else snprintf(x, sizeof(x), "q2_toi32(%s)", a->s);
+  if (b->ty == RT_I32) snprintf(y, sizeof(y), "%s", b->s); else snprintf(y, sizeof(y), "q2_toi32(%s)", b->s);
+  switch (sub) {
+    case REG_BIN_AND: fprintf(o, "        %s = %s & %s;\n", dst, x, y); break;
+    case REG_BIN_OR: fprintf(o, "        %s = %s | %s;\n", dst, x, y); break;
+    case REG_BIN_XOR: fprintf(o, "        %s = %s ^ %s;\n", dst, x, y); break;
+    case REG_BIN_SHL: fprintf(o, "        %s = (int32_t)((uint32_t)%s << (%s & 31));\n", dst, x, y); break;
+    default: fprintf(o, "        %s = %s >> (%s & 31);\n", dst, x, y); break;
+  }
+}
 static void rg_emit_un(FILE *o, int un, int rty, const char *dst, const ROpd *a, const char *xl) {
   char xs[64];
   if (un == 'p') {
@@ -804,6 +836,8 @@ static int rg_ty_op(RCtx *c, RInst *I, const Q2Insn *in, int dv, int dv2, int u0
       case 2: rg_kopnd(1, ar.k, 0, &k); if (c->emit) rg_emit_bin(o, ar.sub, t, dn, &a, &k, xl); return 1;
       case 3: rg_kopnd(ar.ktag, ar.k, ar.kd, &k); if (c->emit) rg_emit_bin(o, ar.sub, t, dn, &a, &k, xl); return 1;
       case 5: if (c->emit) rg_emit_un(o, ar.un, t, dn, &a, xl); return 1;
+      case 6: if (u1 < 0 || t != RT_I32) return 0; rg_opnd(I, u1, &b); if (c->emit) rg_emit_bit(o, ar.sub, dn, &a, &b); return 1;
+      case 7: if (t != RT_I32) return 0; rg_kopnd(1, ar.k, 0, &k); if (c->emit) rg_emit_bit(o, ar.sub, dn, &a, &k); return 1;
       case 4: {
         ROpd y, cc, m;
         int cf = in->rop == ROP_add_mul || in->rop == ROP_sub_mul, add = in->rop == ROP_mul_add || in->rop == ROP_add_mul;
