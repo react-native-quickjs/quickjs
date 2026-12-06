@@ -2520,7 +2520,7 @@ static long inl_knob(const char *name, long dflt) {
 }
 static long inl_budget(void) { return inl_knob("QJS_AOT_INL_BUDGET", 3000); }
 static long inl_tiny(void) { return inl_knob("QJS_AOT_INL_TINY", 0); }
-static long inl_callee_cap(void) { return inl_knob("QJS_AOT_INL_CALLEE", 400); }
+static long inl_callee_cap(void) { return inl_knob("QJS_AOT_INL_CALLEE", 800); }
 static double inl_freq_min(void) { return (double)inl_knob("QJS_AOT_INL_FREQ_PCT", 0) / 100.0; }
 static long inl_count_floor(void) { return inl_knob("QJS_AOT_INL_FLOOR", 0); }
 /* the hotness model is the default; QJS_AOT_INL_OFF=1 restores the count limits (A/B) */
