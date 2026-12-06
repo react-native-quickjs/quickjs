@@ -10641,6 +10641,19 @@ static int e_append_noalias(const Q2Func *fn, const Q2Insn *in) {
    - where it goes: the append, a length read, a compare or a branch, and the loop-carried
      register itself. Any other use of the old or the new value (a move, a call argument or
      receiver, an edge into a different register) may leave a second register holding it. */
+const char *qjs_aot_pool_str(const struct JSAotGenFunc *g, uint32_t idx);
+static const char *e_builtin_atom_str(uint32_t id);
+/* Whether the constant of a binary_cpool is a string that is not empty: a pool entry the table reads as text, or an atom (every atom but the predefined
+   empty string is a name, and ids beyond the predefined table come from the bytecode's own atom list, never "" since "" is predefined). */
+static int e_pool_text_nonempty(const Q2Func *fn, const Q2Insn *in) {
+  const char *t;
+  uint32_t id = (uint32_t)in->arg[4].val;
+  if ((uint32_t)in->arg[3].val == (uint32_t)REG_CONST_CPOOL) return fn->g != NULL && qjs_aot_pool_str(fn->g, id) != NULL;
+  if ((uint32_t)in->arg[3].val != (uint32_t)REG_CONST_ATOM) return 0;
+  t = e_builtin_atom_str(id);
+  return t == NULL ? id >= 1 : t[0] != 0;
+}
+
 static int e_chain_has(const Q2ValueId *ch, int n, Q2ValueId v) {
   int i;
   for (i = 0; i < n; i++)
@@ -10717,6 +10730,10 @@ static int e_append_unique(const Q2Func *fn, const Q2Insn *in) {
     for (u = 0; u < xi->nuse; u++) {
       if (!e_chain_has(ch, nch, xi->use[u])) continue;
       if (is_app && u == 0) continue;
+      /* `s + 'text'` with a non-empty pool string builds a new string (a copy or a rope that holds a counted reference), never the
+         operand itself, so no register comes to hold the accumulator */
+      if (xi->rop == ROP_binary_cpool && xi->nuse == 1 && xi->narg >= 5 && xi->arg[1].val == REG_BIN_ADD && e_pool_text_nonempty(fn, xi))
+        continue;
       if (xi->rop == ROP_get_length || xi->op == Q2_OP_BRANCH || xi->op == Q2_OP_BRANCH_CMP || xi->op == Q2_OP_COMPARE ||
           (xi->op == Q2_OP_RETURN && getenv("QJS_AOT_NOAPPRET") == NULL))
         continue;
