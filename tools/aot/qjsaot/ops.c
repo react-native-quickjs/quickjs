@@ -8514,7 +8514,7 @@ static int emit_inl_nested_call(
   if (t == NULL || cur == NULL) return 0;
   th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
 #define NC_OK(k_) \
-  (((kind[k_] == 1 && qjs_aot_unit_has(callee[k_]) && in->win_n >= qjs_aot_unit_argc(callee[k_])) || \
+  (((kind[k_] == 1 && qjs_aot_unit_has(callee[k_]) && (aa || in->win_n >= qjs_aot_unit_argc(callee[k_]))) || \
     (kind[k_] == 4 && e_thru_on() && th >= 0 && in->win_n >= 1 && qjs_aot_unit_has(callee[k_]) && \
      in->win_n - 1 >= qjs_aot_unit_argc(callee[k_]))) && \
    qjs_aot_native_capable(callee[k_]))
@@ -8530,7 +8530,11 @@ static int emit_inl_nested_call(
     e_fl_block("an unshaped call", in);
     return 0;
   }
-  if (!aa && !qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits)) {
+  if (aa) {
+    /* the arguments are this body's own: a candidate runs on them when it was called with at least its formals */
+    if (getenv("QJS_AOT_NOAPPLYDIRECT") != NULL || !qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits)) n = 0;
+    for (k = 0; k < n; k++) if (kind[k] != 1) n = 0;
+  } else if (!qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits)) {
     e_fl_block("a call with no profile", in);
     return 0;
   }
@@ -8748,10 +8752,14 @@ static int emit_inl_nested_call(
     const int thru = kind[k] == 4;
     char cexp0[64], recv0[64], winp0[48];
     int na0 = na;
+    char nA[16], gd[64] = "";
     if (!NC_OK(k)) continue;
+    if (aa) { snprintf(nA, sizeof(nA), "argc"); snprintf(gd, sizeof(gd), "argc >= %d && ", qjs_aot_unit_argc(callee[k])); }
+    else snprintf(nA, sizeof(nA), "%d", na);
     snprintf(cexp0, sizeof(cexp0), "%s", cexp);
     snprintf(recv0, sizeof(recv0), "%s", recv);
     snprintf(winp0, sizeof(winp0), "%s", winp);
+    if (aa) snprintf(winp, sizeof(winp), "argv");
     if (thru) {
       /* `X.call(thisArg, ...)`: X is the receiver register, thisArg the first window register and the arguments the rest. The builtin
          `call` is the callee register's value, tested with X's identity. */
@@ -8795,6 +8803,7 @@ static int emit_inl_nested_call(
       snprintf(
           idt, sizeof(idt), "%s%s, (const void *)aot_f_%s, %du)", e_cc_fnv(fn, in, cexp, callee[k]), cexp,
           callee[k], e_cc_ixv(fn, in, cexp, callee[k]));
+    if (aa && gd[0]) { char t2_[320]; snprintf(t2_, sizeof(t2_), "%s%s%s", aex, gd, idt); snprintf(idt, sizeof(idt), "%s", t2_); }
     /* An inlined body has no frame; its record puts it in the backtrace. */
     if (g_e_inl)
       snprintf(
@@ -8815,9 +8824,9 @@ static int emit_inl_nested_call(
           ib, sizeof(ib),
           "#ifdef Q2_INLINE_%s\n"
           "        if (!(_r = ei_%s%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-          "                    %s, %d, &_o, %s, %d, %s)))\n"
+          "                    %s, %s, &_o, %s, %d, %s)))\n"
           "#endif\n",
-          callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, na, rax,
+          callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
           !thru && tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx);
     if (getenv("QJS_AOT_INL_CONTROL") != NULL &&
         strcmp(getenv("QJS_AOT_INL_CONTROL"), "noident") == 0)
@@ -8825,10 +8834,10 @@ static int emit_inl_nested_call(
                  "        JSValue _o; int _r = 1;\n%s"
                  "%s        _o = aot_n_%s(ctx, caller_f,\n"
                  "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-                 "            %s, %d);\n"
+                 "            %s, %s);\n"
                  "%s        if (__builtin_expect(JS_IsException(_o), 0)) "
                  "%s\n",
-              cexp, ib, pushr, callee[k], cexp, recv, winp, na, popr, excret);
+              cexp, ib, pushr, callee[k], cexp, recv, winp, nA, popr, excret);
     else if (allleaf) {
       fprintf(
           f,
@@ -8836,9 +8845,9 @@ static int emit_inl_nested_call(
           "        JSValue _o; int _r = 1;\n"
           "#ifdef Q2_INLINE_%s\n"
           "        if ((_r = ei_%s%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-          "                    %s, %d, &_o, %s, %d, %s))) {\n"
+          "                    %s, %s, &_o, %s, %d, %s))) {\n"
           "            if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) %s\n",
-          idt, callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, na, rax,
+          idt, callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
           tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx, excret);
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, g_e_compact && resslot >= 0 ? 0 : resslot, "            ");
       fprintf(f, "            goto cd_%d;\n        }\n#endif\n", in->pc);
@@ -8852,10 +8861,10 @@ static int emit_inl_nested_call(
             "        _r = 1;\n"
             "        _o = aot_n_%s(ctx, caller_f,\n"
             "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-            "            %s, %d);\n"
+            "            %s, %s);\n"
             "%s%s"
             "        if (__builtin_expect(JS_IsException(_o), 0)) %s\n",
-            spl, pushr, csln_, callee[k], cexp, recv, winp, na, popr,
+            spl, pushr, csln_, callee[k], cexp, recv, winp, nA, popr,
             "", excret);
       }
     }
@@ -8872,10 +8881,10 @@ static int emit_inl_nested_call(
           "        JSValue _o; int _r = 1;\n%s%s"
           "        { %s_r = 1; _o = aot_n_%s(ctx, caller_f,\n"
           "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-          "            %s, %d); }\n"
+          "            %s, %s); }\n"
           "%s        if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) "
           "%s\n",
-          idt, pushr, ib, csln_, callee[k], cexp, recv, winp, na, popr, excret);
+          idt, pushr, ib, csln_, callee[k], cexp, recv, winp, nA, popr, excret);
     }
     g_e_inl_dirty = 1;
     e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
