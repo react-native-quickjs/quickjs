@@ -16184,6 +16184,56 @@ static int emit_typed_inc_branch(
   return 1;
 }
 
+
+/* A double built only from int32 values by add, subtract and multiply by an immediate is exact while its magnitude stays below 2^53,
+   so its ToInt32 is the same arithmetic done modulo 2^32. Writes that wrapped expression into buf and the magnitude bound into *bound;
+   returns 0 when a term is not such a value. */
+static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int depth, double *bound) {
+  const Q2Insn *di;
+  if (a >= (Q2ValueId)t->nvalues) return 0;
+  if (t->lb[a] == E_LB_I32) {
+    snprintf(buf, n, "(uint32_t)i%u", (unsigned)a);
+    *bound = 2147483648.0;
+    return 1;
+  }
+  if (depth > 6 || t->lb[a] != E_LB_F64 || g_e_fn == NULL || a >= (Q2ValueId)g_e_fn->nvalues || g_e_fn->values[a].insn < 0) return 0;
+  di = &g_e_fn->insns[g_e_fn->values[a].insn];
+  if (di->own != 0 || di->ndef != 1 || di->def[0] != a) return 0;
+  if (di->op == Q2_OP_BINARY && di->nuse == 2 && (di->sub == REG_BIN_ADD || di->sub == REG_BIN_SUB)) {
+    char l[160], r[160];
+    double bl, br;
+    if (!e_wrap_expr(l, sizeof(l), t, di->use[0], depth + 1, &bl) || !e_wrap_expr(r, sizeof(r), t, di->use[1], depth + 1, &br)) return 0;
+    *bound = bl + br;
+    if (*bound > 9007199254740992.0) return 0;
+    snprintf(buf, n, "(%s %c %s)", l, di->sub == REG_BIN_ADD ? '+' : '-', r);
+    return 1;
+  }
+  {
+    int sub = -1;
+    int32_t imm = 0;
+    char l[160];
+    double bl;
+    if (di->nuse != 1) return 0;
+    if ((di->rop == ROP_binary_imm_s || di->rop == ROP_binary_imm) && di->narg >= 4 && di->arg[1].kind == 'b' &&
+        (di->arg[3].kind == 'i' || di->arg[3].kind == 'I')) {
+      sub = (int)di->arg[1].val;
+      imm = (int32_t)di->arg[3].val;
+    } else if ((di->rop == ROP_add_imm_s || di->rop == ROP_add_imm_self_s) && di->narg >= 3 && (di->arg[2].kind == 'i' || di->arg[2].kind == 'I')) {
+      sub = REG_BIN_ADD;
+      imm = (int32_t)di->arg[2].val;
+    } else if ((di->rop == ROP_sub_imm_s || di->rop == ROP_sub_imm_self_s) && di->narg >= 3 && (di->arg[2].kind == 'i' || di->arg[2].kind == 'I')) {
+      sub = REG_BIN_SUB;
+      imm = (int32_t)di->arg[2].val;
+    }
+    if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL) return 0;
+    if (!e_wrap_expr(l, sizeof(l), t, di->use[0], depth + 1, &bl)) return 0;
+    *bound = sub == REG_BIN_MUL ? bl * (imm < 0 ? -(double)imm : (double)imm) : bl + 2147483648.0;
+    if (*bound > 9007199254740992.0) return 0;
+    snprintf(buf, n, "(%s %c (uint32_t)%d)", l, sub == REG_BIN_ADD ? '+' : sub == REG_BIN_SUB ? '-' : '*', imm);
+    return 1;
+  }
+}
+
 /* The C expression for ToInt32 of value `a` (an I32 or F64 local). A double that is the sum or
    difference of two int32 values is exact, so its ToInt32 is the wrapped machine add. */
 static void e_toi32_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a) {
@@ -16200,6 +16250,14 @@ static void e_toi32_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a) {
       snprintf(
           buf, n, "(int32_t)((uint32_t)i%u %c (uint32_t)i%u)", (unsigned)di->use[0],
           di->sub == REG_BIN_ADD ? '+' : '-', (unsigned)di->use[1]);
+      return;
+    }
+  }
+  {
+    char w[400];
+    double bd;
+    if (t->lb[a] == E_LB_F64 && getenv("QJS_AOT_NOWRAPEXPR") == NULL && e_wrap_expr(w, sizeof(w), t, a, 0, &bd) && strlen(w) + 16 < n) {
+      snprintf(buf, n, "(int32_t)%s", w);
       return;
     }
   }
@@ -16267,7 +16325,7 @@ static int emit_typed_arith_imm(
     int is_bit = sub == REG_BIN_OR || sub == REG_BIN_AND || sub == REG_BIN_XOR ||
                  sub == REG_BIN_SHL || sub == REG_BIN_SAR || sub == REG_BIN_SHR;
     if (is_bit) {
-      char xn[48];
+      char xn[160];
       char xrep;
       if (t->lb[a] == E_LB_I32) {
         snprintf(xn, sizeof(xn), "i%u", (unsigned)a);
@@ -16871,7 +16929,7 @@ static int block_opens_region(const Q2Func *fn, int b) {
 static void e_cmp_expr(
     char *out, size_t cap, int base, const ETypes *t, Q2ValueId av, Q2ValueId bv,
     int f64rep, int tag_arm) {
-  char xa[48], xb[48];
+  char xa[160], xb[160];
   int a_tag = t->lb[av] == E_LB_TAG;
   int b_tag = t->lb[bv] == E_LB_TAG;
   const char *cop;
