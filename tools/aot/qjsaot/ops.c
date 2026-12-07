@@ -7869,7 +7869,16 @@ static int emit_typed_elem_write(
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * 16, kb);
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * 16, vb);
-  if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+  if (in->own > 0 && !g_e_fl && !g_e_inl && cur != NULL) {
+    /* A copied callee has no step engine behind it: the write the interpreter would make runs here, after the live values are in the frame
+       (a setter can run JavaScript and a collection scans the frame). */
+    e_emit_presync(f, fn, in, t, cur);
+    fprintf(f, "        E_CAP(f, %d);\n", in->pc);
+    fprintf(f, "        if (__builtin_expect(qjs_aot_put_elem_gen(ctx, v%u, %s, %s) < 0, 0)) return qjs_aot_throw_here(ctx, f, %d);\n",
+            (unsigned)av, kb, vb, in->pc);
+  } else if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
+    return 0;
+  }
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
   e_inl_store_mark(f);

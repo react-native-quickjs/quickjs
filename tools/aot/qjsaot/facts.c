@@ -2500,6 +2500,8 @@ static int inl_extra_rop(uint16_t rop) {
     case ROP_strict_neq:
     case ROP_unary:
     case ROP_get_length:
+    case ROP_put_element:
+    case ROP_put_element_xfer:
       return 1;
     default:
       return 0;
@@ -2668,7 +2670,8 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
         /* A numeric constant-pool load is emitted from the pool: no frame, no
            handler, and nothing that can run JS (see emit_typed_load_const). */
         if (in->rop == ROP_load_const) break;
-        if (in->rop != ROP_eq && in->rop != ROP_neq && in->rop != ROP_strict_eq && in->rop != ROP_strict_neq && in->rop != ROP_div)
+        if (in->rop != ROP_eq && in->rop != ROP_neq && in->rop != ROP_strict_eq && in->rop != ROP_strict_neq && in->rop != ROP_div &&
+            in->rop != ROP_put_element && in->rop != ROP_put_element_xfer)
           ok = 0;
         break;
       default:
