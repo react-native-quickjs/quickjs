@@ -8888,7 +8888,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  const void *sh;\n"
         "  if (JS_VALUE_GET_TAG(recv) != JS_TAG_OBJECT) return 0;\n"
         "  p = (const unsigned char *)JS_VALUE_GET_PTR(recv);\n"
-        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT && *(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY) return 0;\n"
         "  sh = *(const void *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
         "  if (__builtin_expect(t->ep != ep || t->sfe != sfe, 0)) {\n"
         "    t->ep = ep; t->sfe = sfe; t->n = 0;\n"
