@@ -153,14 +153,89 @@ function asyncChecks(report) {
   Promise.any([Promise.reject(1), Promise.resolve(2)]).then(v => report('promise.any', String(v)));
 }
 
+// Work in the shape React Native code does a lot of: style objects copied and
+// merged per frame, filtered lists, string keys, Map lookups and reductions.
+// Deterministic: the checksum is part of the probe, the time is not.
+function styleWorkload() {
+  const styles = [];
+  for (let i = 0; i < 200; i++) {
+    styles.push({ width: i, height: i * 2, margin: i % 7, color: '#' + ((i * 1234567) % 0xffffff).toString(16) });
+  }
+  const cache = new Map();
+  let checksum = 0;
+  for (let frame = 0; frame < 300; frame++) {
+    const items = styles.map((s, i) => ({ ...s, key: 'item-' + i, flex: (i + frame) % 3 }));
+    const visible = items.filter(it => it.flex !== 0);
+    for (const it of visible) {
+      let entry = cache.get(it.key);
+      if (entry === undefined) {
+        entry = { hits: 0 };
+        cache.set(it.key, entry);
+      }
+      entry.hits++;
+      checksum = (checksum * 31 + it.width * it.flex + it.margin) | 0;
+    }
+    checksum ^= visible.reduce((sum, it) => sum + it.height, 0);
+  }
+  return checksum;
+}
+
+// Arithmetic over arrays, the shape of layout code: positions from widths,
+// wrapped into rows. The cost is the bytecode itself, not allocation.
+function layoutWorkload() {
+  const n = 2000;
+  const widths = new Array(n);
+  const xs = new Array(n);
+  for (let i = 0; i < n; i++) {
+    widths[i] = ((i * 37) % 101) + 1;
+    xs[i] = 0;
+  }
+  let checksum = 0;
+  for (let pass = 0; pass < 200; pass++) {
+    let x = 0;
+    let row = 0;
+    for (let i = 0; i < n; i++) {
+      const w = widths[i] + (pass & 3);
+      if (x + w > 4000) {
+        x = 0;
+        row++;
+      }
+      xs[i] = x;
+      x += w;
+      checksum = (checksum + xs[i] * 3 + w + row) | 0;
+    }
+  }
+  return checksum;
+}
+
+// Runs each workload five times after the first render and reports the
+// checksum and the fastest run, as `time.` lines no comparison reads.
+function workloadChecks(report) {
+  const workloads = { style: styleWorkload, layout: layoutWorkload };
+  setTimeout(() => {
+    for (const [name, workload] of Object.entries(workloads)) {
+      let best = Infinity;
+      let checksum;
+      for (let run = 0; run < 5; run++) {
+        const start = performance.now();
+        checksum = workload();
+        best = Math.min(best, performance.now() - start);
+      }
+      report(`work.${name}.checksum`, String(checksum));
+      report(`time.work.${name}.ms`, best.toFixed(1));
+    }
+  }, 0);
+}
+
 function Probe() {
   const [results, setResults] = useState(() =>
     Object.entries(syncChecks).map(([key, fn]) => [key, run(fn)]),
   );
   useEffect(() => {
-    asyncChecks((key, value) =>
-      setResults(r => [...r.filter(([k]) => k !== key), [key, value]]),
-    );
+    const report = (key, value) =>
+      setResults(r => [...r.filter(([k]) => k !== key), [key, value]]);
+    asyncChecks(report);
+    workloadChecks(report);
   }, []);
   return (
     <ScrollView>

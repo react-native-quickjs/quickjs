@@ -38,6 +38,7 @@ function texts(node: unknown, out: string[] = []): string[] {
 test.runIf(enabled)('records the engine probe', async () => {
   await app.waitForIdle();
   await app.getByTestId('probe:promise.all').waitFor?.();
+  await app.getByTestId('probe:time.work.layout.ms').waitFor?.();
   await app.waitForIdle();
   const lines = [...new Set(texts(await app.tree()))].sort();
   expect(lines.length).toBeGreaterThan(40);
@@ -49,5 +50,12 @@ test.runIf(enabled)('records the engine probe', async () => {
   const engine = lines.find(l => l.startsWith('engine.name = '))?.slice(14) ?? 'unknown';
   const out = path.join(process.env.RN_GPUI_TEST_PROJECT ?? '.', 'desktop/build');
   fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, `engine-probe-${engine}.txt`), lines.join('\n') + '\n');
+  // Timings vary run to run: they go to their own file, so the probe file
+  // compares exactly between engines and builds.
+  const timings = lines.filter(l => l.startsWith('time.'));
+  fs.writeFileSync(
+    path.join(out, `engine-probe-${engine}.txt`),
+    lines.filter(l => !l.startsWith('time.')).join('\n') + '\n',
+  );
+  fs.writeFileSync(path.join(out, `engine-probe-${engine}.timings.txt`), timings.join('\n') + '\n');
 });

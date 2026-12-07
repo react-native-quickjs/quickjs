@@ -15,6 +15,12 @@
 //     "debugger": "auto" | true | false, DevTools backend; "auto" = debug builds
 //     "hermesCompat": true | false,      Hermes compatibility shim (mobile)
 //     "featureFlags": { name: value },   React Native feature flags (desktop)
+//     "aot": {                           ahead-of-time compilation (register VM,
+//       "mode": "off" | "profile" | "compile",   release builds only)
+//       "profile": path,                 default "aot/app.qjsprof"
+//       "include": [module...], "exclude": [module...],
+//       "minCalls": n, "minLoopIterations": n, "budget": bytes
+//     },
 //     "runtime": {                       QuickJSRuntimeConfig defaults
 //       "memoryLimit": bytes, "stackSize": bytes,
 //       "gc": { "defer": bool, "idleGapMs": n, "maxDeferralMs": n,
@@ -23,7 +29,8 @@
 //   }
 //
 // Absent keys keep each platform's existing default; an explicit Gradle
-// property or environment variable still overrides the file.
+// property or environment variable still overrides the file. RNQJS_AOT
+// overrides "aot.mode".
 'use strict';
 
 const fs = require('node:fs');
@@ -74,7 +81,7 @@ function resolve(options, where) {
   // that still set it keep building.
   checkKeys(
     options,
-    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson'],
+    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson', 'aot'],
     where,
   );
 
@@ -115,6 +122,7 @@ function resolve(options, where) {
 
   return {
     vm,
+    aot: resolveAot(options.aot, vm, `${where}.aot`),
     featureFlags,
     debugger: debuggerOption,
     hermesCompat: bool(options.hermesCompat, `${where}.hermesCompat`),
@@ -129,6 +137,86 @@ function resolve(options, where) {
       },
     },
   };
+}
+
+const AOT_MODES = ['off', 'profile', 'compile'];
+
+function moduleList(value, where) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some(v => typeof v !== 'string' || v === '')) {
+    fail(`${where} must be an array of module names or path globs`);
+  }
+  return value;
+}
+
+// The "aot" options. main() adds the absolute profile path and unit directory,
+// which depend on where the app's package.json is.
+function resolveAot(aot, vm, where) {
+  aot = aot ?? {};
+  if (typeof aot !== 'object' || aot === null || Array.isArray(aot)) {
+    fail(`${where} must be an object`);
+  }
+  checkKeys(
+    aot,
+    ['mode', 'profile', 'include', 'exclude', 'minCalls', 'minLoopIterations', 'budget'],
+    where,
+  );
+  const fromEnv = process.env.RNQJS_AOT;
+  const mode = fromEnv !== undefined && fromEnv !== '' ? fromEnv : aot.mode ?? 'off';
+  if (!AOT_MODES.includes(mode)) {
+    fail(
+      fromEnv
+        ? `RNQJS_AOT must be one of ${AOT_MODES.join(', ')} (got "${mode}")`
+        : `${where}.mode must be one of ${AOT_MODES.map(m => `"${m}"`).join(', ')}`,
+    );
+  }
+  if (mode !== 'off' && vm !== 'register') {
+    fail(`${where}.mode "${mode}" needs "vm": "register" (AOT compiles the register VM's bytecode)`);
+  }
+  const profile = aot.profile ?? 'aot/app.qjsprof';
+  if (typeof profile !== 'string' || profile === '') fail(`${where}.profile must be a path`);
+  // A function is hot, and compiled, when the profile saw it called at least
+  // minCalls times or saw one of its loops run minLoopIterations iterations.
+  const minCalls = count(aot.minCalls, `${where}.minCalls`) ?? 1000;
+  const minLoopIterations = count(aot.minLoopIterations, `${where}.minLoopIterations`) ?? 1000;
+  if (minCalls === 0 && minLoopIterations === 0) {
+    fail(`${where}: minCalls and minLoopIterations cannot both be 0`);
+  }
+  return {
+    mode,
+    profile,
+    include: moduleList(aot.include, `${where}.include`),
+    exclude: moduleList(aot.exclude, `${where}.exclude`),
+    minCalls,
+    minLoopIterations,
+    budget: count(aot.budget, `${where}.budget`),
+  };
+}
+
+// The banner a profile build prints wherever the build reports, so a
+// "profile" mode left in package.json is seen before anything ships.
+function aotProfileBanner() {
+  const lines = [
+    'react-native-quickjs: AOT PROFILE BUILD -- DO NOT SHIP',
+    '',
+    '"aot.mode" is "profile" (package.json, or RNQJS_AOT). This build records',
+    'an AOT profile and runs slower than a normal release build.',
+    '',
+    'Use the app, then pull the profile:  npx react-native-quickjs aot pull',
+    'Then set "aot.mode" to "compile" before you commit or release.',
+  ];
+  const width = Math.max(...lines.map(l => l.length)) + 4;
+  const bar = '#'.repeat(width + 2);
+  return [bar, ...lines.map(l => `#  ${l.padEnd(width - 2)}#`), bar].join('\n') + '\n';
+}
+
+// A release build in "profile" mode refuses to build where an artifact may be
+// shipped from (CI, packaging) unless RNQJS_AOT_ALLOW_PROFILE=1.
+function aotProfileRefusal(env = process.env) {
+  if (env.RNQJS_AOT_ALLOW_PROFILE === '1') return null;
+  if (env.CI === 'true' || env.CI === '1') return 'CI is set';
+  if (env.RN_GPUI_PACKAGING === '1') return 'this is a packaging build';
+  return null;
 }
 
 // Preprocessor definitions for the runtime defaults; QuickJSInstance applies
@@ -247,6 +335,12 @@ function main() {
   const where = `${manifest ?? 'package.json'} "${KEY}"`;
   const config = resolve(options, where);
   config.defines = runtimeDefines(config);
+  const appRoot = manifest ? path.dirname(manifest) : path.resolve(start);
+  config.appRoot = appRoot;
+  config.aot.profilePath = path.resolve(appRoot, config.aot.profile);
+  // The generated AOT unit: build output, in the cache directory every app
+  // already ignores.
+  config.aot.unitDir = path.join(appRoot, 'node_modules', '.cache', 'react-native-quickjs', 'aot');
 
   if (format === 'json') {
     process.stdout.write(`${JSON.stringify(config)}\n`);
@@ -256,8 +350,22 @@ function main() {
       `DEBUGGER=${config.debugger}`,
       `HERMES_COMPAT=${config.hermesCompat ?? ''}`,
       `DEFINES=${config.defines.join(';')}`,
+      `AOT=${config.aot.mode}`,
+      `AOT_PROFILE=${config.aot.profilePath}`,
+      `AOT_UNIT_DIR=${config.aot.unitDir}`,
     ];
     process.stdout.write(`${lines.join('\n')}\n`);
+  } else if (format === 'aot-profile-banner') {
+    // Exit 1 when a profile build must not proceed (aotProfileRefusal).
+    process.stderr.write(aotProfileBanner());
+    const refusal = config.aot.mode === 'profile' ? aotProfileRefusal() : null;
+    if (refusal) {
+      fail(
+        `refusing an AOT profile build: ${refusal}. A profile build is not for ` +
+          'shipping; set "aot.mode" to "compile" or "off", or set ' +
+          'RNQJS_AOT_ALLOW_PROFILE=1 if this build is meant to record a profile.',
+      );
+    }
   } else if (format === 'modules') {
     const appRoot = manifest ? path.dirname(manifest) : path.resolve(start);
     const dirs = quickjsModules(appRoot, json);
@@ -272,4 +380,10 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { resolve, runtimeDefines, findManifest };
+module.exports = {
+  resolve,
+  runtimeDefines,
+  findManifest,
+  aotProfileBanner,
+  aotProfileRefusal,
+};

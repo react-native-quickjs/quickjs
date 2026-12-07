@@ -61,6 +61,8 @@
     "modules/hermes-compat/include",
     "modules/hermes-compat/src",
     "scripts/app-config.js",
+    "scripts/aot",
+    "tools/aot/qjsaot",
     "tools/bytecode/qjsc.c",
     "scripts/postinstall.js",
     "scripts/bytecode",

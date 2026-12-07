@@ -133,6 +133,7 @@ after changing them.
 | `runtime.gc.idleGapMs` | Idle gap before a deferred collection runs | `120` |
 | `runtime.gc.maxDeferralMs` | Longest a collection is deferred | `2000` |
 | `runtime.gc.pressureBytes` | Heap size past which a deferred collection stops waiting for idle, `0` to derive it | `0` |
+| `aot` | [Ahead-of-time compilation](#ahead-of-time-compilation) of the register VM (desktop) | `{"mode": "off"}` |
 
 `featureFlags` sets React Native feature flags on desktop (react-native-gpui),
 by name, over the ones react-native-gpui sets itself:
@@ -218,6 +219,55 @@ build stops rather than shipping a bundle the app cannot read.
 
 Set `RNQJS_BYTECODE=0` (iOS) or `-PrnqjsBytecode=false` (Android) to ship plain
 JavaScript instead.
+
+## Ahead-of-time compilation
+
+With `"vm": "register"`, a release build can compile the app's hot functions
+to C ahead of time and link them into the engine. It is driven by a profile of
+the app running: functions the profile saw run are compiled for what they did,
+everything else runs in the interpreter, and any change to a function since the
+profile makes it run in the interpreter again. Desktop (react-native-gpui) only
+for now.
+
+```json
+"react-native-quickjs": {
+  "vm": "register",
+  "aot": { "mode": "compile" }
+}
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `aot.mode` | `"off"`, `"profile"` (record a profile), `"compile"` (link the compiled code). Release builds only. | `"off"` |
+| `aot.profile` | The profile, relative to the app | `"aot/app.qjsprof"` |
+| `aot.include` | Modules that may be compiled: package names (`"react"`) or path globs (`"src/core/**"`). Absent: all. | |
+| `aot.exclude` | Modules never compiled; wins over `include` | `[]` |
+| `aot.minCalls` | A function the profile saw called at least this often is hot; so is the callee of a call site that ran this often | `1000` |
+| `aot.minLoopIterations` | A function with a loop the profile saw run at least this many iterations is hot | `1000` |
+| `aot.budget` | Most bytes of generated C, `0` for no limit. A hot function left out by it is named in the build output. | no limit |
+
+Every hot function is compiled. One the compiler cannot handle yet runs in the
+interpreter, and the build names it.
+
+`RNQJS_AOT=off|profile|compile` overrides `aot.mode`.
+
+1. Set `"mode": "profile"` and build and run a release build as usual
+   (`react-native run-desktop --release`). The build prints a large
+   **AOT PROFILE BUILD -- DO NOT SHIP** banner: this build records a profile
+   and runs slower. It refuses to build under CI or for packaging unless
+   `RNQJS_AOT_ALLOW_PROFILE=1`.
+2. Use the app: the flows you exercise are what gets compiled.
+3. Run `npx react-native-quickjs aot pull`. It asks the running app for its
+   profile (or takes the one it wrote when it closed) and saves it to
+   `aot/app.qjsprof`, replacing the previous one. Commit that file.
+4. Set `"mode": "compile"` and build the release. The bundle step generates the
+   C code (into `node_modules/.cache/react-native-quickjs/aot`) and the native
+   build links it; it says how much it compiled and warns when the profile no
+   longer matches the bundle.
+
+`include` and `exclude` choose by the original file each function comes from,
+through the bundle's source map, for example to compile only a core library:
+`"include": ["src/core/**", "react"]`.
 
 ## Hermes compatibility
 
