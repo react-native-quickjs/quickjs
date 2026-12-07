@@ -2972,6 +2972,26 @@ int q2_build_ea(
           if (f->blocks[q2].start_pc == cp) { contb[k2] = q2; break; }
       }
     }
+    /* a block that ends in a suspension (initial_yield, yield, await) has no successor edge: the block after it is entered by a
+       resumption, which loads its registers from the frame. What that block reads is live across the suspension, so the frame
+       must hold it before the instruction runs. */
+    int32_t *resume_of = malloc(sizeof(int32_t) * (size_t)(f->nblocks > 0 ? f->nblocks : 1));
+    if (!resume_of) {
+      f->why = "out of memory";
+      goto fail;
+    }
+    for (i = 0; i < f->nblocks; i++) {
+      const Q2Block *sb = &f->blocks[i];
+      int q;
+      resume_of[i] = -1;
+      if (sb->ninsns <= 0) continue;
+      {
+        const ERole *rl = e_roles[f->insns[sb->first_insn + sb->ninsns - 1].rop];
+        if (rl == NULL || rl->control != E_CF_SUSPEND) continue;
+      }
+      for (q = 0; q < f->nblocks; q++)
+        if (f->blocks[q].start_pc == sb->end_pc) { resume_of[i] = q; break; }
+    }
     while (changed && pass++ < f->nblocks + 8) {
       changed = 0;
       for (i = f->nblocks - 1; i >= 0; i--) {
@@ -2981,6 +3001,7 @@ int q2_build_ea(
         for (n = 0; n < b->nsucc; n++)
           if (b->succ_block[n] < f->nblocks)
             bits_or(out, f->live_in + (size_t)b->succ_block[n] * words, words);
+        if (resume_of[i] >= 0) bits_or(out, f->live_in + (size_t)resume_of[i] * words, words);
         memcpy(cur, out, (size_t)words * 8);
         for (k = b->ninsns - 1; k >= 0; k--) {
           Q2Insn *in2 = &f->insns[b->first_insn + k];
@@ -3048,6 +3069,7 @@ int q2_build_ea(
         memcpy(f->live_out + (size_t)i * words, out, (size_t)words * 8);
       }
     }
+    free(resume_of);
     free(contb);
     free(use);
     free(def);
