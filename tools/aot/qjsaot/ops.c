@@ -6013,6 +6013,59 @@ static int e_emit_iter_fast(
   return 1;
 }
 
+/* The start and the close of a for-of or an array destructuring, before the instruction's op call: over a pristine Array or string with no
+   `return` reachable the engine's cursor entry is pushed (qjs_aot_iter_start_fast) or popped (qjs_aot_iter_close_fast) without the frame sync or
+   the step, and the registers the instruction writes take their values in their locals. The start is `op, reg w`: the iterable at w, replaced by
+   the iterator, with the cursor marker at w+1; the close writes no register. The IR also lists the other live registers as redefined, and they keep
+   the value they have. Returns 1 when the test was written; the caller writes the op call after it and the label `it_<pc>` after that. */
+static int e_emit_iter_ends_fast(
+    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, const Q2ValueId *cur) {
+  int w = 0, wr = 0, r, start = in->rop == ROP_iter_start;
+  char old[16][48], src[48];
+  if (in->rop != ROP_iter_start && in->rop != ROP_iter_close) return 0;
+  if (cur == NULL || in->nredef > 16) return 0;
+  if (start) {
+    if (in->narg < 1 || in->nredef < 2) return 0;
+    w = E_ROFF(in->arg[0]);
+    wr = w / 16;
+    if (w % 16 != 0 || wr < 0 || wr + 1 >= fn->nregs) return 0;
+  }
+  for (r = 0; r < in->nredef; r++) {
+    int rr = in->redef_reg[r];
+    Q2ValueId nv = in->redef_val[r], cv;
+    if (nv == Q2_NO_VALUE || nv >= (Q2ValueId)t->nvalues || t->lb[nv] != E_LB_TAG) return 0;
+    if (start && (rr == wr || rr == wr + 1)) continue;
+    if (rr < 0 || rr >= fn->nregs) return 0;
+    cv = cur[rr];
+    if (cv == E_INFRAME)
+      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * 16);
+    else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
+      snprintf(old[r], sizeof(old[r]), "v%u", (unsigned)cv);
+    else
+      return 0;
+  }
+  if (start) {
+    Q2ValueId cv = cur[wr];
+    if (cv == E_INFRAME)
+      snprintf(src, sizeof(src), "AOT_REG(fr, %d)", wr * 16);
+    else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
+      snprintf(src, sizeof(src), "v%u", (unsigned)cv);
+    else
+      return 0;
+    fprintf(f, "    { JSValue _it;\n      if (qjs_aot_iter_start_fast(ctx, f, %s, &_it)) {\n", src);
+  } else {
+    fprintf(f, "    {\n      if (qjs_aot_iter_close_fast(ctx, f)) {\n");
+  }
+  for (r = 0; r < in->nredef; r++) {
+    int rr = in->redef_reg[r];
+    fprintf(
+        f, "        v%u = %s;\n", (unsigned)in->redef_val[r],
+        start && rr == wr ? "_it" : start && rr == wr + 1 ? "JS_MKVAL(JS_TAG_CATCH_OFFSET, 0)" : old[r]);
+  }
+  fprintf(f, "        goto it_%d;\n      } }\n", in->pc);
+  return 1;
+}
+
 /* The step of a for-in, before the instruction's op call: qjs_aot_for_in_hit gives the next key and
    `done` when the step needs no lookup (a pinned walk over an object that keeps its shape, a dense
    array's small index), and the registers the step writes take their new values in their locals
@@ -6188,7 +6241,7 @@ static int emit_typed_opcall(
     return 1;
   }
 
-  iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
+  iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_iter_ends_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
               e_emit_forin_start_fast(f, fn, in, t, cur);
   (void)live;
   if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0) {
