@@ -377,7 +377,26 @@ static int rg_reg_before(const Q2Func *fn, int ii, int reg) {
 static int rg_redef_old(const RInst *I, const Q2Insn *in, int j) {
   const Q2Func *fn = &I->q;
   int ii = (int)(in - fn->insns);
-  return in->rop == ROP_put_global ? rg_reg_before(fn, ii, in->redef_reg[j]) : -1;
+  switch (in->rop) {
+    case ROP_put_global: break;
+    /* a private-name access with the register-listing form (see the case that emits it): the destination register is the result, the others keep their values */
+    case ROP_get_private: case ROP_put_private:
+      if (in->nuse < 3) return -1;
+      if (in->rop == ROP_get_private && in->narg > 0 && in->redef_reg[j] == (int)(in->arg[0].val / 16)) return -1;
+      break;
+    case ROP_special_object: case ROP_get_super: case ROP_super_get:
+      if (in->ndef != 0 || in->narg < 1 || in->arg[0].kind != 'r' || in->redef_reg[j] == (int)(in->arg[0].val / 16)) return -1;
+      break;
+    default: return -1;
+  }
+  return rg_reg_before(fn, ii, in->redef_reg[j]);
+}
+/* The text of a redefined register's new version as the copy of the register's value before the op: the typed local of an int or double, else the register's current name `cur`. */
+static void rg_redef_copy(FILE *o, const RInst *I, const Q2Insn *in, int d, const char *cur) {
+  int nt = rg_tyof(I, (int)in->redef_val[d]), ov = nt == RT_ANY ? -1 : rg_redef_old(I, in, d);
+  if (ov >= 0 && rg_tyof(I, ov) == nt)   /* a typed version is the typed register's own local */
+    fprintf(o, "        %s%c%u = %s%c%d;\n", I->pfx, nt == RT_I32 ? 'i' : 'd', (unsigned)in->redef_val[d], I->pfx, nt == RT_I32 ? 'i' : 'd', ov);
+  else fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d], cur);
 }
 
 /* The typing pass: fills I->ty / I->rw of every instance that is walked. */
@@ -626,6 +645,19 @@ static void rg_ty_decide(RCtx *c) {
       }
     }
   } while (changed);
+  if (getenv("QJS_AOT_REGION_REDEFCENSUS")) {
+    for (i = 0; i < c->nin_total; i++) {
+      const RInst *I = c->in[i];
+      int k, d;
+      if (I == NULL || I->ty == NULL) continue;
+      for (k = 0; k < I->q.ninsns; k++) {
+        const Q2Insn *in = &I->q.insns[k];
+        char nm[48];
+        e_rop_name((uint16_t)in->rop, nm, sizeof(nm));
+        for (d = 0; d < in->nredef; d++) fprintf(stderr, "redefcensus: %s %s\n", nm, rg_tyof(I, (int)in->redef_val[d]) == RT_ANY ? "any" : "typed");
+      }
+    }
+  }
   if (getenv("QJS_AOT_REGION_F64DBG")) rg_ty_dump(c);
 }
 

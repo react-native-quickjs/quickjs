@@ -3666,7 +3666,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (reg_ == dreg_) { dv = (int)in->redef_val[d_]; continue; }
           if (c->emit) {
             if (I->cur == NULL || reg_ < 0 || reg_ >= 256 || !I->cur[reg_][0]) return rg_fail(c, "pc %d: a private access redefines a register the region has no value for", in->pc);
-            fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d_], I->cur[reg_]);
+            rg_redef_copy(o, I, in, d_, I->cur[reg_]);
           }
           if (I->cur != NULL && reg_ >= 0 && reg_ < 256) snprintf(I->cur[reg_], 40, "%sv%u", I->pfx, (unsigned)in->redef_val[d_]);
         }
@@ -3678,7 +3678,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           int reg_ = in->redef_reg[d_];
           if (reg_ != dreg_ && c->emit) {
             if (I->cur == NULL || reg_ < 0 || reg_ >= 256 || !I->cur[reg_][0]) return rg_fail(c, "pc %d: a fallback op redefines a register the region has no value for", in->pc);
-            fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d_], I->cur[reg_]);
+            rg_redef_copy(o, I, in, d_, I->cur[reg_]);
           }
           if (I->cur != NULL && reg_ >= 0 && reg_ < 256) snprintf(I->cur[reg_], 40, "%sv%u", I->pfx, (unsigned)in->redef_val[d_]);
         }
@@ -4945,12 +4945,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               int reg_ = in->redef_reg[d_];
               if (!c->emit) continue;
               if (I->cur == NULL || reg_ < 0 || reg_ >= 256 || !I->cur[reg_][0]) return rg_fail(c, "pc %d: put_global redefines a register the region has no value for", in->pc);
-              if (c->emit) {
-                int nt_ = rg_tyof(I, (int)in->redef_val[d_]), ov_ = nt_ == RT_ANY ? -1 : rg_redef_old(I, in, d_);
-                if (ov_ >= 0 && rg_tyof(I, ov_) == nt_)   /* a typed version is the typed register's own local */
-                  fprintf(o, "        %s%c%u = %s%c%d;\n", I->pfx, nt_ == RT_I32 ? 'i' : 'd', (unsigned)in->redef_val[d_], I->pfx, nt_ == RT_I32 ? 'i' : 'd', ov_);
-                else fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d_], I->cur[reg_]);
-              }
+              if (c->emit) rg_redef_copy(o, I, in, d_, I->cur[reg_]);
             }
             for (d_ = 0; d_ < in->nredef && I->cur != NULL; d_++)
               if (in->redef_reg[d_] >= 0 && in->redef_reg[d_] < 256) snprintf(I->cur[in->redef_reg[d_]], 40, "%sv%u", I->pfx, (unsigned)in->redef_val[d_]);
