@@ -13537,12 +13537,20 @@ static void e_fprint_hit(FILE *f, const Q2Func *fn, const char *ind, const char 
             ind, recv, site, out);
 }
 
+/* A read site that saw more shapes than the profile keeps cells for: the cells miss on most executions. */
+static int e_site_mega(const Q2Func *fn, int site) {
+  int osite = 0, nsh = 0;
+  uint64_t sh4[4];
+  const uint8_t *dg = e_site_dg(fn, site, &osite);
+  return dg != NULL && qjs_aot_prof_site(dg, osite, &nsh, sh4) && nsh > 4;
+}
+
 static int emit_typed_this_field(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
   const ERole *role = e_roles[in->rop];
   Q2ValueId fv, rv;
-  int site, freg, rreg, tl_lmt = 0, tl_pme = 0;
+  int site, freg, rreg, tl_lmt = 0, tl_pme = 0, plain_open = 0;
   char tlbuf[32];
 
   if (!have_types || t == NULL) return 0;
@@ -13610,7 +13618,15 @@ static int emit_typed_this_field(
       if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
       fprintf(f, "        } else E_GOTO(vx, %d);\n      }\n    }\n", in->pc);
     } else {
+      /* a field of a plain receiver no cell serves (a site that sees more shapes than the cells hold): read through the shape */
+      int pl = in->rop == ROP_get_this_field && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && e_site_mega(fn, site);
+      if (pl) {
+        fprintf(f, "        if (qjs_aot_get_atom_plain(_t, qjs_aot_ld_u32(ecb + %d), &_v)) {\n", in->arg[2].off);
+        if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
+        fprintf(f, "        } else {\n");
+      }
       if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+      if (pl) fprintf(f, "        }\n");
       fprintf(f, "      }\n    }\n");
     }
     if (cur != NULL) {
@@ -13652,8 +13668,16 @@ static int emit_typed_this_field(
     if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
     fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * 16);
   }
+  if (in->rop == ROP_get_this_field && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && e_site_mega(fn, site)) {
+    /* a field of a plain receiver no cell serves: read through the shape */
+    fprintf(f, "        if (qjs_aot_get_atom_plain(_t, qjs_aot_ld_u32(ecb + %d), &_v)) {\n", in->arg[2].off);
+    if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
+    fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * 16);
+    plain_open = 1;
+  }
   fprintf(f, "        if (_own) JS_FreeValue(ctx, _t);\n");
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+  if (plain_open) fprintf(f, "        }\n");
   if (tl_lmt) fprintf(f, "        }\n");
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
