@@ -4477,9 +4477,14 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                                   "          if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_) && (uint32_t)JS_VALUE_GET_INT(%sv%d) < *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT), 1)) {\n"
                                   "            e_ = (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[(uint32_t)JS_VALUE_GET_INT(%sv%d)];\n"
                                   "            if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n"
-                                  "          } else if (__builtin_expect(!q2_elem_hit_lz(%sv%d, %sv%d, &e_, 1), 0)) goto %s;\n"
+                                  "          } else if (__builtin_expect(!q2_elem_hit_lz(%sv%d, %sv%d, &e_, 1), 0)) {\n"
+                                  /* a string key names a property of a plain object through its shape (a per-site cache of the slot found), with no code run; a
+                                     key or receiver the cache does not serve leaves */
+                                  "            static Q2KC kc_[Q2_KC_N];\n"
+                                  "            if (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0)) goto %s;\n"
+                                  "          }\n"
                                   "          %sv%d = e_; }\n",
-                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, xl, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
+                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, xl, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
           break;
 #include "region_ops_arith.inc"
 #include "region_ops_call.inc"
