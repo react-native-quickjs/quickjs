@@ -68,6 +68,15 @@ static int rg_rec_load_ty(const Q2Value *v) {
   return RT_ANY;
 }
 
+/* The value load `d` of an instruction defines: its def d, or for a private read (which has no def; its result is the new version of the destination register) that version. -1 when none. */
+static int rg_ld_val(const Q2Insn *in, int d) {
+  int j;
+  if (d < in->ndef) return (int)in->def[d];
+  if (in->rop == ROP_get_private && d == 0 && in->ndef == 0 && in->narg > 0)
+    for (j = 0; j < in->nredef; j++) if (in->redef_reg[j] == (int)(in->arg[0].val / 16)) return (int)in->redef_val[j];
+  return -1;
+}
+
 /* which defs of an instruction are loads (a JSValue the existing code makes, converted and guarded after it): bit 0 = def 0, bit 1 = def 1; 0 for any other instruction. */
 static int rg_ty_loaddefs(const RInst *I, const Q2Insn *in) {
   switch (in->rop) {
@@ -206,7 +215,7 @@ static int rg_is_call_op(const Q2Insn *in) { return in->rop == ROP_call || in->r
 /* The type of def d of instruction `in` of instance I from the types so far (I->ty): RT_ANY when the producer is not whitelisted. */
 static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
   const Q2Func *fn = &I->q;
-  const Q2Value *rec = in->ndef > 0 ? &fn->values[in->def[0]] : NULL;
+  const Q2Value *rec = rg_ld_val(in, 0) >= 0 ? &fn->values[rg_ld_val(in, 0)] : NULL;
   RArith ar;
   int u0 = in->nuse >= 1 ? (int)in->use[0] : -1, u1 = in->nuse >= 2 ? (int)in->use[1] : -1, ld = rg_ty_loaddefs(I, in);
   if (ld & (1 << d)) {
@@ -220,7 +229,7 @@ static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
       }
     }
     if (in->rop == ROP_get_length) return RT_I32;
-    return rg_rec_load_ty(&fn->values[in->def[d]]);
+    return rg_rec_load_ty(&fn->values[rg_ld_val(in, d)]);
   }
   if (rg_is_call_op(in)) return d == 0 && in->ndef >= 1 ? rg_arms_ty(c, I->id, (int)in->def[0]) : RT_ANY;
   switch (in->rop) {
@@ -415,10 +424,16 @@ static void rg_ty_decide(RCtx *c) {
     memset(I->ty, RT_ANY, (size_t)(fn->nvalues > 0 ? fn->nvalues : 1));
     for (k = 0; k < fn->ninsns; k++) {
       const Q2Insn *in = &fn->insns[k];
-      for (d = 0; d < in->ndef && d < 2; d++) if ((int32_t)in->def[d] >= 0 && (int32_t)in->def[d] < fn->nvalues && rg_ty_cand(I, in, d)) I->ty[in->def[d]] = RT_BOT;
+      for (d = 0; d < 2; d++) if (rg_ld_val(in, d) >= 0 && rg_ld_val(in, d) < fn->nvalues && rg_ty_cand(I, in, d)) I->ty[rg_ld_val(in, d)] = RT_BOT;
       /* a register a fallback redefines is a plain JSValue */
       for (d = 0; d < in->nredef; d++) if (in->redef_val[d] < (Q2ValueId)fn->nvalues) {
-        I->ty[in->redef_val[d]] = rg_redef_old(I, in, d) >= 0 && getenv("QJS_AOT_REGION_NOREDEFTY") == NULL ? RT_BOT : RT_ANY;
+        if (rg_redef_old(I, in, d) >= 0 && getenv("QJS_AOT_REGION_NOREDEFTY") == NULL) I->ty[in->redef_val[d]] = RT_BOT;
+        else {
+          /* a redefined register that is also a def of a load (a private read's destination) keeps the load's candidacy */
+          int isdef_ = 0, e_;
+          for (e_ = 0; e_ < 2; e_++) if (rg_ld_val(in, e_) == (int)in->redef_val[d] && rg_ty_cand(I, in, e_)) isdef_ = 1;
+          if (!isdef_) I->ty[in->redef_val[d]] = RT_ANY;
+        }
         if (in->rop == ROP_put_global && getenv("QJS_AOT_REGION_F64TRACE") && rg_redef_old(I, in, d) < 0) fprintf(stderr, "f64trace: root %.8s r%d redef v%d reg %d insn %d has no old value in the block\n", c->hex, i, (int)in->redef_val[d], in->redef_reg[d], k);
       }
     }
@@ -444,8 +459,8 @@ static void rg_ty_decide(RCtx *c) {
       fn = &I->q;
       for (k = 0; k < fn->ninsns; k++) {
         const Q2Insn *in = &fn->insns[k];
-        for (d = 0; d < in->ndef && d < 2; d++) {
-          int v = (int)in->def[d], nt;
+        for (d = 0; d < 2; d++) {
+          int v = rg_ld_val(in, d), nt;
           if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || !rg_ty_cand(I, in, d)) continue;
           nt = rg_ty_join(I->ty[v], rg_ty_transfer(c, I, in, d));
           if (nt != I->ty[v]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s pass %d r%d_v%d insn %d becomes ANY (was %d)\n", c->hex, pass, i, v, k, I->ty[v]); I->ty[v] = (uint8_t)nt; changed = 1; }
@@ -463,7 +478,7 @@ static void rg_ty_decide(RCtx *c) {
         for (d = 0; d < in->nredef; d++) {
           int v = (int)in->redef_val[d], ov, nt;
           if (getenv("QJS_AOT_ENTRYDBG") && i == 1 && !strncmp(c->hex, "c2ffc626", 8)) fprintf(stderr, "entrydbg: pass %d redef v%d ty %d old %d oldty %d\n", pass, v, v >= 0 && v < fn->nvalues ? I->ty[v] : -1, v >= 0 ? rg_redef_old(I, in, d) : -2, v >= 0 && rg_redef_old(I, in, d) >= 0 ? rg_tyof(I, rg_redef_old(I, in, d)) : -3);
-          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || (ov = rg_redef_old(I, in, d)) < 0) continue;
+          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || v == rg_ld_val(in, 0) || (ov = rg_redef_old(I, in, d)) < 0) continue;
           nt = rg_ty_join(I->ty[v], rg_tyof(I, ov));
           if (nt != I->ty[v]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s pass %d redef r%d_v%d (reg %d) insn %d becomes ANY: old v%d ty %d\n", c->hex, pass, i, v, in->redef_reg[d], (int)(in - fn->insns), ov, rg_tyof(I, ov)); I->ty[v] = (uint8_t)nt; changed = 1; }
         }
@@ -515,7 +530,7 @@ static void rg_ty_decide(RCtx *c) {
         }
         for (d = 0; d < in->nredef; d++) {
           int v = (int)in->redef_val[d], ov;
-          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY) continue;
+          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || v == rg_ld_val(in, 0)) continue;
           ov = rg_redef_old(I, in, d);
           if (ov < 0 || !rg_ty_num(I, ov) || rg_tyof(I, ov) != I->ty[v]) { if (getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s redef r%d_v%d (reg %d) of insn %d drops to ANY: old v%d ty %d\n", c->hex, i, v, in->redef_reg[d], (int)(in - fn->insns), ov, ov >= 0 ? rg_tyof(I, ov) : -1); I->ty[v] = RT_ANY; changed = 1; }
         }
@@ -820,9 +835,9 @@ static int rg_ty_wrap_begin(RCtx *c, RInst *I, const Q2Insn *in, FILE *o) {
   (void)c;
   g_vty_dv = -1;
   if (ld == 0 || I->ty == NULL) return 0;
-  for (d = 0; d < 2 && d < in->ndef; d++) {
-    if (!(ld & (1 << d)) || !rg_ty_num(I, (int)in->def[d])) continue;
-    fprintf(o, "#undef %sv%d\n#define %sv%d ldv%d_\n", I->pfx, (int)in->def[d], I->pfx, (int)in->def[d], d);
+  for (d = 0; d < 2; d++) {
+    if (!(ld & (1 << d)) || rg_ld_val(in, d) < 0 || !rg_ty_num(I, rg_ld_val(in, d))) continue;
+    fprintf(o, "#undef %sv%d\n#define %sv%d ldv%d_\n", I->pfx, rg_ld_val(in, d), I->pfx, rg_ld_val(in, d), d);
     mask |= 1 << d;
   }
   if (mask) {
@@ -835,12 +850,12 @@ static void rg_ty_wrap_end(RCtx *c, RInst *I, const Q2Insn *in, FILE *o, int mas
   int d;
   (void)c;
   if (!mask) return;
-  for (d = 0; d < 2; d++) if ((mask & (1 << d)) && (int)in->def[d] != g_vty_dv) { char sn[16]; snprintf(sn, sizeof(sn), "ldv%d_", d); rg_emit_load_conv(o, I, (int)in->def[d], sn, xl); }
+  for (d = 0; d < 2; d++) if ((mask & (1 << d)) && rg_ld_val(in, d) != g_vty_dv) { char sn[16]; snprintf(sn, sizeof(sn), "ldv%d_", d); rg_emit_load_conv(o, I, rg_ld_val(in, d), sn, xl); }
   fprintf(o, "        }\n");
   for (d = 0; d < 2; d++) {
     if (!(mask & (1 << d))) continue;
-    fprintf(o, "#undef %sv%d\n", I->pfx, (int)in->def[d]);
-    rg_ty_macro(o, I, (int)in->def[d]);
+    fprintf(o, "#undef %sv%d\n", I->pfx, rg_ld_val(in, d));
+    rg_ty_macro(o, I, rg_ld_val(in, d));
   }
 }
 
