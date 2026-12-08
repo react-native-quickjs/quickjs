@@ -5721,6 +5721,15 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#else\n"
         "#define Q2_ARR_AT(p_, k_) ((*(JSValue *const *)((p_) + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[k_])\n"
         "#endif\n"
+        /* The element storage and its kind read once, for a loop that runs nothing that could move them: the element k of storage b_ of kind kd_ (Q2_ARR_AT's answer). */
+        "#define Q2_ARR_BASE(p_) (*(const void *const *)((p_) + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))\n"
+        "#if QJS_AOT_PACKED_ARRAYS\n"
+        "#define Q2_ARR_KIND(p_) ((unsigned)(p_)[QJS_AOT_OFF_JSOBJECT_ARR_KIND])\n"
+        "#define Q2_ARR_AT_B(b_, kd_, k_) ((kd_) == 0 ? ((const JSValue *)(b_))[k_] : (kd_) == 1 ? JS_MKVAL(JS_TAG_INT, ((const int32_t *)(b_))[k_]) : E_BOX_F64(((const double *)(b_))[k_]))\n"
+        "#else\n"
+        "#define Q2_ARR_KIND(p_) 0u\n"
+        "#define Q2_ARR_AT_B(b_, kd_, k_) (((const JSValue *)(b_))[k_])\n"
+        "#endif\n"
         "#define Q2_DKEY(d_) ({ double dk_ = (d_); int32_t ik_ = (dk_ >= 0.0 && dk_ <= 2147483647.0) ? (int32_t)dk_ : -1; (ik_ >= 0 && (double)ik_ == dk_ && !(dk_ == 0.0 && signbit(dk_))) ? JS_MKVAL(JS_TAG_INT, ik_) : __JS_NewFloat64(dk_); })\n"
         /* An int32 from a boxed value: an int is the one-compare fast arm; an integral float64
            (not -0, in range) converts; anything else is the caller's exit. */

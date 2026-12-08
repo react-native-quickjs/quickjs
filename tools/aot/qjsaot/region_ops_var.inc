@@ -84,7 +84,8 @@
           if (c->emit) {
             if (u0 >= fn->nvalues) return rg_fail(c, "pc %d: a captured variable is stored from no value", in->pc);
             fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s;\n", src_, xl);
-            fprintf(o, "        { JSValue *vp_ = q2_var_buf(f) + %d; if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(*vp_) || JS_VALUE_GET_TAG(*vp_) == JS_TAG_UNINITIALIZED, 0)) goto %s; *vp_ = %s; }\n", (int)I->g->closure_idx[slot_], xl, src_);
+            if (slot_ < 64 && (c->cb[I->cbk - 1].hput >> slot_ & 1)) fprintf(o, "        cbv_%d_%d = %s;\n", I->cbk - 1, slot_, src_);
+            else fprintf(o, "        { JSValue *vp_ = q2_var_buf(f) + %d; if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(*vp_) || JS_VALUE_GET_TAG(*vp_) == JS_TAG_UNINITIALIZED, 0)) goto %s; *vp_ = %s; }\n", (int)I->g->closure_idx[slot_], xl, src_);
           }
           I->cbeff = 1;   /* an exit after this cannot resume the builtin: the slot already holds the new value */
           break;
@@ -96,7 +97,8 @@
           if (I->cbk) {
             /* a variable of the root captured by an array builtin's callback: the slot of the root's variable area, which nothing but the callback itself writes while the loop runs, read without a reference */
             if (slot_ >= I->g->closure_count || I->g->closure_type[slot_] != 0) return rg_fail(c, "pc %d: get_var_ref of a variable that is not a root local", in->pc);
-            if (c->emit) fprintf(o, "        { JSValue t_ = q2_var_buf(f)[%d]; if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED, 0)) goto %s; %sv%d = t_; }\n", (int)I->g->closure_idx[slot_], xl, I->pfx, dv);
+            if (c->emit && slot_ < 64 && (c->cb[I->cbk - 1].hoist >> slot_ & 1)) fprintf(o, "        %sv%d = cbv_%d_%d;\n", I->pfx, dv, I->cbk - 1, slot_);
+            else if (c->emit) fprintf(o, "        { JSValue t_ = q2_var_buf(f)[%d]; if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED, 0)) goto %s; %sv%d = t_; }\n", (int)I->g->closure_idx[slot_], xl, I->pfx, dv);
             break;
           }
           if (!is_root && I->co[0] == 0) return rg_fail(c, "pc %d: get_var_ref in an inlined callee whose function object is not known", in->pc);

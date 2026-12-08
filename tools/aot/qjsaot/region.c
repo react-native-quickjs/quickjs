@@ -253,7 +253,7 @@ typedef struct RCtx {
   struct { int k; char name[40]; } ab[8]; int nab;
   /* the array builtins (every/some/forEach/reduce) whose loop the region runs with the callback expanded in it: the instance of the callback, the call, the builtin's magic, the callback's pool index, the receiver and
      result values, and the stub that continues the builtin in the engine from the element being run (the loop's state is in function-scope locals, cbk_/cbl_/cbr_) */
-  int cbany; struct RCb { int inst, ci, pc, special, reduce, cpool, recv, dst, stub, poison, hasinit; int meth; } cb[8]; int ncb;
+  int cbany; struct RCb { int inst, ci, pc, special, reduce, cpool, recv, dst, stub, poison, hasinit; int meth; uint64_t hoist, hput; } cb[8]; int ncb;
   uint32_t cbmeth;   /* the builtin methods the init must find as the engine's (bit per RCbMeth) */
 } RCtx;
 static void rg_vb_mat(RStr *out, const RInst *I, const struct RVB *vb, const char *hex);

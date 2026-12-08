@@ -29,11 +29,13 @@ function k(a, lim0) {
   var r1 = a.length ? a.reduce(function (acc, x) { return acc > x ? acc : x; }) : -1;
   return [e, s, t, h, r1].join(',');
 }
+function kh(a, init) { var h = init, m = 2; a.forEach(function (x) { h = (h + (x & m)) | 0; }); return String(h); }
 function kv(a) { var lim = 5, n = 0; return [a.every(function (x) { return x > lim; }), a.some(function (x) { return x > lim + n; })].join(); }
 var TRAIN = false;
 var out = [], tot = 0, i;
 var base = []; for (i = 0; i < 40; i++) base.push(i * 3 + 1);
 for (i = 0; i < 3000; i++) tot = (tot + k(base, i & 15).length) | 0;
+for (i = 0; i < 3000; i++) tot = (tot + kh(base, i & 7).length) | 0;
 out.push('train ' + tot);
 if (!TRAIN) {
   out.push(k(base, 3));
@@ -52,6 +54,16 @@ if (!TRAIN) {
   out.push(k([7], 1));
   var big2 = []; big2[3] = 1; big2.length = 6; out.push(k(big2, 0));
   out.push(kv([6, 7, 8]) + ' ' + kv(['9', 1]));
+  /* a captured variable the loop writes lives in a local while it runs: the engine takes over at the element after earlier stores, from the frame's slot */
+  out.push(kh([1, 2, 3, '4', 5], 0));
+  out.push(kh([1, 2, 3, 1.5, 5], 0));
+  out.push(kh([1, 2, { valueOf() { out.push('valueOf'); return 3; } }, 5], 0));
+  out.push(kh(base, '5'));
+  out.push(kh(base, 2.5));
+  out.push(kh(base, { valueOf() { return 9; } }));
+  out.push(kh([], 4));
+  out.push(kh([3], 2147483647));
+  out.push(k([1, 2, 3, '4', 5], 1));
   var save = Array.prototype.every;
   Array.prototype.every = function () { return 'patched'; };
   out.push(k(base, 3));
@@ -69,6 +81,7 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || ex
 "$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --min-calls 1000 --min-loop-iters 1000 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
 n=$(grep -c 'cbs_[0-9]*:;' "$W/u.c")
+grep -q 'cbv_[0-9]*_[0-9]* = ' "$W/u.c" || { echo "FAIL no captured variable was held in a local"; exit 1; }
 [ "$n" -ge 4 ] || { echo "FAIL $n expanded array loops, want 4"; exit 1; }
 clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
 clang $CF -I"$W" -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o" &&

@@ -83,6 +83,13 @@ static int rg_cb_body_ok(const JSAotGenFunc *g, int nvars, int maxargs, int *nst
   return ok;
 }
 
+/* The captured variables the callback writes go back to the frame's variable area from the locals that held them in the loop. */
+static void rg_cb_flush(const RCtx *c, int bi, const JSAotGenFunc *cg, FILE *o) {
+  int k;
+  for (k = 0; k < 64 && k < cg->closure_count; k++)
+    if (c->cb[bi].hput >> k & 1) fprintf(o, "      q2_var_buf(f)[%d] = cbv_%d_%d;\n", (int)cg->closure_idx[k], bi, k);
+}
+
 /* The plan for the closure value `cdv` of the root: it is made by a make_closure of a function the unit has, used once, as the callback argument of a call to every / some /
    forEach (one argument) or reduce (one or two) on a method read the region defers, the callback fits rg_cb_body_ok, the root has the variable area its captures name. */
 #define CBW(l) do { if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: array callback plan refused at region_fn_arrcb.inc:%d\n", (l)); } while (0)
@@ -207,6 +214,7 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
   fprintf(o, "      ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%s);\n", arr_);
   fprintf(o, "      if (__builtin_expect(!q2_array_plain(ctx, ap_, &cn_, &lp_) || QJS_AOT_ARR_HOLES(ap_), 0)) goto %s;\n", xl0);
   fprintf(o, "      cbl_%d = (int64_t)cn_; cbk_%d = 0;\n", bi, bi);
+  fprintf(o, "      const void *eb_ = Q2_ARR_BASE(ap_); unsigned ek_ = Q2_ARR_KIND(ap_); (void)eb_; (void)ek_;\n");
   if (P.reduce) {
     char in_[48];
     if (P.hasinit) {
@@ -214,24 +222,47 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
       fprintf(o, "      cbr_%d = %s;\n", bi, in_);
     } else {
       fprintf(o, "      if (__builtin_expect(cn_ == 0, 0)) goto %s;\n", xl0);
-      fprintf(o, "      cbr_%d = Q2_ARR_AT(ap_, 0); cbk_%d = 1;\n", bi, bi);
+      fprintf(o, "      cbr_%d = Q2_ARR_AT_B(eb_, ek_, 0); cbk_%d = 1;\n", bi, bi);
     }
   } else {
     fprintf(o, "      cbr_%d = %s;\n", bi, P.special == 0 ? "JS_TRUE" : P.special == 1 ? "JS_FALSE" : "JS_UNDEFINED");
   }
+  /* A captured variable the callback only reads holds one value for the whole loop (the callback is the only code that runs, and it does not write this slot): it is read once,
+     before the loop, as the loop's first read would, so the loop's reads are of a local the compiler keeps in a register. */
+  {
+    uint64_t rd = 0, wr = 0;
+    int k;
+    B->hoist = 0; B->hput = 0;
+    for (k = 0; k < J->q.ninsns; k++) {
+      const Q2Insn *x = &J->q.insns[k];
+      if (x->rop == ROP_get_var_ref && x->narg >= 2 && x->arg[1].val >= 0 && x->arg[1].val < 64) rd |= 1ull << x->arg[1].val;
+      else if (x->rop == ROP_put_var_ref && x->narg >= 1 && x->arg[0].val >= 0 && x->arg[0].val < 64) wr |= 1ull << x->arg[0].val;
+    }
+    for (k = 0; k < 64; k++)
+      if (((rd | wr) >> k & 1) && k < P.cg->closure_count && P.cg->closure_type[k] == 0) {
+        B->hoist |= 1ull << k;
+        fprintf(o, "      JSValue cbv_%d_%d = q2_var_buf(f)[%d]; if (__builtin_expect(JS_VALUE_GET_TAG(cbv_%d_%d) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n", bi, k, (int)P.cg->closure_idx[k], bi, k, xl0);
+        /* a slot the callback writes lives in the local while the loop runs and goes back to the frame where the loop ends or the engine takes over; it is stored only an int over a value that holds no reference */
+        if (wr >> k & 1) {
+          B->hput |= 1ull << k;
+          fprintf(o, "      if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(cbv_%d_%d), 0)) goto %s;\n", bi, k, xl0);
+        }
+      }
+  }
   fprintf(o, "      for (; cbk_%d < cbl_%d; cbk_%d++) {\n", bi, bi, bi);
   fprintf(o, "        if (__builtin_expect(Q2_POLL_HITB(ctx, pq_), 0)) goto cbs_%d;\n", bi);
   if (P.reduce) {
-    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, cbr_%d); qjs_aot_vcopy(&cba_%d_1, Q2_ARR_AT(ap_, cbk_%d));\n", bi, bi, bi, bi);
+    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, cbr_%d); qjs_aot_vcopy(&cba_%d_1, Q2_ARR_AT_B(eb_, ek_, cbk_%d));\n", bi, bi, bi, bi);
     fprintf(o, "        cba_%d_2 = JS_MKVAL(JS_TAG_INT, (int32_t)cbk_%d); qjs_aot_vcopy(&cba_%d_3, %s);\n", bi, bi, bi, arr_);
   } else {
-    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, Q2_ARR_AT(ap_, cbk_%d));\n", bi, bi);
+    fprintf(o, "        qjs_aot_vcopy(&cba_%d_0, Q2_ARR_AT_B(eb_, ek_, cbk_%d));\n", bi, bi);
     fprintf(o, "        cba_%d_1 = JS_MKVAL(JS_TAG_INT, (int32_t)cbk_%d); qjs_aot_vcopy(&cba_%d_2, %s);\n", bi, bi, bi, arr_);
   }
   if (!rg_walk_inst(c, ci, rootcur, root)) return 0;
   if (P.reduce) fprintf(o, "        qjs_aot_vcopy(&cbr_%d, %sres);\n", bi, J->pfx);
   else if (P.special < 2) fprintf(o, "        { JSValue t_ = %sres; int b_ = JS_VALUE_GET_TAG(t_) == JS_TAG_BOOL ? JS_VALUE_GET_INT(t_) != 0 : JS_ToBool(ctx, t_); if (b_ != %d) { cbr_%d = %s; break; } }\n", J->pfx, P.special == 0, bi, P.special == 0 ? "JS_FALSE" : "JS_TRUE");
   fprintf(o, "      }\n");
+  rg_cb_flush(c, bi, P.cg, o);
   /* the loop is done: the result is held to the region's end when it is a reference (a reduce that returns an element, or the initial value) */
   fprintf(o, "      %sv%d = cbr_%d;\n", I->pfx, dst, bi);
   if (P.reduce) fprintf(o, "      rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, cbr_%d);\n", bi);
@@ -239,6 +270,7 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
   /* the engine continues: the callback's closure is made (its variables are in the frame), the builtin's own loop resumes at the element being run; what runs is arbitrary
      as far as the region is concerned, so the values the frames still use are held and the facts are tested after, as for any call made out of line */
   fprintf(o, "      cbs_%d:;\n", bi);
+  rg_cb_flush(c, bi, P.cg, o);
   {
     char xo[32];
     int reg;
