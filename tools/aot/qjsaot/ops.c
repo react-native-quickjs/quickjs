@@ -14029,6 +14029,17 @@ static int emit_typed_field_write(
         fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r2 * 16, (unsigned)lv2);
     }
     fprintf(f, "        if (_ar < 0) return qjs_aot_throw_here(ctx, f, %d);\n", in->pc);
+    /* a store to an own property of a receiver the site's cells do not hold (a site that saw more shapes than the profile keeps) */
+    if (e_site_mega(fn, site))
+      fprintf(
+          f,
+          "        { JSValue _pv = %s;\n"
+          "          if (!qjs_aot_put_own_plain(ctx, v%u, qjs_aot_ld_u32(q2_code(f) + %d), _pv) &&\n"
+          "              qjs_aot_put_field_slow(ctx, f, q2_code(f) + %d, v%u,\n"
+          "                  (int)qjs_aot_ld_u32(q2_code(f) + %d), %d, _pv) < 0)\n"
+          "              return qjs_aot_throw_here(ctx, f, %d); }\n",
+          boxed, (unsigned)rv, in->arg[1].off, in->pc, (unsigned)rv, in->arg[1].off, site, in->pc);
+    else
     fprintf(
         f,
         "        { JSValue _pv = %s;\n"
