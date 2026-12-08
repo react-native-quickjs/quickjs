@@ -318,6 +318,8 @@ static void rg_ty_dump(RCtx *c) {
           }
         }
       }
+      if (I->ty[v] == RT_ANY && di >= 0 && di < I->q.ninsns && (I->q.insns[di].rop == ROP_move || I->q.insns[di].rop == ROP_move_s || I->q.insns[di].rop == ROP_move_xfer) && I->q.insns[di].nuse >= 1)
+        fprintf(stderr, " <- v%d(%s)", (int)I->q.insns[di].use[0], rg_tyof(I, (int)I->q.insns[di].use[0]) == RT_ANY ? "any" : "num");
       if (I->ty[v] == RT_ANY && di < 0) {
         int bb, jj;
         for (bb = 0; bb < I->q.nblocks; bb++) for (jj = 0; jj < I->q.blocks[bb].nparams; jj++) if ((int)I->q.blocks[bb].param_val[jj] == v) fprintf(stderr, " blk%d.p%d(npred %d)", bb, jj, I->q.blocks[bb].npreds);
@@ -341,6 +343,43 @@ static void rg_ty_dump(RCtx *c) {
   }
 }
 
+/* The argument position of entry-block parameter j of an inlined instance that has the register view (its argument slots start as the call's arguments), else -1. */
+static int rg_entry_arg(const RInst *I, int j) {
+  const Q2Block *B;
+  int ab, r;
+  if (I->id == 0 || !I->vr || I->g == NULL || I->cbk || I->q.nblocks < 1) return -1;
+  B = &I->q.blocks[0];
+  if (j < 0 || j >= B->nparams) return -1;
+  r = B->param_reg[j];
+  ab = I->g->reg_count + I->g->var_count;
+  return r >= ab && r < ab + I->g->arg_count ? r - ab : -1;
+}
+
+/* The value register `reg` holds just before instruction `ii` of `fn` (-1 when the scan finds none): the latest definition or redefinition in the block, else the block's own parameter. */
+static int rg_reg_before(const Q2Func *fn, int ii, int reg) {
+  int b = -1, k, j, d;
+  const Q2Block *B;
+  for (j = 0; j < fn->nblocks; j++) if (ii >= fn->blocks[j].first_insn && ii < fn->blocks[j].first_insn + fn->blocks[j].ninsns) { b = j; break; }
+  if (b < 0) { if (getenv("QJS_AOT_ENTRYDBG")) fprintf(stderr, "entrydbg: insn %d is in no block\n", ii); return -1; }
+  B = &fn->blocks[b];
+  if (0) { fprintf(stderr, "entrydbg: before insn %d reg %d block %d first %d:", ii, reg, b, B->first_insn); for (k = B->first_insn; k < ii; k++) { const Q2Insn *x = &fn->insns[k]; fprintf(stderr, " [rop %d ndef %d", x->rop, x->ndef); for (d = 0; d < x->ndef; d++) fprintf(stderr, " d%d:reg%d", (int)x->def[d], (int)fn->values[x->def[d]].reg); fprintf(stderr, "]"); } fprintf(stderr, "\n"); }
+  for (k = ii - 1; k >= B->first_insn; k--) {
+    const Q2Insn *x = &fn->insns[k];
+    for (j = 0; j < x->nredef; j++) if (x->redef_reg[j] == reg) return (int)x->redef_val[j];
+    for (d = 0; d < x->ndef; d++) if ((int32_t)x->def[d] >= 0 && (int)x->def[d] < fn->nvalues && fn->values[x->def[d]].reg == reg) return (int)x->def[d];
+  }
+  for (j = 0; j < B->nparams; j++) if ((int32_t)B->param_val[j] >= 0 && (int)B->param_val[j] < fn->nvalues && fn->values[B->param_val[j]].reg == reg) return (int)B->param_val[j];
+  for (j = 0; j < B->nlive_in; j++) if (B->in_reg[j] == reg && (int32_t)B->in_val[j] >= 0 && (int)B->in_val[j] < fn->nvalues) return (int)B->in_val[j];
+  if (getenv("QJS_AOT_ENTRYDBG")) { fprintf(stderr, "entrydbg: no value of reg %d before insn %d (block %d first %d nparams %d nlive_in %d):", reg, ii, b, B->first_insn, B->nparams, B->nlive_in); for (j = 0; j < B->nlive_in; j++) fprintf(stderr, " in_reg%d=v%d", B->in_reg[j], (int)B->in_val[j]); for (k = B->first_insn; k < ii; k++) { const Q2Insn *x = &fn->insns[k]; fprintf(stderr, " [rop %d", x->rop); for (d = 0; d < x->ndef; d++) fprintf(stderr, " d%d:reg%d", (int)x->def[d], (int)fn->values[x->def[d]].reg); fprintf(stderr, "]"); } fprintf(stderr, "\n"); }
+  return -1;
+}
+/* A store to a global binding changes none of the registers the IR gives it new versions of: each version is the register's value before it, and has that value's type. */
+static int rg_redef_old(const RInst *I, const Q2Insn *in, int j) {
+  const Q2Func *fn = &I->q;
+  int ii = (int)(in - fn->insns);
+  return in->rop == ROP_put_global ? rg_reg_before(fn, ii, in->redef_reg[j]) : -1;
+}
+
 /* The typing pass: fills I->ty / I->rw of every instance that is walked. */
 static void rg_ty_decide(RCtx *c) {
   int i, pass, changed;
@@ -359,8 +398,15 @@ static void rg_ty_decide(RCtx *c) {
       const Q2Insn *in = &fn->insns[k];
       for (d = 0; d < in->ndef && d < 2; d++) if ((int32_t)in->def[d] >= 0 && (int32_t)in->def[d] < fn->nvalues && rg_ty_cand(I, in, d)) I->ty[in->def[d]] = RT_BOT;
       /* a register a fallback redefines is a plain JSValue */
-      for (d = 0; d < in->nredef; d++) if (in->redef_val[d] < (Q2ValueId)fn->nvalues) I->ty[in->redef_val[d]] = RT_ANY;
+      for (d = 0; d < in->nredef; d++) if (in->redef_val[d] < (Q2ValueId)fn->nvalues) {
+        I->ty[in->redef_val[d]] = rg_redef_old(I, in, d) >= 0 && getenv("QJS_AOT_REGION_NOREDEFTY") == NULL ? RT_BOT : RT_ANY;
+        if (in->rop == ROP_put_global && getenv("QJS_AOT_REGION_F64TRACE") && rg_redef_old(I, in, d) < 0) fprintf(stderr, "f64trace: root %.8s r%d redef v%d reg %d insn %d has no old value in the block\n", c->hex, i, (int)in->redef_val[d], in->redef_reg[d], k);
+      }
     }
+    if (getenv("QJS_AOT_ENTRYDBG") && fn->nblocks > 0) { int q_; fprintf(stderr, "entrydbg: root %.8s inst %d id=%d vr=%d cbk=%d regc=%d varc=%d argc=%d nparams=%d regs:", c->hex, i, I->id, I->vr, I->cbk, I->g ? I->g->reg_count : -1, I->g ? I->g->var_count : -1, I->g ? I->g->arg_count : -1, fn->blocks[0].nparams); for (q_ = 0; q_ < fn->blocks[0].nparams; q_++) fprintf(stderr, " %d", fn->blocks[0].param_reg[q_]); fprintf(stderr, "\n"); }
+    /* an inlined instance's entry parameter for an argument slot is the call's argument: typed when that is an int */
+    if (fn->nblocks > 0 && getenv("QJS_AOT_REGION_NOENTRYARG") == NULL)
+      for (k = 0; k < fn->blocks[0].nparams; k++) if (rg_entry_arg(I, k) >= 0 && (int32_t)fn->blocks[0].param_val[k] >= 0 && (int)fn->blocks[0].param_val[k] < fn->nvalues) I->ty[fn->blocks[0].param_val[k]] = RT_BOT;
     /* block parameters: candidates, except the entry block's and a block nothing branches to */
     for (b = 1; b < fn->nblocks; b++) {
       const Q2Block *B = &fn->blocks[b];
@@ -383,7 +429,24 @@ static void rg_ty_decide(RCtx *c) {
           int v = (int)in->def[d], nt;
           if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || !rg_ty_cand(I, in, d)) continue;
           nt = rg_ty_join(I->ty[v], rg_ty_transfer(c, I, in, d));
-          if (nt != I->ty[v]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: pass %d r%d_v%d insn %d becomes ANY (was %d)\n", pass, i, v, k, I->ty[v]); I->ty[v] = (uint8_t)nt; changed = 1; }
+          if (nt != I->ty[v]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s pass %d r%d_v%d insn %d becomes ANY (was %d)\n", c->hex, pass, i, v, k, I->ty[v]); I->ty[v] = (uint8_t)nt; changed = 1; }
+        }
+      }
+      for (k = 0; fn->nblocks > 0 && k < fn->blocks[0].nparams; k++) {
+        int s0 = rg_entry_arg(I, k), pv = (int)fn->blocks[0].param_val[k], pi, pw, nt, pt;
+        if (s0 < 0 || pv < 0 || pv >= fn->nvalues || I->ty[pv] == RT_ANY) continue;
+        pt = s0 < I->nargs && rg_ty_parse(c, I->arg[s0], &pi, &pw) ? rg_tyof(c->in[pi], pw) : RT_ANY;
+        nt = rg_ty_join(I->ty[pv], pt == RT_F64 ? RT_ANY : pt);
+        if (nt != I->ty[pv]) { I->ty[pv] = (uint8_t)nt; changed = 1; }
+      }
+      for (k = 0; k < fn->ninsns; k++) {
+        const Q2Insn *in = &fn->insns[k];
+        for (d = 0; d < in->nredef; d++) {
+          int v = (int)in->redef_val[d], ov, nt;
+          if (getenv("QJS_AOT_ENTRYDBG") && i == 1 && !strncmp(c->hex, "c2ffc626", 8)) fprintf(stderr, "entrydbg: pass %d redef v%d ty %d old %d oldty %d\n", pass, v, v >= 0 && v < fn->nvalues ? I->ty[v] : -1, v >= 0 ? rg_redef_old(I, in, d) : -2, v >= 0 && rg_redef_old(I, in, d) >= 0 ? rg_tyof(I, rg_redef_old(I, in, d)) : -3);
+          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || (ov = rg_redef_old(I, in, d)) < 0) continue;
+          nt = rg_ty_join(I->ty[v], rg_tyof(I, ov));
+          if (nt != I->ty[v]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s pass %d redef r%d_v%d (reg %d) insn %d becomes ANY: old v%d ty %d\n", c->hex, pass, i, v, in->redef_reg[d], (int)(in - fn->insns), ov, rg_tyof(I, ov)); I->ty[v] = (uint8_t)nt; changed = 1; }
         }
       }
       for (b = 0; b < fn->nblocks; b++) {
@@ -395,7 +458,7 @@ static void rg_ty_decide(RCtx *c) {
             int pv = (int)T->param_val[j], nt;
             if (pv < 0 || pv >= fn->nvalues || I->ty[pv] == RT_ANY) continue;
             nt = j < B->nedge_args[s] ? rg_ty_join(I->ty[pv], rg_tyof(I, (int)B->edge_arg[s][j])) : RT_ANY;
-            if (nt != I->ty[pv]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: pass %d phi r%d_v%d becomes ANY via edge arg %d (j=%d nedge %d)\n", pass, i, pv, j < B->nedge_args[s] ? (int)B->edge_arg[s][j] : -1, j, B->nedge_args[s]); I->ty[pv] = (uint8_t)nt; changed = 1; }
+            if (nt != I->ty[pv]) { if (nt == RT_ANY && getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s pass %d phi r%d_v%d becomes ANY via edge arg %d (j=%d nedge %d)\n", c->hex, pass, i, pv, j < B->nedge_args[s] ? (int)B->edge_arg[s][j] : -1, j, B->nedge_args[s]); I->ty[pv] = (uint8_t)nt; changed = 1; }
           }
         }
       }
@@ -430,6 +493,12 @@ static void rg_ty_decide(RCtx *c) {
           int v = (int)in->def[d];
           if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY || !(rg_is_call_op(in) || in->rop == ROP_move || in->rop == ROP_move_s || in->rop == ROP_move_xfer || in->rop == ROP_get_arg || in->rop == ROP_get_arg2)) continue;
           if (rg_ty_transfer(c, I, in, d) == RT_ANY) { I->ty[v] = RT_ANY; changed = 1; }
+        }
+        for (d = 0; d < in->nredef; d++) {
+          int v = (int)in->redef_val[d], ov;
+          if (v < 0 || v >= fn->nvalues || I->ty[v] == RT_ANY) continue;
+          ov = rg_redef_old(I, in, d);
+          if (ov < 0 || !rg_ty_num(I, ov) || rg_tyof(I, ov) != I->ty[v]) { if (getenv("QJS_AOT_REGION_F64TRACE")) fprintf(stderr, "f64trace: root %.8s redef r%d_v%d (reg %d) of insn %d drops to ANY: old v%d ty %d\n", c->hex, i, v, in->redef_reg[d], (int)(in - fn->insns), ov, ov >= 0 ? rg_tyof(I, ov) : -1); I->ty[v] = RT_ANY; changed = 1; }
         }
         if (!rg_arith_shape(I, in, &ar)) continue;
         for (d = 0; d < in->ndef && d < 2; d++) {

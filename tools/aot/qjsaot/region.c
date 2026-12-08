@@ -3635,7 +3635,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         int vb_ = I->g->reg_count, ab_ = vb_ + I->g->var_count;
         for (j = 0; j < B->nparams; j++) {
           int r_ = B->param_reg[j];
-          if (r_ >= ab_ && r_ < ab_ + I->g->arg_count) fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)B->param_val[j], r_ - ab_ < I->nargs ? I->arg[r_ - ab_] : "JS_UNDEFINED");
+          if (r_ >= ab_ && r_ < ab_ + I->g->arg_count && rg_tyof(I, (int)B->param_val[j]) == RT_I32) fprintf(o, "        %si%u = JS_VALUE_GET_INT(%s);\n", I->pfx, (unsigned)B->param_val[j], I->arg[r_ - ab_]);
+          else if (r_ >= ab_ && r_ < ab_ + I->g->arg_count) fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)B->param_val[j], r_ - ab_ < I->nargs ? I->arg[r_ - ab_] : "JS_UNDEFINED");
           else if (r_ >= vb_ && r_ < ab_) fprintf(o, "        %sv%u = JS_UNDEFINED;\n", I->pfx, (unsigned)B->param_val[j]);
         }
       }
@@ -4944,7 +4945,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               int reg_ = in->redef_reg[d_];
               if (!c->emit) continue;
               if (I->cur == NULL || reg_ < 0 || reg_ >= 256 || !I->cur[reg_][0]) return rg_fail(c, "pc %d: put_global redefines a register the region has no value for", in->pc);
-              if (c->emit) fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d_], I->cur[reg_]);
+              if (c->emit) {
+                int nt_ = rg_tyof(I, (int)in->redef_val[d_]), ov_ = nt_ == RT_ANY ? -1 : rg_redef_old(I, in, d_);
+                if (ov_ >= 0 && rg_tyof(I, ov_) == nt_)   /* a typed version is the typed register's own local */
+                  fprintf(o, "        %s%c%u = %s%c%d;\n", I->pfx, nt_ == RT_I32 ? 'i' : 'd', (unsigned)in->redef_val[d_], I->pfx, nt_ == RT_I32 ? 'i' : 'd', ov_);
+                else fprintf(o, "        %sv%u = %s;\n", I->pfx, (unsigned)in->redef_val[d_], I->cur[reg_]);
+              }
             }
             for (d_ = 0; d_ < in->nredef && I->cur != NULL; d_++)
               if (in->redef_reg[d_] >= 0 && in->redef_reg[d_] < 256) snprintf(I->cur[in->redef_reg[d_]], 40, "%sv%u", I->pfx, (unsigned)in->redef_val[d_]);
