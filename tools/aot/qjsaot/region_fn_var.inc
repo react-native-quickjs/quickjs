@@ -72,7 +72,7 @@ static int rg_rec_load_ty(const Q2Value *v) {
 static int rg_ty_loaddefs(const RInst *I, const Q2Insn *in) {
   switch (in->rop) {
     case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own: case ROP_get_element: case ROP_get_length: case ROP_get_global: return 1;
-    case ROP_get_this_field: case ROP_get_this_field2: return 1;
+    case ROP_get_this_field: case ROP_get_this_field2: case ROP_get_local_field_0: case ROP_get_private: return 1;
     case ROP_get_field_chain: case ROP_get_field_chain_own: return 2;
     /* the root's arguments, and an array builtin's callback's arguments and captured variables (what the loop hands it is read from the array and the frame's slots) */
     case ROP_get_arg: return I->id == 0 || I->cbk ? 1 : 0;
@@ -210,12 +210,12 @@ static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
   RArith ar;
   int u0 = in->nuse >= 1 ? (int)in->use[0] : -1, u1 = in->nuse >= 2 ? (int)in->use[1] : -1, ld = rg_ty_loaddefs(I, in);
   if (ld & (1 << d)) {
-    if (d == 0 && (in->rop == ROP_get_field || in->rop == ROP_get_field_own || in->rop == ROP_get_this_field)) {
+    if (d == 0 && (in->rop == ROP_get_field || in->rop == ROP_get_field_own || in->rop == ROP_get_this_field || in->rop == ROP_get_private || in->rop == ROP_get_local_field_0)) {
       /* a read of a virtual field is the field's typed local */
       char vnm_[40];
       int vfi_ = -1, vki_;
       if (rg_atom(in, vnm_, sizeof(vnm_))) {
-        vki_ = rg_virt_at(c, I, in->rop == ROP_get_this_field ? -1 : u0, in->rop == ROP_get_this_field, vnm_, &vfi_);
+        vki_ = rg_virt_at(c, I, in->rop == ROP_get_this_field || in->rop == ROP_get_local_field_0 ? -1 : u0, in->rop == ROP_get_this_field || in->rop == ROP_get_local_field_0, vnm_, &vfi_);
         if (vki_ >= 0) return c->cons[vki_].vty[vfi_];
       }
     }
@@ -300,7 +300,7 @@ static void rg_ty_dump(RCtx *c) {
       char nm[48] = "param";
       int di = I->q.values[v].insn;
       if (di >= 0 && di < I->q.ninsns) e_rop_name(I->q.insns[di].rop, nm, sizeof(nm));
-      fprintf(stderr, "f64:   r%d_v%d %s %s%s", i, v, I->ty[v] == RT_F64 ? "F64" : I->ty[v] == RT_I32 ? "I32" : "any", nm, I->rw && I->rw[v] ? " raw" : "");
+      fprintf(stderr, "f64:   r%d_v%d %s %s%s [pt=%x%s]", i, v, I->ty[v] == RT_F64 ? "F64" : I->ty[v] == RT_I32 ? "I32" : "any", nm, I->rw && I->rw[v] ? " raw" : "", (unsigned)I->q.values[v].ptypes, I->q.values[v].has_prof ? "" : " noprof");
       if (I->ty[v] == RT_ANY && di >= 0 && di < I->q.ninsns) {
         /* why: the operands of an arithmetic result that stayed ANY, by their producers */
         const Q2Insn *in = &I->q.insns[di];
