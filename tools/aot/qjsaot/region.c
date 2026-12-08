@@ -112,7 +112,8 @@ typedef struct RInst {
   int vr;                 /* the instance is a function with try/catch seen through registers for its variable slots (q2_build_vr): register vbase+k is slot k, abase+k argument k */
   int nvar_;              /* the instance's frame has a variable area (a wrapper's two slots, a method's copy of `this`, a derived constructor's `this`): an exit builds it */
   int vt_slot_, vu_slot_; /* 1 + the slot that holds `this` once the put at wr_put_pc has run, and the slot that holds the uninitialised marker once the local_uninit at wr_uninit_pc has (0: none) */
-  char wr_method[40];   /* the pcs of its local_uninit, put_local_s0 and the read of `this.m` */
+  char wr_method[40];
+  char wr_g[40];        /* a wrapper of the second form (wrap 2, `return G.apply(this, arguments)`): the global G */   /* the pcs of its local_uninit, put_local_s0 and the read of `this.m` */
   uint8_t rty;            /* F64: the type of this instance's result (RT_*; RT_ANY or 0 when it is a JSValue `res`) */
   int *idom, curb;        /* F21: the immediate dominators of the blocks (computed on first use), and the block being walked */
   struct RCtlSt *ctlb;    /* a function with try/finally: the control stack (catch and gosub records) before each instruction, from rg_ctl_build; NULL for a function without control records */
@@ -217,6 +218,7 @@ typedef struct RCtx {
   char cp[RG_MAXCP][6][40];  /* TRUST: constant paths G.f1.f2.f3 (a global and own data properties), bound at init with a fact on every link */
   int cpn[RG_MAXCP], ncp;
   int cpk[RG_MAXCP]; int32_t cpv[RG_MAXCP];
+  int cpa[RG_MAXCP];   /* a path whose function's `apply` must be the builtin (a forwarder `G.apply(this, arguments)` is expanded as a call of G): facts on the function, its prototype and Function.prototype.apply */
   int cpi[RG_MAXCP], cpm[RG_MAXCP];   /* a path that must be the engine's intrinsic (id + 1, magic): Math.sqrt and the like (inlined) */
   /* TRUST, loop-invariant reads: the field names some store of the region writes, whether it changes an array's elements or length, whether it runs
      code out of line (any of which ends invariance); the values found invariant (C names) and the memo slots of the second pass */
@@ -926,7 +928,9 @@ static int rg_live_walk(const Q2Func *fn, int from, Q2ValueId v, int reg) {
   const Q2Block *B = NULL;
   int *stack;
   unsigned char *seen;
-  for (b = 0; b < fn->nblocks; b++) if (from >= fn->blocks[b].first_insn && from < fn->blocks[b].first_insn + fn->blocks[b].ninsns + 1) { B = &fn->blocks[b]; break; }
+  /* the block the instruction is in; an index one past a block's end (the resume after its last instruction) belongs to that block only when no block starts there */
+  for (b = 0; b < fn->nblocks; b++) if (from >= fn->blocks[b].first_insn && from < fn->blocks[b].first_insn + fn->blocks[b].ninsns) { B = &fn->blocks[b]; break; }
+  for (b = 0; B == NULL && b < fn->nblocks; b++) if (from == fn->blocks[b].first_insn + fn->blocks[b].ninsns) { B = &fn->blocks[b]; break; }
   if (B == NULL) return 1;
   for (j = from; j < B->first_insn + B->ninsns; j++) {
     const Q2Insn *in = &fn->insns[j];
@@ -2836,6 +2840,32 @@ static int rg_wrapper(const Q2Func *q, const JSAotGenFunc *g, RWrap *w) {
   }
   return step == 7;
 }
+/* The forwarder `function () { return G.apply(this, arguments); }` (G a global): in the register program
+       local_uninit slot1; load_this; get_global G; get_field2 .apply; (moves); apply_arguments(window [G, apply, this], slot 1); return the result
+   and the interpreter forwards the frame's own arguments to G when `apply` is the builtin, never building an arguments object (slot 1 stays uninitialised). Strict, as rg_wrapper: no formals, those
+   instructions and nothing else, the window values are the three loads. Fills w->method with G. */
+static int rg_wrapper2(const Q2Func *q, const JSAotGenFunc *g, RWrap *w) {
+  int k, step = 0, lt = -1, gg = -1, ga = -1, ap = -1;
+  if (getenv("QJS_AOT_REGION_NOWRAPPER") != NULL || getenv("QJS_AOT_REGION_NOWRAPPER2") != NULL) return 0;
+  if (!q->ok || g->func_kind != 0 || g->ctl_count != 0 || g->arg_count != 0 || g->defined_arg_count != 0 || g->var_count != 2 || g->light_var_count != 2) return 0;
+  for (k = 0; k < q->ninsns; k++) {
+    const Q2Insn *in = &q->insns[k];
+    if (in->rop == ROP_move || in->rop == ROP_move_s || in->rop == ROP_move_xfer) continue;
+    switch (step) {
+      case 0: if (in->rop != ROP_local_uninit || in->narg < 1 || in->arg[0].val != 1) return 0; w->uninit_pc = in->pc; break;
+      case 1: if (in->rop != ROP_load_this || in->ndef < 1) return 0; lt = (int)in->def[0]; break;
+      case 2: if (in->rop != ROP_get_global || in->ndef < 1 || !rg_atom(in, w->method, sizeof(w->method))) return 0; gg = (int)in->def[0]; w->read_pc = in->pc; break;
+      case 3: { char nm[16]; if ((in->rop != ROP_get_field2 && in->rop != ROP_get_field) || in->ndef < 1 || in->nuse < 1 || rg_base(q, in->use[0]) != gg || !rg_atom(in, nm, sizeof(nm)) || strcmp(nm, "apply") != 0) return 0; ga = (int)in->def[0]; break; }
+      case 4: if (in->rop != ROP_apply_arguments || in->win_n != 3 || in->win_val == NULL || in->narg < 3 || in->arg[2].val != 1 || in->ndef < 1) return 0;
+              if (rg_base(q, in->win_val[0]) != gg || rg_base(q, in->win_val[1]) != ga || rg_base(q, in->win_val[2]) != lt) return 0;
+              w->apply_pc = in->pc; ap = (int)in->def[0]; break;
+      case 5: if (in->rop != ROP_return || in->nuse < 1 || rg_base(q, in->use[0]) != rg_base(q, (Q2ValueId)ap)) return 0; break;
+      default: return 0;
+    }
+    step++;
+  }
+  return step == 6;
+}
 /* A method or derived constructor whose variable area holds only a copy of `this` (a method that calls `super.m()` keeps its receiver in a slot; a derived constructor's `this` is its slot, uninitialised until
    `super(...)` returns). The frame of such an instance is the object being called on, so the area is not made: an exit writes it from the pc the frame resumes at, and a read of the slot is `this`.
    The method form: one store of `this` before any branch, every read after it. The constructor form: local_uninit, one `super(...)` construct, local_check_init and the store of its result, in that order
@@ -3033,6 +3063,15 @@ static int rg_nat_effect(const Q2Insn *x);
    dispatcher swaps between: no constructor binds them), but every target the profile saw is a function the program stores once in a global, so the method read's value is compared with the
    function each global holds (the global is a constant path the facts watch). The read is then an ordinary field read (not deferred to the call), and a callee that is none of the arms leaves at the call. */
 static int rg_noinl(const JSAotGenFunc *g);
+static int rg_is_wrapper2(const JSAotGenFunc *g) {
+  Q2Func q;
+  RWrap w;
+  int r;
+  if (g->light_var_count != 2 || q2_build(g, &q) < 0) return 0;
+  r = rg_wrapper2(&q, g, &w);
+  q2_free(&q);
+  return r;
+}
 static int rg_cid_site(RCtx *c, RInst *I, int call_idx, const char *method) {
   const Q2Func *fn = &I->q;
   const Q2Insn *call;
@@ -3048,7 +3087,7 @@ static int rg_cid_site(RCtx *c, RInst *I, int call_idx, const char *method) {
   nt = qjs_aot_bundle_targets(I->g, call->pc, tg, RG_MAXT);
   if (nt < 1) return 0;
   for (t = 0; t < nt; t++)
-    if (rg_noinl(tg[t]) || tg[t]->func_kind != 0 || tg[t]->ctl_count != 0 || tg[t]->light_var_count > 0 ||
+    if (rg_noinl(tg[t]) || tg[t]->func_kind != 0 || tg[t]->ctl_count != 0 || (tg[t]->light_var_count > 0 && !rg_is_wrapper2(tg[t])) ||
         !qjs_aot_bundle_func_global(tg[t], gn, sizeof(gn)) || qjs_aot_bundle_global_writes(gn) != 1) return 0;
   recv_val = (int)call->use[1];
   nr = qjs_aot_bundle_receivers(I->g, call->pc, 2, cl, 32);
@@ -3298,6 +3337,13 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       if (rg_root_packed_elems(&J->q)) { q2_free(&J->q); J->g = NULL; return rg_fail(c, "pc %d: the callee has an element site on packed storage", call->pc); }
       J->g = tg[t];
       if (tg[t]->light_var_count > 0) rg_vslot_prep(J, 0);
+      if (tg[t]->light_var_count > 0 && !J->nvar_) {
+        RWrap w2_;
+        if (rg_trust_on() && !thru && rg_wrapper2(&J->q, J->g, &w2_)) {
+          J->wrap = 2; J->nvar_ = 1; J->vt_slot_ = 0; J->vu_slot_ = 2; J->wr_uninit_pc = w2_.uninit_pc; J->wr_put_pc = 0x7fffffff; J->wr_read_pc = w2_.read_pc;
+          snprintf(J->wr_g, sizeof(J->wr_g), "%s", w2_.method);
+        }
+      }
     }
     if (call->win_n > 8) return rg_fail(c, "pc %d: a call with more than 8 arguments", call->pc);
     {
@@ -3955,6 +4001,47 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           char rv_[48];
           int r_;
           if (!I->wrap || in->win_n != 3 || in->win_val == NULL) return rg_fail(c, "pc %d: apply_arguments is not in the region subset", in->pc);
+          if (I->wrap == 2) {
+            /* `return G.apply(this, arguments)`: G's body expanded here with the forwarder's receiver and its own arguments; `apply` is checked to be the builtin at init (a fact) */
+            const JSAotGenFunc *tg_ = NULL;
+            char hx_[33], pg_[4][40];
+            int qc_, ci_ = c->nin, a_, ji_;
+            RInst *J_;
+            if (dv < 0 || (int32_t)dv >= fn->nvalues || fn->values[dv].reg < 0) return rg_fail(c, "pc %d: the forward's result has no register", in->pc);
+            snprintf(pg_[0], 40, "%s", I->wr_g);
+            if (!qjs_aot_bundle_global_func(I->wr_g, hx_) || (tg_ = qjs_aot_unit_func(hx_)) == NULL || qjs_aot_bundle_global_writes(I->wr_g) != 1)
+              return rg_fail(c, "pc %d: the forward's callee %s is not a function the unit has", in->pc, I->wr_g);
+            if (tg_->func_kind != 0 || tg_->ctl_count != 0 || tg_->light_var_count != 0 || I->nargs > 8) return rg_fail(c, "pc %d: the forward's callee %s has a variable area or control records", in->pc, I->wr_g);
+            for (a_ = ii; a_ >= 0; a_ = c->in[a_]->par) { if (c->in[a_]->g == tg_) return rg_fail(c, "pc %d: the forward's callee is already on the path", in->pc); if (a_ == 0) break; }
+            qc_ = rg_cp_add(c, pg_, 1);
+            if (qc_ < 0) return rg_fail(c, "pc %d: too many constant paths", in->pc);
+            c->cpa[qc_] = 1;
+            c->nin++;
+            J_ = rg_newinst(c, ci_);
+            if (!c->emit || J_->g == NULL) {
+              memset(J_, 0, sizeof(*J_));
+              if (q2_build(tg_, &J_->q) < 0 || !J_->q.ok) { q2_free(&J_->q); J_->g = NULL; return rg_fail(c, "pc %d: the callee's IR does not build", in->pc); }
+              J_->g = tg_;
+            }
+            if (rg_has_loop(&J_->q)) { J_->id = ci_; snprintf(J_->pfx, sizeof(J_->pfx), "r%d_", ci_); J_->ool = 1; J_->par = ii; return rg_fail(c, "pc %d: the forward's callee has a loop", in->pc); }
+            for (ji_ = 0; ji_ < J_->q.ninsns; ji_++) if (J_->q.insns[ji_].rop == ROP_get_arg_field || J_->q.insns[ji_].rop == ROP_get_local_field) return rg_fail(c, "pc %d: the forward's callee reads a variable slot", in->pc);
+            J_->id = ci_;
+            J_->cls1 = 0;
+            J_->depth = I->depth + 1;
+            snprintf(J_->pfx, sizeof(J_->pfx), "r%d_", ci_);
+            snprintf(J_->self, sizeof(J_->self), "%s", I->self);
+            J_->nargs = I->nargs;
+            for (a_ = 0; a_ < J_->nargs; a_++) snprintf(J_->arg[a_], sizeof(J_->arg[0]), "%s", I->arg[a_]);
+            J_->owner_g = -1; J_->owner_t = 0; J_->par = ii; J_->par_call_pc = in->pc; J_->par_read_pc = xpc; J_->par_pc_after = in->next;
+            J_->par_dst = fn->values[dv].reg; J_->par_dv = dv; J_->par_kind = 0; J_->par_cons = 0;
+            snprintf(J_->co, sizeof(J_->co), "rgp_o_%s[%d]", c->hex, qc_);
+            J_->kcls = 0; J_->ctp = 0; J_->ool = 0; J_->fresh = 0; J_->cons = 0;
+            J_->ploop = I->ploop || I->curloop;
+            if (c->emit) fprintf(o, "    { /* %s.apply(this, arguments) forwarded at pc %d */\n", I->wr_g, in->pc);
+            if (!rg_walk_inst(c, ci_, rootcur, root)) return 0;
+            if (c->emit) { rg_res_get(o, I, dv, NULL, J_); fprintf(o, "    }\n"); }
+            break;
+          }
           syn = *in;
           syn.rop = ROP_call_method; syn.nuse = 2; syn.use[0] = in->win_val[0]; syn.use[1] = in->win_val[2];
           syn.win_n = 0; syn.win_val = NULL;
@@ -4194,7 +4281,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               break;
             }
           }
-          if (I->wrap && in->rop == ROP_get_field2) { if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the wrapper's `.apply` read: the forward proves it is the builtin */\n", I->pfx, dv); break; }
+          if (I->wrap && (in->rop == ROP_get_field2 || (I->wrap == 2 && in->rop == ROP_get_field))) { if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the wrapper's `.apply` read: the forward proves it is the builtin */\n", I->pfx, dv); break; }
           if (c->emit && (in->rop == ROP_get_field || in->rop == ROP_get_field_own || in->rop == ROP_get_private)) {
             int vf_ = -1, vk_ = rg_virt_at(c, I, u0, 0, nm, &vf_);
             if (vk_ >= 0) { char rv_[40], dd_[40]; snprintf(rv_, sizeof(rv_), "%sv%d", I->pfx, u0); rg_virt_dst(I, dv, dd_, sizeof(dd_)); rg_virt_get(c, o, vk_, vf_, dd_, rv_, rg_tyof(I, dv)); break; }
@@ -5403,6 +5490,19 @@ static void rg_emit_init(RCtx *c) {
     fprintf(o, "  if (JS_IsObject(cur)) { if ((rgp_o_%s[%d] = q2_fh_hold(ctx, cur, &rgp_o_%s[%d])) == NULL)", h, q, h, q); RG_FAIL_("path hold");
     fprintf(o, "    rgp_%s[%d] = JS_MKPTR(JS_TAG_OBJECT, rgp_o_%s[%d]); } else rgp_%s[%d] = cur;\n  JS_FreeValue(ctx, cur); cur = JS_UNDEFINED;\n", h, q, h, q, h, q);
     if (c->cpi[q]) { fprintf(o, "  if (" RG_KN("MATHBUILTIN") " == NULL && !q2_is_intr(rgp_%s[%d], %d, %d))", h, q, c->cpi[q] - 1, c->cpm[q]); RG_FAIL_("path is not the builtin"); }
+    if (c->cpa[q]) {
+      /* `G.apply(this, arguments)` of a forwarder calls G directly only if the `apply` it reads from G is the builtin: G has no own `apply`, its prototype is Function.prototype, whose `apply` is the engine's;
+         all three are facts of the region's word */
+      fprintf(o, "  if (JS_VALUE_GET_TAG(rgp_%s[%d]) != JS_TAG_OBJECT)", h, q); RG_FAIL_("forward target");
+      fprintf(o, "  { JSValue x_ = rgp_%s[%d], pr_; JSAtom ca_; JSAotFact *g_, *p_;\n", h, q);
+      fprintf(o, "    pr_ = JS_GetPrototype(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"apply\", &fv) || !q2_is_fn_apply(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; goto out; }\n", h);
+      fprintf(o, "    ca_ = JS_NewAtom(ctx, \"apply\");\n");
+      fprintf(o, "    g_ = qjs_aot_fact_new(ctx, x_, JS_UNDEFINED, 0, NULL, 0); p_ = qjs_aot_fact_proto_is(ctx, x_, pr_);\n");
+      fprintf(o, "    { JSAotFact *m_ = qjs_aot_fact_method(ctx, pr_, ca_, fv, NULL); int ok_ = g_ != NULL && p_ != NULL && m_ != NULL && qjs_aot_fact_absent(ctx, g_, ca_) == 0 && qjs_aot_fact_validate(ctx, g_) == 1;\n");
+      fprintf(o, "      if (ok_) { qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); qjs_aot_fact_depend64(m_, &rg_fw_%s, 1); }\n", h, h, h);
+      fprintf(o, "      JS_FreeAtom(ctx, ca_); JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED;\n      if (!ok_)"); RG_FAIL_("apply facts");
+      fprintf(o, "    }\n  }\n");
+    }
     if (c->cpk[q]) { fprintf(o, "  if (JS_VALUE_GET_TAG(rgp_%s[%d]) != JS_TAG_INT || JS_VALUE_GET_INT(rgp_%s[%d]) != %d)", h, q, h, q, (int)c->cpv[q]); RG_FAIL_("path constant"); }
   }
   /* functions bound without making the bound function: `bind` of the function is the builtin, the function's prototype, `length` and `name` are as bind reads them, and the body the calls expand is the function's */
