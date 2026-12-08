@@ -60,6 +60,8 @@ typedef struct RGuard {
   int sup;                /* 1 + the super link (RCtx.sup) the target is: the dispatch is on the function the init found through the home object */
   int crecv;              /* TRUST: the receiver is a constant path (a static method `G.m()`): one arm, the method bound at init */
   int getter;             /* the arms are the getters of an accessor read (`o.x`), found as accessor properties */
+  int cid;                /* TRUST: the dispatch is on the callee value (the method the receiver's read produced) against the function each arm's global holds (cidq: its constant path) */
+  int cidq[RG_MAXT];
 } RGuard;
 static int g_rg_getter;   /* rg_call is expanding an accessor read */
 
@@ -258,6 +260,7 @@ typedef struct RCtx {
 } RCtx;
 static void rg_vb_mat(RStr *out, const RInst *I, const struct RVB *vb, const char *hex);
 int qjs_aot_bundle_global_func(const char *name, char hex[33]);
+int qjs_aot_bundle_func_global(const JSAotGenFunc *g, char *name, size_t cap);
 const JSAotGenFunc *qjs_aot_unit_func(const char hex[33]);
 
 static RCtx *g_rgc;       /* the region being compiled (the field-position query registers the classes it relies on) */
@@ -449,7 +452,7 @@ static int rg_cp_add(RCtx *c, char (*names)[40], int n) {
     for (j = 0; j < n && strcmp(c->cp[q][j], names[j]) == 0; j++) {}
     if (j == n) return q;
   }
-  if (c->emit || c->ncp >= RG_MAXCP) return -1;
+  if (c->emit || c->ncp >= RG_MAXCP) { if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: constant path %s%s%s not added (emit %d, %d held)\n", names[0], n > 1 ? "." : "", n > 1 ? names[1] : "", c->emit, c->ncp); return -1; }
   for (j = 0; j < n; j++) snprintf(c->cp[c->ncp][j], 40, "%s", names[j]);
   c->cpn[c->ncp] = n;
   return c->ncp++;
@@ -3026,10 +3029,40 @@ static void rg_vb_mat(RStr *out, const RInst *I, const struct RVB *vb, const cha
 }
 static int rg_nat_effect(const Q2Insn *x);
 #include "region_fn_arrcb.inc"
+/* A method call that is dispatched on the callee itself: the receiver's class cannot name the target (receivers that are plain objects of one shape, say the two objects of functions a hooks
+   dispatcher swaps between: no constructor binds them), but every target the profile saw is a function the program stores once in a global, so the method read's value is compared with the
+   function each global holds (the global is a constant path the facts watch). The read is then an ordinary field read (not deferred to the call), and a callee that is none of the arms leaves at the call. */
+static int rg_noinl(const JSAotGenFunc *g);
+static int rg_cid_site(RCtx *c, RInst *I, int call_idx, const char *method) {
+  const Q2Func *fn = &I->q;
+  const Q2Insn *call;
+  const JSAotGenFunc *tg[RG_MAXT];
+  QjsAotRecvClass cl[32];
+  char gn[64], pn[4][40];
+  int nt, t, nr, u, pnn = 0, recv_val;
+  if (!rg_trust_on() || g_rg_fwd || I->wrap || I->g == NULL || getenv("QJS_AOT_REGION_NOCID") != NULL) return 0;
+  if (call_idx < 0 || call_idx >= fn->ninsns) return 0;
+  call = &fn->insns[call_idx];
+  if (call->rop != ROP_call_method || call->nuse < 2 || call->ndef < 1 || call->win_n < 0 || call->win_n > 8 || (call->win_n > 0 && call->win_val == NULL)) return 0;
+  if (!strcmp(method, "call") || !strcmp(method, "apply") || !strcmp(method, "push") || !strcmp(method, "pop") || rg_cold(I, call)) return 0;
+  nt = qjs_aot_bundle_targets(I->g, call->pc, tg, RG_MAXT);
+  if (nt < 1) return 0;
+  for (t = 0; t < nt; t++)
+    if (rg_noinl(tg[t]) || tg[t]->func_kind != 0 || tg[t]->ctl_count != 0 || tg[t]->light_var_count > 0 ||
+        !qjs_aot_bundle_func_global(tg[t], gn, sizeof(gn)) || qjs_aot_bundle_global_writes(gn) != 1) return 0;
+  recv_val = (int)call->use[1];
+  nr = qjs_aot_bundle_receivers(I->g, call->pc, 2, cl, 32);
+  if (nr <= 0) return !(nt == 1 && rg_cpath(fn, recv_val, pn, &pnn));
+  if (nr == 1 && nt == 1 && !rg_cls_ok(c, &cl[0]) && rg_cpath(fn, recv_val, pn, &pnn)) return 0;   /* the static-method form */
+  for (u = 0; u < nr; u++)
+    if (!rg_cls_ok(c, &cl[u]) && !(!cl[u].one_shape && rg_clctor(c, &cl[u])[0] && cl[u].nfields >= 0 && cl[u].nfields <= 32 && qjs_aot_mshape_on())) return 1;
+  return 0;
+}
+
 static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, char (*rootcur)[40], const Q2Func *root, int exit_pc, const char *resvar) {
   RInst *I = c->in[ii];
   const JSAotGenFunc *tg[RG_MAXT];
-  int nt, t, gi, recv_val, k, clsmode = 0, clsite[RG_MAXT], thru = 0, kc[RG_MAXT], known = 0, tcp = -1, crecv = 0, sup = 0, supid = -1;
+  int nt, t, gi, recv_val, k, clsmode = 0, clsite[RG_MAXT], thru = 0, kc[RG_MAXT], known = 0, tcp = -1, crecv = 0, sup = 0, supid = -1, cid = 0, cidq[RG_MAXT];
   char clctor[RG_MAXT][48];
   char method[40];
   FILE *o = c->o;
@@ -3109,6 +3142,18 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
             return rg_fail(c, "pc %d: .%s: the callee is not resolved and the profile saw compiled functions called here (record %d nt=%d unknown=%d builtin=%d)", call->pc, method, h2_, nt2_, unk2_, bi2_); }
   }
   if (nt <= 0) return rg_native_call(c, ii, method, call, resvar, exit_pc);   /* M5: a generic call out of line (region_fn_native.inc) */
+  cid = !thru && !sup && nt >= 1 && rg_cid_site(c, I, (int)(call - I->q.insns), method);
+  if (cid) {
+    /* the callee is dispatched on: one constant path per arm (the global that holds the target function) */
+    for (t = 0; t < nt; t++) {
+      char pg_[4][40];
+      if (!qjs_aot_bundle_func_global(tg[t], pg_[0], sizeof(pg_[0]))) return rg_fail(c, "pc %d: .%s: the callee arm has no global", call->pc, method);
+      cidq[t] = rg_cp_add(c, pg_, 1);
+      if (cidq[t] < 0) return rg_fail(c, "pc %d: too many constant paths", call->pc);
+      kc[t] = -1;
+    }
+    known = 0; clsmode = 0; crecv = 0;
+  } else
   if (rg_trust_on() && !thru) {
     /* TRUST: the receiver's classes are the analysis's (each one shape, a global constructor, one target); the dispatch compares the receiver's shape with the
        class shapes the region's init built, and `this` of an arm whose class is known needs no compare at all */
@@ -3234,6 +3279,8 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
   if (!c->emit) {
     RGuard *G = &c->gd[gi];
     G->thru = thru;
+    G->cid = cid;
+    for (t = 0; cid && t < nt; t++) G->cidq[t] = cidq[t];
     G->fwd = g_rg_fwd;
     if (G->ntg == 0) { G->ntg = nt; for (t = 0; t < nt; t++) G->tg[t] = tg[t]; G->cls_mode = clsmode; for (t = 0; clsmode && t < nt; t++) { G->cls_site[t] = clsite[t]; snprintf(G->cls_ctor[t], sizeof(G->cls_ctor[0]), "%s", clctor[t]); G->kcls[t] = kc[t]; } G->known = known; G->tcp = tcp; G->sup = supid + 1; G->crecv = crecv; G->getter = g_rg_getter; if (crecv) G->kcls[0] = -1; }
     else if (G->ntg != nt) return rg_fail(c, "pc %d: .%s dispatches differently at two sites", call->pc, method);
@@ -3279,8 +3326,8 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     J->nargs = (thru ? call->win_n - 1 : call->win_n) > 8 ? 8 : (thru ? call->win_n - 1 : call->win_n);
     for (k = 0; k < J->nargs; k++) snprintf(J->arg[k], sizeof(J->arg[0]), "%sv%u", I->pfx, (unsigned)call->win_val[k + (thru ? 1 : 0)]);
     }
-    J->owner_g = thru ? -1 : gi;
-    J->owner_t = thru ? 0 : t;
+    J->owner_g = thru || cid ? -1 : gi;
+    J->owner_t = thru || cid ? 0 : t;
     J->key = I->key * 1000003ull + (uint64_t)call->pc * 131u + (uint64_t)t + 1u;
     J->par = ii;
     J->par_call_pc = call->pc;
@@ -3291,10 +3338,10 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     J->par_kind = 0;
     J->par_cons = 0;
     if (sup) snprintf(J->co, sizeof(J->co), "rg_su_%s_%d", c->hex, supid);
-    else if (thru) snprintf(J->co, sizeof(J->co), "rg_tf_%s_%d[%d]", c->hex, gi, t);
+    else if (thru || cid) snprintf(J->co, sizeof(J->co), "rg_tf_%s_%d[%d]", c->hex, gi, t);
     else if (rg_trust_on()) snprintf(J->co, sizeof(J->co), "rg_fv_%s_%d[%d]", c->hex, gi, t);   /* bound and held at init */
     else snprintf(J->co, sizeof(J->co), "rg_fo_%s_%d(ctx, %s, %d)", c->hex, gi, J->self, t);
-    J->kcls = rg_trust_on() && !thru && !crecv ? kc[t] + 1 : 0;
+    J->kcls = rg_trust_on() && !thru && !crecv && !cid ? kc[t] + 1 : 0;
     J->ctp = rg_trust_on() && crecv ? tcp + 1 : 0;
     J->ool = rg_trust_on() && getenv("QJS_AOT_REGION_NOOOL") == NULL && rg_has_loop(&J->q);
     if (sup && J->ool) return rg_fail(c, "pc %d: a super call whose target has a loop", call->pc);
@@ -3343,9 +3390,16 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
          methods found through it are facts of the word); X of `X.call` against the function the constant path named; `this` of a known class: one arm */
       char val[40], xl2[32];
       int tt;
-      snprintf(val, sizeof(val), "%sv%u", I->pfx, (unsigned)recv_val);
+      snprintf(val, sizeof(val), "%sv%u", I->pfx, (unsigned)(cid ? call->use[0] : (Q2ValueId)recv_val));
       rg_xlabel(c, rg_xit(c, ii, exit_pc), call->pc, "dispatch-class", xl2, sizeof(xl2));
       if (g_rg_fwd && getenv("QJS_AOT_REGION_WRAPEXIT_BUILD") != NULL) fprintf(o, "      if (__builtin_expect(rg_wrapexit_%s(), 0)) goto %s;   /* vkit: a forced exit at the forward's method read */\n", c->hex, xl2);
+      if (cid) {
+        /* the callee value against the function of each arm's global */
+        int tt;
+        fprintf(o, "      int gix_%d = -1;\n      if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n      { const void *xp_ = JS_VALUE_GET_PTR(%s);\n", gi, val, xl2, val);
+        for (tt = 0; tt < nt; tt++) fprintf(o, "        %sif ((const void *)rg_tf_%s_%d[%d] == xp_) gix_%d = %d;\n", tt ? "else " : "", c->hex, gi, tt, gi, tt);
+        fprintf(o, "      }\n      switch (gix_%d) {\n", gi);
+      } else
       if (nt == 1 && !G->known && !thru && c->nhk < 250 && rg_hoist_on(c) && (I->curloop || I->ploop) && rg_inv_has(c, val) && rg_orig(c, val) != NULL) {
         /* the same, the check made once at the region's entry (a receiver of another shape sends the whole run to the generic body) */
         const char *ov = rg_orig(c, val);
@@ -4067,6 +4121,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!(is_this && I->owner_g >= 0)) fprintf(o, "        }\n");
           }
           call_idx = rg_find_call(fn, B, k, dv2);
+          if (call_idx >= 0 && rg_cid_site(c, I, call_idx, n2)) { snprintf(I->mname[dv2], 40, "%s", n2); I->mpc[dv2] = in->pc; call_idx = -1; }   /* dispatched on the callee: the second read is made here */
           /* when a call follows, an exit before it resumes at this read, which needs its operand register as it was (the result may share the register) */
           if (I->cur != NULL && call_idx < 0) {
             int reg = fn->values[dv].reg;
@@ -4146,6 +4201,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           }
           /* a method read followed, in this block, by the call that is its only use: the pair is a dispatch */
           call_idx = rg_find_call(fn, B, k, dv);
+          if (call_idx >= 0 && rg_cid_site(c, I, call_idx, nm)) { snprintf(I->mname[dv], 40, "%s", nm); I->mpc[dv] = in->pc; call_idx = -1; }   /* dispatched on the callee: the read is made here, as any read */
           (void)j;
           if (call_idx >= 0) {
             snprintf(I->mname[dv], 40, "%s", nm);
@@ -5245,7 +5301,7 @@ static void rg_emit_init(RCtx *c) {
     RGuard *G = &c->gd[gi];
     if (G->intr == 2) continue;
     if (G->intr) { if (strcmp(G->method, "pop") == 0) any_pop = 1; else any_intr = 1; continue; }
-    if (G->thru) fprintf(o, "static JSObject *rg_tf_%s_%d[%d];\n", h, gi, RG_MAXT);
+    if (G->thru || G->cid) fprintf(o, "static JSObject *rg_tf_%s_%d[%d];\n", h, gi, RG_MAXT);
     else if (G->dispatch) fprintf(o, "static JSObject *rg_fv_%s_%d[%d]; static const void *rk_sa_%s_%d[%d]; static uint8_t rg_kt_%s_%d;\n", h, gi, RG_MAXT, h, gi, RG_MAXT, h, gi);
   }
   for (q = 0; q < c->nsup; q++) fprintf(o, "static JSObject *rg_su_%s_%d;\n", h, q);
@@ -5455,6 +5511,17 @@ static void rg_emit_init(RCtx *c) {
     RGuard *G = &c->gd[gi];
     if (G->intr || !G->dispatch) continue;
     if (G->thru && G->sup > 0) continue;   /* a super target: bound after the constructs (rg_su_) */
+    if (G->cid) {
+      /* the function each arm's global holds, checked against the arm's body, held for the compare */
+      for (t = 0; t < G->ntg; t++) {
+        fprintf(o, "  { uint8_t dg_[16]; JSValue x_ = rgp_%s[%d];\n    if (!qjs_aot_function_digest(x_, dg_) || memcmp(dg_, (const uint8_t[16]){", h, G->cidq[t]);
+        for (bi = 0; bi < 16; bi++) fprintf(o, "%s0x%02x", bi ? "," : "", G->tg[t]->digest[bi]);
+        fprintf(o, "}, 16) != 0)"); RG_FAIL_("callee target");
+        fprintf(o, "    if ((rg_tf_%s_%d[%d] = q2_fh_hold(ctx, x_, &rg_tf_%s_%d[%d])) == NULL)", h, gi, t, h, gi, t); RG_FAIL_("callee hold");
+        fprintf(o, "  }\n");
+      }
+      continue;
+    }
     if (G->thru) {
       /* X.call(...): X is the constant path's function, its `call` is the builtin through X's prototype chain, X has no own `call` */
       fprintf(o, "  { uint8_t dg_[16]; JSValue x_ = rgp_%s[%d], pr_; JSAtom ca_; JSAotFact *g_, *p_;\n", h, G->tcp);

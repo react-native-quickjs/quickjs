@@ -4548,6 +4548,34 @@ int qjs_aot_bundle_global_func(const char *name, char hex[33]) {
   return 1;
 }
 
+/* The name of a global that the bundle's one store makes this function: `function f() {}` at the top level, or `var f = function...` stored once. 0 when there is none (the function is a closure
+   made at run time, or several globals are stored it). The answer is cached per function. */
+int qjs_aot_bundle_func_global(const JSAotGenFunc *g, char *name, size_t cap) {
+  static struct { const JSAotGenFunc *g; char name[64]; } cache[256];
+  static int ncache;
+  size_t i;
+  int k;
+  if (g == NULL || name == NULL || cap < 2 || bundle_prepare() != 0) return 0;
+  for (k = 0; k < ncache; k++) if (cache[k].g == g) { if (!cache[k].name[0] || strlen(cache[k].name) >= cap) return 0; strcpy(name, cache[k].name); return 1; }
+  if (g_gw == NULL && gw_build() != 0) return 0;
+  {
+    char hx[33], want[33], found[64] = "";
+    int nf = 0;
+    for (k = 0; k < 16; k++) snprintf(want + 2 * k, 3, "%02x", g->digest[k]);
+    for (i = 0; i < g_gw_cap; i++) {
+      if (!g_gw[i].name || g_gw[i].n != 1) continue;
+      if (qjs_aot_bundle_global_func(g_gw[i].name, hx) && strcmp(hx, want) == 0) {
+        if (nf++ == 0 && strlen(g_gw[i].name) < sizeof(found)) snprintf(found, sizeof(found), "%s", g_gw[i].name);
+      }
+    }
+    if (nf != 1) found[0] = 0;
+    if (ncache < 256) { cache[ncache].g = g; snprintf(cache[ncache].name, sizeof(cache[ncache].name), "%s", found); ncache++; }
+    if (!found[0] || strlen(found) >= cap) return 0;
+    strcpy(name, found);
+    return 1;
+  }
+}
+
 /* Whether nothing the function can run (itself, and transitively every function it may call) stores through a computed key into an object the
    analysis can not place, or calls code it can not see: such a store could be the one that rebinds a global the function holds as a constant. */
 int qjs_aot_bundle_fn_kok(const JSAotGenFunc *g) {
