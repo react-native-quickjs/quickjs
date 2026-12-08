@@ -6601,6 +6601,17 @@ int qjsaot_driver_main(int argc, char **argv) {
         "         (size_t)i * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
         "  return 1;\n"
         "}\n"
+        /* `#k in o`: 1 with *res set when the answer is the object's own shape (a private name: the symbol is a property of the shape or is not),
+           or the method's brand; 0 for an operand it does not serve (a non-object throws in the op) */
+        "static inline __attribute__((always_inline)) int q2_priv_has(JSContext *ctx, JSValue o, JSValue k, int32_t *ps, int *res)\n"
+        "{\n"
+        "  JSValue e_;\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT) return 0;\n"
+        "  if (JS_VALUE_GET_TAG(k) == JS_TAG_OBJECT) { *res = 1; return qjs_aot_check_brand_hit(ctx, o, k); }\n"
+        "  if (JS_VALUE_GET_TAG(k) != JS_TAG_SYMBOL) return 0;\n"
+        "  *res = q2_priv_read(ctx, o, k, ps, &e_);\n"
+        "  return 1;\n"
+        "}\n"
         "typedef struct { const void *k; uint32_t i, ep; const void *sh; uint32_t sfe, afe; } Q2KC;\n#define Q2_KC_N 32\n"
         "#define Q2_KC_ABSENT 0xffffffffu\n#define Q2_KC_SEEN 0xfffffffeu\n"
         "static __attribute__((noinline)) void q2_kc_absent_note(JSContext *ctx, JSValue o, JSValue k, Q2KC *e, const void *sh)\n"

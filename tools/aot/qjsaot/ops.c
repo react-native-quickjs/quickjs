@@ -7483,7 +7483,7 @@ static int emit_typed_private(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
   char a[3][64];
-  int u, nops, dreg = -1, opr[3], dk = -1;
+  int u, nops, dreg = -1, opr[3], dk = -1, ab = 0;
   Q2ValueId dv = Q2_NO_VALUE;
   if (!have_types || t == NULL || cur == NULL || getenv("QJS_AOT_NOPRIVFAST") != NULL) return e_priv_no(in, 1);
   /* Operands by register: get_private d,o,k; put_private o,v,k; define_private d,o,k,v; add_brand o,home; check_brand o,func.
@@ -7493,11 +7493,15 @@ static int emit_typed_private(
     case ROP_define_private: dk = 0; nops = 3; break;
     case ROP_put_private: nops = 3; break;
     case ROP_add_brand: case ROP_check_brand: nops = 2; break;
+    /* `#x in o`: d, sub, o, k */
+    case ROP_binary:
+      if (in->sub != REG_BIN_PRIVATE_IN) return e_priv_no(in, 10);
+      dk = 0; nops = 2; ab = 2; break;
     default: return e_priv_no(in, 10);
   }
-  if (in->narg < nops + (dk >= 0)) return e_priv_no(in, 2);
+  if (in->narg < nops + (dk >= 0) + (ab ? 1 : 0)) return e_priv_no(in, 2);
   for (u = 0; u < nops; u++) {
-    const Q2Arg *ar = &in->arg[u + (dk >= 0)];
+    const Q2Arg *ar = &in->arg[u + (ab ? ab : (dk >= 0))];
     Q2ValueId uv;
     int tag_only = !((in->rop == ROP_put_private && u == 1) || (in->rop == ROP_define_private && u == 2));
     /* a register argument holds the register's byte offset in the frame */
@@ -7514,7 +7518,7 @@ static int emit_typed_private(
     if (in->ndef > 0 && in->def[0] != Q2_NO_VALUE) dv = in->def[0];
     for (k = 0; dv == Q2_NO_VALUE && k < in->nredef; k++)
       if (in->redef_reg[k] == dreg) dv = in->redef_val[k];
-    if (dv != Q2_NO_VALUE && (dv >= (Q2ValueId)t->nvalues || t->lb[dv] != E_LB_TAG)) return e_priv_no(in, 5);
+    if (dv != Q2_NO_VALUE && (dv >= (Q2ValueId)t->nvalues || (t->lb[dv] != E_LB_TAG && !(in->rop == ROP_binary && t->lb[dv] == E_LB_BOOL)))) return e_priv_no(in, 5);
   }
   /* The op call redefines the registers live after it (they are read back from the frame): on the fast path each new value is the
      register's value before the op, so the two must be in one representation. */
@@ -7537,6 +7541,16 @@ static int emit_typed_private(
       fprintf(f, "      static int32_t _ps = -1; JSValue _e;\n"
                  "      if (__builtin_expect(!Q2_FORCE_MISS && q2_priv_read(ctx, %s, %s, &_ps, &_e), 1)) {\n", a[0], a[1]);
       if (dv != Q2_NO_VALUE) fprintf(f, "        v%u = _e;\n", (unsigned)dv);
+      break;
+    case ROP_binary:
+      /* a private name (a symbol) or a method's function: the answer is the object's own shape; an operand it does not serve is the
+         op call's, which throws for a non-object */
+      fprintf(f, "      static int32_t _ps = -1; int _r;\n"
+                 "      if (__builtin_expect(!Q2_FORCE_MISS && q2_priv_has(ctx, %s, %s, &_ps, &_r), 1)) {\n", a[0], a[1]);
+      if (dv != Q2_NO_VALUE) {
+        if (t->lb[dv] == E_LB_BOOL) fprintf(f, "        b%u = _r;\n", (unsigned)dv);
+        else fprintf(f, "        v%u = JS_MKVAL(JS_TAG_BOOL, _r);\n", (unsigned)dv);
+      }
       break;
     case ROP_put_private:
       fprintf(f, "      static int32_t _ps = -1;\n"
@@ -18502,6 +18516,9 @@ static int e_dispatch_rop(
     /* -- elements and length -- */
     case ROP_get_element:
       return emit_typed_elem_read(f, fn, in, t, cur, have_types, hex, fi, b);
+    case ROP_binary:
+      if (in->sub != REG_BIN_PRIVATE_IN) break;
+      /* fall through */
     case ROP_get_private:
     case ROP_put_private:
     case ROP_define_private:
