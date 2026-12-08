@@ -3055,11 +3055,17 @@ int q2_build_ea(
               }
           }
           /* the registers a copied callee's call reads: the copy can leave for the call */
-          if (in2->own > 0 && f->inl != NULL)
-            for (m = 0; m < f->inl[in2->own - 1].nkeep; m++) {
-              int r = f->inl[in2->own - 1].keep[m];
-              cur[r >> 6] |= 1ull << (r & 63);
+          if (in2->own > 0 && f->inl != NULL) {
+            int ow;
+            /* and the calls of the copies that hold it: a cold run rebuilds those frames too */
+            for (ow = in2->own; ow > 0; ow = f->inl[ow - 1].parent >= 0 ? f->inl[ow - 1].parent + 1 : 0) {
+              if (ow != in2->own && !in2->cold) break;
+              for (m = 0; m < f->inl[ow - 1].nkeep; m++) {
+                int r = f->inl[ow - 1].keep[m];
+                cur[r >> 6] |= 1ull << (r & 63);
+              }
             }
+          }
         }
         memcpy(in, cur, (size_t)words * 8);
         if (!bits_equal(in, f->live_in + (size_t)i * words, words)) {
