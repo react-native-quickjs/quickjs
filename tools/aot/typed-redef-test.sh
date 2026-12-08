@@ -36,7 +36,7 @@ for (j = 0; j < text.length; j++) hsh = (hsh * 31 + text.charCodeAt(j)) | 0;
 globalThis.result = hsh;
 print(text);
 JS
-mk() { local a=${3//&/\\&}; sed -e "s/@R@/$1/" -e "s/@L@/$2/" -e "s/@A@/$a/" "$W/p.tmpl"; }
+mk() { local a=${3//&/\\&}; sed -e "s/@R@/$1/g" -e "s/@L@/$2/" -e "s/@A@/$a/" "$W/p.tmpl"; }
 mk 7 3 'i & 255' > "$W/train.js"
 "$B/qjsc" --aot-input "$W/train.js" "$W/train.bc" > /dev/null || exit 2
 QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || exit 2
