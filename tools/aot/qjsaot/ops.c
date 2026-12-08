@@ -7497,13 +7497,15 @@ static int emit_typed_private(
     case ROP_binary:
       if (in->sub != REG_BIN_PRIVATE_IN) return e_priv_no(in, 10);
       dk = 0; nops = 2; ab = 2; break;
+    /* `k in o`: d, k, o */
+    case ROP_in: dk = 0; nops = 2; ab = 1; break;
     default: return e_priv_no(in, 10);
   }
-  if (in->narg < nops + (dk >= 0) + (ab ? 1 : 0)) return e_priv_no(in, 2);
+  if (in->narg < (ab ? ab + nops : nops + (dk >= 0))) return e_priv_no(in, 2);
   for (u = 0; u < nops; u++) {
     const Q2Arg *ar = &in->arg[u + (ab ? ab : (dk >= 0))];
     Q2ValueId uv;
-    int tag_only = !((in->rop == ROP_put_private && u == 1) || (in->rop == ROP_define_private && u == 2));
+    int tag_only = !((in->rop == ROP_put_private && u == 1) || (in->rop == ROP_define_private && u == 2) || in->rop == ROP_in);
     /* a register argument holds the register's byte offset in the frame */
     if (ar->kind != 'r' || ar->val < 0 || (ar->val & 15) || ar->val / 16 >= fn->nregs) return e_priv_no(in, 4);
     opr[u] = (int)(ar->val / 16);
@@ -7518,7 +7520,7 @@ static int emit_typed_private(
     if (in->ndef > 0 && in->def[0] != Q2_NO_VALUE) dv = in->def[0];
     for (k = 0; dv == Q2_NO_VALUE && k < in->nredef; k++)
       if (in->redef_reg[k] == dreg) dv = in->redef_val[k];
-    if (dv != Q2_NO_VALUE && (dv >= (Q2ValueId)t->nvalues || (t->lb[dv] != E_LB_TAG && !(in->rop == ROP_binary && t->lb[dv] == E_LB_BOOL)))) return e_priv_no(in, 5);
+    if (dv != Q2_NO_VALUE && (dv >= (Q2ValueId)t->nvalues || (t->lb[dv] != E_LB_TAG && !((in->rop == ROP_binary || in->rop == ROP_in) && t->lb[dv] == E_LB_BOOL)))) return e_priv_no(in, 5);
   }
   /* The op call redefines the registers live after it (they are read back from the frame): on the fast path each new value is the
      register's value before the op, so the two must be in one representation. */
@@ -7543,10 +7545,15 @@ static int emit_typed_private(
       if (dv != Q2_NO_VALUE) fprintf(f, "        v%u = _e;\n", (unsigned)dv);
       break;
     case ROP_binary:
-      /* a private name (a symbol) or a method's function: the answer is the object's own shape; an operand it does not serve is the
-         op call's, which throws for a non-object */
-      fprintf(f, "      static int32_t _ps = -1; int _r;\n"
-                 "      if (__builtin_expect(!Q2_FORCE_MISS && q2_priv_has(ctx, %s, %s, &_ps, &_r), 1)) {\n", a[0], a[1]);
+    case ROP_in:
+      /* a private name (a symbol) or a method's function: the answer is the object's own shape; `k in o` of a plain object: its
+         shape and chain; an operand either does not serve is the op call's, which throws for a non-object */
+      if (in->rop == ROP_in)
+        fprintf(f, "      int _r;\n"
+                   "      if (__builtin_expect(!Q2_FORCE_MISS && qjs_aot_in_plain(ctx, %s, %s, &_r), 1)) {\n", a[1], a[0]);
+      else
+        fprintf(f, "      static int32_t _ps = -1; int _r;\n"
+                   "      if (__builtin_expect(!Q2_FORCE_MISS && q2_priv_has(ctx, %s, %s, &_ps, &_r), 1)) {\n", a[0], a[1]);
       if (dv != Q2_NO_VALUE) {
         if (t->lb[dv] == E_LB_BOOL) fprintf(f, "        b%u = _r;\n", (unsigned)dv);
         else fprintf(f, "        v%u = JS_MKVAL(JS_TAG_BOOL, _r);\n", (unsigned)dv);
@@ -17206,12 +17213,12 @@ static int emit_typed_branch(
                 base == REG_BIN_STRICT_EQ || base == REG_BIN_STRICT_NEQ;
     int is_bit = base == REG_BIN_AND || base == REG_BIN_OR ||
                  base == REG_BIN_XOR;
-    if (!is_order && !is_eq && !is_bit && base != REG_BIN_INSTANCEOF) return 0;
+    if (!is_order && !is_eq && !is_bit && base != REG_BIN_INSTANCEOF && base != REG_BIN_IN) return 0;
   }
   av = in->use[0];
   bv = in->use[1];
   if (av >= (Q2ValueId)t->nvalues || bv >= (Q2ValueId)t->nvalues) return 0;
-  if (base == REG_BIN_INSTANCEOF && (t->lb[av] != E_LB_TAG || t->lb[bv] != E_LB_TAG))
+  if ((base == REG_BIN_INSTANCEOF || base == REG_BIN_IN) && (t->lb[av] != E_LB_TAG || t->lb[bv] != E_LB_TAG))
     return 0;
   /* An equality with a boolean operand: two booleans compare as booleans, and a TAG value
      against one is strictly equal only when it is a boolean too. The loose forms leave a
@@ -17363,6 +17370,18 @@ static int emit_typed_branch(
       if (ntags == 0) {
         e_cmp_expr(ex, sizeof(ex), base, t, av, bv, want_f64, 2);
         fprintf(f, "    if (%s%s) {\n", inv ? "!" : "", ex);
+      } else if (ntags == 2 && base == REG_BIN_IN) {
+        /* `k in o` of a plain object is answered from its shape and chain; any other operands are the operator itself */
+        fprintf(f, "    { int c_ = -1;\n    { int r_; if (qjs_aot_in_plain(ctx, v%u, v%u, &r_)) c_ = r_; }\n", (unsigned)bv, (unsigned)av);
+        fprintf(f, "    if (__builtin_expect(c_ < 0, 0)) {\n");
+        if (e_term_wrappable(fn, in, role, blk)) {
+          e_emit_term_step(f, fn, in, t, blk, cur, hex, fi, inv);
+          fprintf(f, "    }\n");
+        } else {
+          fprintf(f, "    goto hx_%d;\n    }\n", in->pc);
+          e_note_stub(g_e_hx, g_e_hx_cur, g_e_hx_blk, &g_e_hx_n, in->pc, cur, NULL);
+        }
+        fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
       } else if (ntags == 2 && base == REG_BIN_INSTANCEOF) {
         /* A plain constructor on the right is answered by the engine's lean routine; any
            other right side is the operator itself. */
@@ -18543,6 +18562,7 @@ static int e_dispatch_rop(
     case ROP_binary:
       if (in->sub != REG_BIN_PRIVATE_IN) break;
       /* fall through */
+    case ROP_in:
     case ROP_get_private:
     case ROP_put_private:
     case ROP_define_private:
