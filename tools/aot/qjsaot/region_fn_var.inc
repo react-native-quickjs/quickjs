@@ -74,8 +74,10 @@ static int rg_ty_loaddefs(const RInst *I, const Q2Insn *in) {
     case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own: case ROP_get_element: case ROP_get_length: case ROP_get_global: return 1;
     case ROP_get_this_field: case ROP_get_this_field2: return 1;
     case ROP_get_field_chain: case ROP_get_field_chain_own: return 2;
-    case ROP_get_arg: return I->id == 0 ? 1 : 0;
-    case ROP_get_arg2: return I->id == 0 ? 3 : 0;
+    /* the root's arguments, and an array builtin's callback's arguments and captured variables (what the loop hands it is read from the array and the frame's slots) */
+    case ROP_get_arg: return I->id == 0 || I->cbk ? 1 : 0;
+    case ROP_get_arg2: return I->id == 0 || I->cbk ? 3 : 0;
+    case ROP_get_var_ref: return I->cbk ? 1 : 0;
     case ROP_call_method: {
       int callee = in->nuse >= 1 ? rg_base(&I->q, (Q2ValueId)in->use[0]) : -1, id_, mg_;
       return callee >= 0 && callee < I->q.nvalues && I->mname != NULL && I->mname[callee][0] && rg_math_site(g_rgm_c, (RInst *)I, in, I->mname[callee], &id_, &mg_) ? 1 : 0;
@@ -347,7 +349,7 @@ static void rg_ty_decide(RCtx *c) {
     RInst *I = c->in[i];
     const Q2Func *fn;
     int k, d, b;
-    if (I == NULL || I->ool || I->g == NULL || I->cbk) continue;
+    if (I == NULL || I->ool || I->g == NULL) continue;
     fn = &I->q;
     I->ty = malloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1));
     I->rw = calloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1), 1);

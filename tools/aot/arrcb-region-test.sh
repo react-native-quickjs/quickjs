@@ -82,6 +82,7 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || ex
   --min-calls 1000 --min-loop-iters 1000 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
 n=$(grep -c 'cbs_[0-9]*:;' "$W/u.c")
 grep -q 'cbv_[0-9]*_[0-9]* = ' "$W/u.c" || { echo "FAIL no captured variable was held in a local"; exit 1; }
+grep -q 'r[1-9][0-9]*_i[0-9]* = JS_VALUE_GET_INT(ldv' "$W/u.c" || { echo "FAIL no callback argument or captured variable was typed as an int"; exit 1; }
 [ "$n" -ge 4 ] || { echo "FAIL $n expanded array loops, want 4"; exit 1; }
 clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
 clang $CF -I"$W" -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o" &&
