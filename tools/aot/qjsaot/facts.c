@@ -2590,11 +2590,18 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
     }
   }
   if (cf.ninsns > (inl_hot_on() ? 1000 : 70)) { ok = 0; e_inl_why = "more than 70 instructions"; }
+  /* the loops of the callee, as the pc ranges [back-edge target, back-edge source] */
+  int32_t lp_lo[16], lp_hi[16];
+  int nlp = 0;
   for (i = 0; ok && i < cf.ninsns; i++) {
     const Q2Insn *bi = &cf.insns[i];
     int bt;
     for (bt = 0; bt < bi->narg; bt++)
-      if (bi->arg[bt].kind == 't' && bi->next + (int32_t)bi->arg[bt].val <= bi->pc) has_back_edge = 1;
+      if (bi->arg[bt].kind == 't' && bi->next + (int32_t)bi->arg[bt].val <= bi->pc) {
+        has_back_edge = 1;
+        if (nlp < 16) { lp_lo[nlp] = bi->next + (int32_t)bi->arg[bt].val; lp_hi[nlp] = bi->pc; }
+        nlp++;
+      }
   }
   for (i = 0; ok && i < cf.ninsns; i++) {
     const Q2Insn *in = &cf.insns[i];
@@ -2664,7 +2671,14 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
       case Q2_OP_PUT_FIELD:
         /* A store into a field a copy may make: undone if the copy has to leave after it, so the
            callee must not loop (a store would then be undone twice over). */
-        if (in->rop != ROP_put_field || has_back_edge) ok = 0;
+        if (in->rop != ROP_put_field) ok = 0;
+        else if (has_back_edge) {
+          /* a store outside every loop runs at most once per copy, so one undo entry covers it */
+          int lq;
+          if (nlp > 16 || getenv("QJS_AOT_NOLOOPSTORE") != NULL) ok = 0;
+          for (lq = 0; ok && lq < nlp && lq < 16; lq++)
+            if (in->pc >= lp_lo[lq] && in->pc <= lp_hi[lq]) ok = 0;
+        }
         break;
       case Q2_OP_GET_ELEMENT:
         /* `length` off the receiver: the same shape of access as an element read,
