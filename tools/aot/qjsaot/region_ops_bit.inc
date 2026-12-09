@@ -74,6 +74,33 @@
           }
           break;
         }
+        case ROP_array_const: {
+          /* `[1, 2, 3]` of constants: the engine's copy of the function's constant array (the function's own bytecode: the root's, or the callee's through the function object the arm expanded). The array
+             is the site's slot (rn_K, kind 2) like an array literal's. */
+          int ki_, held_;
+          char rel_[96], b_[160];
+          if (rg_knobgen("QJS_AOT_REGION_NOOBJLIT") || dv < 0 || in->narg < 2 || (!is_root && I->co[0] == 0) || !rg_trust_on()) {
+            if (rg_cold(I, in)) {
+              if (c->emit) fprintf(o, "        goto %s; /* array_const: never executed in the profile */\n", xl);
+              break;
+            }
+            return rg_fail(c, "pc %d: array_const is not in the region subset (and the profile executed it)", in->pc);
+          }
+          ki_ = rg_cons(c, I->id, in->pc);
+          if (ki_ < 0) return rg_fail(c, "pc %d: too many held values in one region", in->pc);
+          c->cons[ki_].kind = 2;
+          held_ = (I->ploop || I->curloop) && (getenv("QJS_AOT_REGION_PARKALL") != NULL || rg_carried_up(c, ii, dv));
+          if (held_) rg_note_park(c, ii);
+          snprintf(rel_, sizeof(rel_), held_ ? "rg_own_put(ctx, &rgo_, &rgon_, &rgoc_, rn_%d)" : "JS_FreeValue(ctx, rn_%d)", ki_);
+          if (is_root) snprintf(b_, sizeof(b_), "*(void **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_B)");
+          else snprintf(b_, sizeof(b_), "*(void **)((uint8_t *)(%s) + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE)", I->co);
+          if (c->emit) {
+            if (held_) fprintf(o, "        if (__builtin_expect(rgon_ >= RG_OWNCAP, 0)) goto %s;   /* the owned list is full: leave before the site */\n", xl);
+            fprintf(o, "        { JSValue t_; if (__builtin_expect(qjs_aot_array_const_b(ctx, (struct JSFunctionBytecode *)(%s), %d, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", b_, (int)in->arg[1].val, xl);
+            fprintf(o, "          %s; rn_%d = t_; %sv%d = t_; }\n", rel_, ki_, I->pfx, dv);
+          }
+          break;
+        }
         case ROP_object_template: case ROP_new_object: case ROP_object_fill: {
           /* `{a: x, b: y}` = object_template (the engine's allocation of the literal's shape, the properties undefined) then object_fill (the window's values stored in place);
              `{}` = new_object. The object is the site's slot (rn_K, kind 2) like an array literal's. The template belongs to the function's bytecode: the root's own, or the

@@ -1510,7 +1510,7 @@ static int rg_recv_origin(RCtx *c, const RInst *I, Q2ValueId v, unsigned *amask,
       if (d->ndef >= 2 && d->def[1] == v) return 1;   /* the copy of `this` */
       snprintf(g_ro_why, sizeof(g_ro_why), "field value");
       return 0;
-    case ROP_construct: case ROP_new_object: case ROP_object_template: case ROP_array_from: return 1;
+    case ROP_construct: case ROP_new_object: case ROP_object_template: case ROP_array_from: case ROP_array_const: return 1;
     case ROP_get_field2: case ROP_get_field2_own:
       if (d->ndef >= 2 && d->def[1] == v && d->nuse >= 1) return rg_recv_origin(c, I, d->use[0], amask, depth + 1);
       snprintf(g_ro_why, sizeof(g_ro_why), "field value");
@@ -2391,7 +2391,7 @@ static int rg_srcok(const Q2Func *fn, int T, Q2ValueId a, uint8_t *seen, int dep
           !strncmp(nm_, "not", 3) || !strncmp(nm_, "binary", 6) || !strncmp(nm_, "to_numeric", 10) || !strncmp(nm_, "plus", 4))
         return 1;
     }
-    return d->rop == ROP_construct || d->rop == ROP_new_object || d->rop == ROP_object_template || d->rop == ROP_array_from;
+    return d->rop == ROP_construct || d->rop == ROP_new_object || d->rop == ROP_object_template || d->rop == ROP_array_from || d->rop == ROP_array_const;
   }
 }
 /* Whether the back edges of loop header T of fn may free what was parked since the loop was entered: T is entered by a forward edge (so the mark can be taken there) and
@@ -6764,7 +6764,7 @@ static int rg_borrow_deny(int rop) {
   switch (rop) {
     case ROP_put_field: case ROP_put_field_xfer: case ROP_put_element: case ROP_put_element_xfer: case ROP_put_global: case ROP_put_var_ref: case ROP_put_ref: case ROP_put_ref_value:
     case ROP_put_super_value: case ROP_put_private: case ROP_define_field: case ROP_define_element: case ROP_define_method: case ROP_define_global: case ROP_define_private:
-    case ROP_array_from: case ROP_construct: case ROP_return: case ROP_return_async: case ROP_set_proto: case ROP_set_home_object: case ROP_set_name:
+    case ROP_array_from: case ROP_array_const: case ROP_construct: case ROP_return: case ROP_return_async: case ROP_set_proto: case ROP_set_home_object: case ROP_set_name:
       return 1;
     default: return 0;
   }
