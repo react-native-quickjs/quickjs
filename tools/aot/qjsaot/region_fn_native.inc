@@ -74,7 +74,7 @@ static int rg_nat_between(RCtx *c, RInst *I, int k) {
 
 /* The text of a cached atom: one per site, valid for the runtime that made it (a unit can serve another runtime, which makes its own). */
 static void rg_nat_atom(FILE *o, int id, const char *name) {
-  fprintf(o, "        static JSRuntime *nrt_%d; static JSAtom nat_%d;\n        if (__builtin_expect(nrt_%d != JS_GetRuntime(ctx), 0)) { nat_%d = JS_NewAtom(ctx, ", id, id, id, id);
+  fprintf(o, "        static JSRuntime *nrt_%d; static JSAtom nat_%d;\n        if (__builtin_expect(nrt_%d != *(JSRuntime *const *)((const char *)ctx + QJS_AOT_OFF_CTX_RT), 0)) { nat_%d = JS_NewAtom(ctx, ", id, id, id, id);
   rg_cstr(o, name);
   fprintf(o, "); nrt_%d = JS_GetRuntime(ctx); }\n", id);
 }
@@ -179,11 +179,15 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
     fprintf(o, "    { /* .%s at pc %d: read out of line (an accessor or an unproven position) */\n", nm, in->pc);
     fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED || JS_VALUE_GET_TAG(%s) == JS_TAG_NULL, 0)) goto %s;\n", rv, rv, xn);
     rg_nat_atom(o, in->pc, nm);
+    /* a data property of a plain receiver (own, or on a plain prototype chain) reads through the site's shape cache: no code runs, so the live values
+       need no reference and no engine call is made; anything else takes the engine read */
+    fprintf(o, "        { static Q2NC nc_%d[Q2_NC_N]; JSValue r_;\n", in->pc);
+    fprintf(o, "        if (__builtin_expect(q2_nc_read(%s, nat_%d, nc_%d, &r_), 1)) q2_dup_p(r_);\n        else {\n", rv, in->pc, in->pc);
     rg_ool_live(c, ii, in, o);
     rg_emit_cap(c, ii, in->pc, o);
-    fprintf(o, "        { JSValue r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
+    fprintf(o, "          r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
     rg_emit_uncap(c, ii, o);
-    fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n");
+    fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n        }\n");
     fprintf(o, "          %s; rn_%d = r_; %sv%d = r_; }\n", rel_, ki, I->pfx, dv);
     rg_xlabel(c, rg_xit_x(c, ii, in->next), in->pc, "native-facts", xo, sizeof(xo));
     fprintf(o, "        if (__builtin_expect(!QJS_AOT_FACTS_OK(&rg_fw_%s, 1), 0)) goto %s;\n    }\n", c->hex, xo);
