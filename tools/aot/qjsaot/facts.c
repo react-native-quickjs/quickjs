@@ -250,6 +250,11 @@ static int kp_local_slot(void *arg, const EKey *k) {
   return k->kind == E_K_LOCAL && k->a == *(const int64_t *)arg;
 }
 
+static int kp_any_local(void *arg, const EKey *k) {
+  (void)arg;
+  return k->kind == E_K_LOCAL;
+}
+
 static int kp_varref_slot(void *arg, const EKey *k) {
   return k->kind == E_K_VARREF && k->a == *(const int64_t *)arg;
 }
@@ -619,6 +624,16 @@ static int insn_store(const Q2Insn *in, Access *a) {
       a->key.kind = E_K_LOCAL;
       a->key.b = in->own;
       a->key.a = in->rop - ROP_put_local_s0;
+      a->val = regval(in, 0);
+      break;
+    case ROP_put_local_xfer_s0:
+    case ROP_put_local_xfer_s1:
+    case ROP_put_local_xfer_s2:
+    case ROP_put_local_xfer_s3:
+      a->kind = E_K_LOCAL;
+      a->key.kind = E_K_LOCAL;
+      a->key.b = in->own;
+      a->key.a = in->rop - ROP_put_local_xfer_s0;
       a->val = regval(in, 0);
       break;
     case ROP_put_var_ref:
@@ -1094,10 +1109,9 @@ static Q2ValueId chain_fwd_value(
   return w;
 }
 
-static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
-                    int grouped_exit) {
-  const Q2Insn *in = &fn->insns[insn];
-  /* The fused local read-modify-write ops update a local slot in memory. */
+/* The writes of a local slot that insn_store does not describe as one location and value: the fused read-modify-write ops update
+   their slot in memory; a checked or probing store and the TDZ ops write a slot the pass does not key, so they drop every local fact. */
+static void apply_local_write_kills(FactSet *s, const Q2Insn *in) {
   if ((in->rop == ROP_local_rmw_branch || in->rop == ROP_local_rmw_imm) && in->narg > 1) {
     Access lk;
     memset(&lk, 0, sizeof(lk));
@@ -1105,7 +1119,16 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
     lk.key.kind = E_K_LOCAL;
     lk.key.a = (int64_t)in->arg[1].val;
     apply_store_kills(s, &lk);
+  } else if (in->rop == ROP_local_rmw_branch || in->rop == ROP_local_rmw_imm || in->rop == ROP_put_local_check ||
+             in->rop == ROP_put_local_probe || in->rop == ROP_local_uninit || in->rop == ROP_local_check_init) {
+    fs_kill(s, kp_any_local, NULL);
   }
+}
+
+static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
+                    int grouped_exit) {
+  const Q2Insn *in = &fn->insns[insn];
+  apply_local_write_kills(s, in);
   /* A copy's prologue move (and its return move) makes the destination the same object as the source: what is known of one
      is known of the other. Only the facts are carried; the moves and their registers stay as they are. */
   if (in->op == Q2_OP_MOVE && in->own != 0 && in->ndef == 1 && in->nuse == 1 && getenv("QJS_AOT_NOMOVEFACTS") == NULL) {
@@ -2052,6 +2075,7 @@ int e_facts_run(const Q2Func *fn, EFacts *out, int grouped_exit) {
               if (insn_store(&fn->insns[fn->blocks[bb].first_insn + ii], &st2) &&
                   getenv("QJS_AOT_HOIST_CONTROL") == NULL)
                 apply_store_kills(&cur, &st2);
+              if (getenv("QJS_AOT_HOIST_CONTROL") == NULL) apply_local_write_kills(&cur, &fn->insns[fn->blocks[bb].first_insn + ii]);
             }
           }
           break;
