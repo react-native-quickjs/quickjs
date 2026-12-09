@@ -1372,6 +1372,9 @@ static int q2_fallback_writes(const Q2Insn *in, int m) {
   /* `nip_catch` removes the catch entry and moves the returned value into its destination; the variable-slot ops write their one register */
   if (in->rop == ROP_nip_catch || in->rop == ROP_get_local_s0 || in->rop == ROP_put_local_xfer_s0)
     return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
+  /* `apply` (a spread call, `f.apply`) writes its destination; `append` the array and the next index of its window */
+  if (in->rop == ROP_apply) return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
+  if (in->rop == ROP_append && in->win_n >= 2) return m == in->win_reg || m == in->win_reg + 1;
   if (in->rop == ROP_iter_next && in->win_n >= 2)
     return m == in->win_reg || m == in->win_reg + 2 || m == in->win_reg + 3;
   if (in->rop == ROP_iter_start && in->win_n >= 1) return m == in->win_reg || m == in->win_reg + 1;
