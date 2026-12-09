@@ -4,7 +4,8 @@
 # methods runs without a control record, and an exit inside the run rebuilds it; a binding pattern (`var [a, b] = arr`) whose result is
 # only read at its indices takes the source array as its result. Trained on int arrays, then run with doubles, strings, short, long and
 # holey arrays, other iterables, replaced iteration methods and an added `return`: the compiled results must equal the interpreter's
-# and node's (recorded below).
+# and node's (recorded below). A for-of over Map entries that destructures each pair at once takes the key and value without the pair;
+# exits in the destructuring build it.
 #
 #   tools/aot/destructure-run-test.sh <qjsaot> <bind-dir> [workdir]
 gen=$1; B=$2
@@ -113,4 +114,37 @@ JS
 one assign '1,2,10,13,NaN,NaN,9,NaN,NaN,1.25|z,1|undefined,a|b,5|6,1,2|undefined,3|4,1|undefined,8|9,o1|o2,2450,1.5,301,2.5,0,0,1,1.5,w,90,40|50,9,1|2,2,607,100|200,9,1|2' 'dsF_'
 one alias '9000000 13504500 2999,1.5,q' 'dsF_'
 one binding '1|undefined,undefined|undefined,1.5|s,undefined|2,1|undefined,x|y,7|8,1,2|3,4,1|2,5|6,3|4,o|undefined,1|g,9//,1/2/3,undefined:undefined,undefined:undefined,7,56,1|2,1/2/3,number:1,3,10|20,number:40,p|q,p/q/,1|undefined,1|2,1|2,7/8/9,number:0' ', 260, &_o)'
+cat > "$W/pair.js" <<'JS'
+var TRAIN = false;
+var out = [];
+function sum(m) { var h = 0, k, v; for ([k, v] of m) h = (h * 31 + v + String(k).length) | 0; return h; }
+function last(m) { var k, v; for ([k, v] of m) ; return [k, v].join(":"); }
+function del(m) { var k, v, s = []; for ([k, v] of m) { s.push(k); if (k === "a") { m.delete("b"); m.set("z", 26); } } return s.join(""); }
+function brk(m) { var k, v, s = 0; for ([k, v] of m) { if (v > 2) break; if (v === 1) continue; s += v; } return s + ":" + k; }
+function* gen(m) { var k, v; for ([k, v] of m) yield k + v; }
+function nest(m) { var k, v, k2, v2, s = 0; for ([k, v] of m) for ([k2, v2] of m) s = (s + v * v2) | 0; return s; }
+function three(m) { var a, b, c; for ([a, b, c] of m) ; return String(c); }
+function one(m) { var a; for ([a] of m) ; return a; }
+var M = new Map([["a", 1], ["b", 2], ["c", 3]]);
+for (var i = 0; i < 400; i++) { sum(M); last(M); brk(M); nest(M); three(M); one(M); for (var g of gen(M)) ; del(new Map([["a", 1], ["b", 2], ["c", 3]])); }
+if (!TRAIN) {
+  out.push(sum(M), last(M), brk(M), nest(M), three(M), one(M), [...gen(M)].join());
+  out.push(del(new Map([["a", 1], ["b", 2], ["c", 3]])));
+  var mx = new Map([[1, 1.5], [2.5, "s"], [{}, null], ["x", undefined]]);
+  out.push(sum(mx), last(mx), brk(mx), nest(new Map([[1, 0.5], [2, 2]])), [...gen(mx)].join());
+  out.push(sum(new Set([1, 2, 3]).entries()), last(new Set(["p", "q"]).entries()), sum([[1, 2], [3, 4]]), last([[5, 6]]), last(new Map()));
+  out.push(sum(M.entries()), last(M.keys()), last(new Map([[1, [7, 8]]]).values()));
+  class MM extends Map {} out.push(sum(new MM([["u", 9]])));
+  var MI = Object.getPrototypeOf(new Map().entries()), on = MI.next;
+  MI.next = function () { var r = on.call(this); if (!r.done) r.value = [r.value[0] + "!", r.value[1] * 2]; return r; };
+  out.push(sum(M), last(M));
+  MI.next = on;
+  var ai = Object.getPrototypeOf([][Symbol.iterator]()), cl = 0; ai.return = function () { cl++; return {}; };
+  out.push(three(M), one(M), cl);
+  delete ai.return;
+  out.push(sum(M), last(M), one(M));
+}
+print(out.join(","));
+JS
+one pair '2019,c:3,2:c,36,undefined,c,a1,b2,c3,acz,0,x:,1.5snullundefined:x,6,2.5,2.5s,[object Object]null,xundefined,2019,q:q,98,5:6,:,2019,c:,7:8,10,4038,c!:6,undefined,c,3,2019,c:3,c' 'qjs_aot_map_pair_next'
 exit $fail
