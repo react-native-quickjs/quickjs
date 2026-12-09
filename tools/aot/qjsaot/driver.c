@@ -5005,6 +5005,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#endif\n",
           lay.packed_arrays, lay.off_object_arr_kind, lay.off_rt_shape_free_epoch, lay.off_fnbc_regvm_len, lay.off_fnbc_aot_ident);
       fprintf(lf, "#define QJS_AOT_CLASS_PROXY %uu\n", lay.class_proxy);
+      fprintf(lf, "#define QJS_AOT_OFF_CTX_OBJECT_SHAPE %uu\n", lay.off_ctx_object_shape);
       fclose(lf);
     }
 
@@ -8112,6 +8113,22 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    }\n"
         "  }\n"
         "  q2_oa_note(3);\n  return qjs_aot_object_template_b(ctx, cb, idx, out);\n"
+        "}\n"
+        "/* `{}` with room for `cap` properties (2..16, the slots of the shapes its adds lead to): the context's empty shape, a nursery cell unless the site is\n"
+        "   pretenured, else a cache block; it has no field to fill */\n"
+        "static inline __attribute__((always_inline)) JSValue q2_new_obj(JSContext *ctx, unsigned cap)\n"
+        "{\n"
+        "  const unsigned char *sh = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_OBJECT_SHAPE);\n"
+        "  unsigned char *p = 0;\n"
+        "#ifdef Q2_REGION_YOUNG\n"
+        "  p = q2_yalloc(ctx, sh, cap);\n"
+        "  if (__builtin_expect(p == 0, 0))\n"
+        "#endif\n"
+        "  p = q2_alloc_plain(ctx, sh, cap);\n"
+        "  if (__builtin_expect(p == 0, 0) && q2_plain_bsi[cap] != 0xffu && qjs_aot_blk_refill(ctx, q2_plain_bsi[cap]))\n"
+        "    p = q2_alloc_plain(ctx, sh, cap);\n"
+        "  if (__builtin_expect(p != 0, 1)) return JS_MKPTR(JS_TAG_OBJECT, p);\n"
+        "  return qjs_aot_new_object_cap(ctx, cap);\n"
         "}\n"
         "#ifdef Q2_REGION_YOUNG\n"
         "/* a nursery cell of `room` fields (1..31) in shape sh, the fields not written: no shape reference, uncounted fields; 0 when the site is pretenured or the nursery\n"

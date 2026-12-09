@@ -7164,6 +7164,31 @@ static int e_spread_lazy(const Q2Func *fn, const Q2Insn *cp, const char *hex) {
 }
 
 /* The new_object `in` whose object a following spread makes (e_spread_lazy). */
+/* The room a `{}` is made with: the names the function stores into it by a named store on the object's own value (an upper bound on
+   the properties it gains here; a store of a name it already has adds none), rounded up to the shape's slot count. At least 2, at
+   most 31 (the engine's learned cap). */
+static int e_new_object_cap(const Q2Func *fn, const Q2Insn *in) {
+  int32_t at[32];
+  int n = 0, i, k, j;
+
+  if (in->ndef < 1) return 2;
+  for (i = 0; i < fn->ninsns && n < 31; i++) {
+    const Q2Insn *x = &fn->insns[i];
+    int na = x->rop == ROP_put_field || x->rop == ROP_put_field_xfer || x->rop == ROP_put_field_cn ? 1
+           : x->rop == ROP_put_field2 ? 2 : x->rop == ROP_put_field3 ? 3 : 0;
+    if (na == 0 || x->narg < 1 + 3 * na || x->argval[0] != in->def[0]) continue;
+    for (k = 0; k < na && n < 31; k++) {
+      int32_t a = (int32_t)x->arg[1 + 3 * k].val;
+      for (j = 0; j < n; j++) if (at[j] == a) break;
+      if (j == n) at[n++] = a;
+    }
+  }
+  /* a shape built by adds from the empty one holds a power of two of slots (resize_properties doubles), and a young cell takes an add
+     only while the new shape's slots fit in it */
+  for (k = 2; k < n; k *= 2) {}
+  return k > 31 ? 31 : k;
+}
+
 static int e_spread_lazy_new(const Q2Func *fn, const Q2Insn *in, const char *hex) {
   int j, ii = (int)(in - fn->insns);
   if (in->rop != ROP_new_object) return 0;
@@ -11569,7 +11594,10 @@ static int emit_alloc_op(
     case ROP_new_object:
       /* the object of a literal a compiled spread makes is made there (e_spread_lazy) */
       if (e_spread_lazy_new(fn, in, hex)) snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, 0)");
-      else snprintf(call, sizeof(call), "(_o = JS_NewObject(ctx), JS_IsException(_o) ? -1 : 0)");
+      else if (getenv("QJS_AOT_NOOBJCAP") != NULL) snprintf(call, sizeof(call), "(_o = JS_NewObject(ctx), JS_IsException(_o) ? -1 : 0)");
+      else if (e_new_object_cap(fn, in) <= 16 && getenv("QJS_AOT_NOINLALLOC") == NULL)
+        snprintf(call, sizeof(call), "(_o = q2_new_obj(ctx, %du), JS_IsException(_o) ? -1 : 0)", e_new_object_cap(fn, in));
+      else snprintf(call, sizeof(call), "(_o = qjs_aot_new_object_cap(ctx, %du), JS_IsException(_o) ? -1 : 0)", e_new_object_cap(fn, in));
       break;
     case ROP_object_template:
       if (in->narg < 2) return 0;
