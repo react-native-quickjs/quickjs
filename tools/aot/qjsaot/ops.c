@@ -4721,6 +4721,105 @@ static void e_emit_generic_call(
   g_e_xk[0] = g_e_xt[0] = 0;
 }
 
+/* Array-destructuring runs (.local/specs/array-destructure-run.md): an iter_start whose instructions up to the iter_close are a straight
+   chain of nexts of its window, register moves, constants and local stores. Over a plain dense Array with the original iteration
+   methods (qjs_aot_arr_run_ok) the run reads the elements in place with no control record: dsF_<pc> says the run holds the record
+   back, dsA_<pc> is the array, dsI_<pc> the cursor. Any exit stub resuming inside the run, and any instruction of the run that takes
+   its general path, first pushes the record the interpreter's iter_start would have (qjs_aot_iter_run_materialize). */
+#define E_DS_MAX 32
+static struct { const Q2Func *fn; int fl, inl, n; int start[E_DS_MAX], close[E_DS_MAX], spc[E_DS_MAX], cpc[E_DS_MAX], w[E_DS_MAX], nb[E_DS_MAX], blk[E_DS_MAX][17]; } g_ds;
+static int e_ds_allowed(const Q2Insn *x, int w) {
+  switch (x->rop) {
+    case ROP_iter_next:
+      return x->narg >= 1 && E_ROFF(x->arg[0]) == w;
+    case ROP_move: case ROP_move_s: case ROP_move_xfer:
+    case ROP_load_undefined: case ROP_load_null: case ROP_load_i8: case ROP_load_i8_s:
+    case ROP_put_local: case ROP_put_local_xfer:
+    case ROP_put_local_s0: case ROP_put_local_s1: case ROP_put_local_s2: case ROP_put_local_s3:
+    case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
+      return 1;
+    default:
+      return 0;
+  }
+}
+static void e_ds_analyse(const Q2Func *fn) {
+  int s, b;
+  if (g_ds.fn == fn && g_ds.fl == g_e_fl && g_ds.inl == g_e_inl) return;
+  g_ds.fn = fn;
+  g_ds.fl = g_e_fl;
+  g_ds.inl = g_e_inl;
+  g_ds.n = 0;
+  if (getenv("QJS_AOT_NODSRUN") != NULL || g_e_fl || g_e_inl) return;
+  for (b = 0; b < fn->nblocks; b++) {
+    const Q2Block *blk = &fn->blocks[b];
+    for (s = blk->first_insn; s < blk->first_insn + blk->ninsns; s++) {
+      const Q2Insn *in = &fn->insns[s];
+      int w, ib = b, ie = s + 1, iend = blk->first_insn + blk->ninsns, close = -1, bad = 0, nn = 0, guard, chain[17], nch = 1;
+      if (in->rop != ROP_iter_start || in->narg < 1 || in->own != 0 || in->inlg || in->vk || in->xpc >= 0) continue;
+      w = E_ROFF(in->arg[0]);
+      if (w % 16 != 0) continue;
+      chain[0] = b;
+      for (guard = 0; guard < 16 && close < 0 && !bad; guard++) {
+        for (; ie < iend && close < 0 && !bad; ie++) {
+          const Q2Insn *x = &fn->insns[ie];
+          if (x->rop == ROP_iter_close) { close = ie; break; }
+          if (x->own != 0 || x->inlg || x->vk || x->xpc >= 0 || !e_ds_allowed(x, w)) { bad = 1; break; }
+          if (x->rop == ROP_iter_next) nn++;
+        }
+        if (close >= 0 || bad) break;
+        {
+          const Q2Block *cb = &fn->blocks[ib], *nb;
+          if (cb->nsucc != 1 || cb->succ_block[0] < 0 || cb->succ_block[0] >= fn->nblocks) { bad = 1; break; }
+          nb = &fn->blocks[cb->succ_block[0]];
+          if (nb->npreds != 1 || nb->ninsns < 1) { bad = 1; break; }
+          ib = cb->succ_block[0];
+          chain[nch++] = ib;
+          ie = nb->first_insn;
+          iend = nb->first_insn + nb->ninsns;
+        }
+      }
+      if (getenv("QJS_AOT_DSRUN_LOG") != NULL) {
+        char nm[48] = "-";
+        if (bad && ie < fn->ninsns) e_rop_name(fn->insns[ie].rop, nm, sizeof(nm));
+        fprintf(stderr, "dsrun pc=%d close=%d nexts=%d bad=%d at=%s\n", in->pc, close >= 0 ? fn->insns[close].pc : -1, nn, bad, nm);
+      }
+      if (bad || close < 0 || nn < 1 || g_ds.n >= E_DS_MAX) continue;
+      g_ds.start[g_ds.n] = s;
+      g_ds.close[g_ds.n] = close;
+      g_ds.spc[g_ds.n] = in->pc;
+      g_ds.cpc[g_ds.n] = fn->insns[close].pc;
+      g_ds.w[g_ds.n] = w;
+      g_ds.nb[g_ds.n] = nch;
+      memcpy(g_ds.blk[g_ds.n], chain, sizeof(int) * (size_t)nch);
+      g_ds.n++;
+    }
+  }
+}
+/* the run an instruction index belongs to (its start, its close, or an instruction of its chain between them), or -1 */
+static int e_ds_run_of(const Q2Func *fn, int ii) {
+  int k, c;
+  e_ds_analyse(fn);
+  for (k = 0; k < g_ds.n; k++) {
+    if (ii == g_ds.start[k] || ii == g_ds.close[k]) return k;
+    for (c = 0; c < g_ds.nb[k]; c++) {
+      const Q2Block *cb = &fn->blocks[g_ds.blk[k][c]];
+      if (ii >= cb->first_insn && ii < cb->first_insn + cb->ninsns &&
+          (c > 0 || ii > g_ds.start[k]) && (c < g_ds.nb[k] - 1 || ii < g_ds.close[k]))
+        return k;
+    }
+  }
+  return -1;
+}
+/* An exit resuming at `pc` inside a run (after its start, up to its close) rebuilds the record first. */
+static void e_ds_exit_hook(FILE *f, const Q2Func *fn, int pc) {
+  int k;
+  e_ds_analyse(fn);
+  for (k = 0; k < g_ds.n; k++)
+    if (pc > g_ds.spc[k] && pc <= g_ds.cpc[k])
+      fprintf(f, "    if (dsF_%d) { qjs_aot_iter_run_materialize(ctx, f, dsA_%d, dsI_%d); dsF_%d = 0; }\n",
+              g_ds.spc[k], g_ds.spc[k], g_ds.spc[k], g_ds.spc[k]);
+}
+
 static void e_emit_exit(
     FILE *f, const Q2Func *fn, int pc, char hex[33], int fi,
     const Q2ValueId *cur, const uint64_t *live_set, int handoff, int blkidx) {
@@ -4732,6 +4831,7 @@ static void e_emit_exit(
   const char *why;
   char opname[48];
 
+  e_ds_exit_hook(f, fn, pc);
   if (g_e_fl) {
     loff = malloc(sizeof(int) * (size_t)(fn->nregs > 0 ? fn->nregs : 1));
     lex = malloc(sizeof(*lex) * (size_t)(fn->nregs > 0 ? fn->nregs : 1));
@@ -5337,6 +5437,7 @@ static void e_emit_exit_at(
         stderr, "qjsaot: exit stub at pc %d has no sync set (fn %s)\n", pc, hex);
     e_fatal("internal inconsistency (see the message above)", NULL);
   }
+  e_ds_exit_hook(f, fn, pc);
   if (fn->insns[ins].own > 0 && g_e_resume != NULL && fn->insns[ins].own <= g_e_resume_n &&
       g_e_resume[fn->insns[ins].own - 1]) {
     free(lb);
@@ -5961,6 +6062,92 @@ static int emit_typed_opcall(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     const uint64_t *live, char hex[33], int fi, int b);
 
+/* The value an instruction's redefined register keeps (its current one), as e_emit_iter_fast reads it; 0 when it has no TAG form. */
+static int e_ds_old(const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int rr, char *out, size_t n) {
+  Q2ValueId cv;
+  if (rr < 0 || rr >= fn->nregs) return 0;
+  cv = cur[rr];
+  if (cv == E_INFRAME)
+    snprintf(out, n, "AOT_REG(fr, %d)", rr * 16);
+  else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
+    snprintf(out, n, "v%u", (unsigned)cv);
+  else
+    return 0;
+  return 1;
+}
+
+/* The start, a next or the close of an array-destructuring run (see e_ds_analyse), before the instruction's existing fast path and
+   op call: taken, it writes the instruction's registers in their locals and jumps to it_<pc>. A form this cannot write falls to the
+   existing path with the record rebuilt first. Returns 1 when a jump to it_<pc> was written. */
+static int e_emit_dsrun(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, const Q2ValueId *cur) {
+  int ii = (int)(in - fn->insns), k, r, wr, P;
+  char old[16][48], src[48];
+  if (cur == NULL || t == NULL) return 0;
+  if (in->rop != ROP_iter_start && in->rop != ROP_iter_next && in->rop != ROP_iter_close) return 0;
+  k = e_ds_run_of(fn, ii);
+  if (k < 0) return 0;
+  P = g_ds.spc[k];
+  wr = g_ds.w[k] / 16;
+  if (in->rop == ROP_iter_start && ii != g_ds.start[k]) return 0;
+  if (in->rop == ROP_iter_close && ii != g_ds.close[k]) return 0;
+  {
+    int ok = in->nredef <= 16;
+    for (r = 0; ok && r < in->nredef; r++) {
+      int rr = in->redef_reg[r];
+      Q2ValueId nv = in->redef_val[r];
+      if (nv == Q2_NO_VALUE || nv >= (Q2ValueId)t->nvalues || t->lb[nv] != E_LB_TAG) ok = 0;
+      else if (in->rop == ROP_iter_start && (rr == wr || rr == wr + 1)) continue;
+      else if (in->rop == ROP_iter_next && (rr == wr + 2 || rr == wr + 3)) continue;
+      else if (!e_ds_old(fn, t, cur, rr, old[r], sizeof(old[r]))) ok = 0;
+    }
+    if (ok && in->rop == ROP_iter_start && !e_ds_old(fn, t, cur, wr, src, sizeof(src))) ok = 0;
+    if (!ok) {
+      if (in->rop == ROP_iter_start)
+        fprintf(f, "    dsF_%d = 0;\n", P);
+      else
+        fprintf(f, "    if (dsF_%d) { qjs_aot_iter_run_materialize(ctx, f, dsA_%d, dsI_%d); dsF_%d = 0; }\n", P, P, P, P);
+      return 0;
+    }
+  }
+  if (in->rop == ROP_iter_start) {
+    fprintf(f, "    dsF_%d = 0;\n    if (qjs_aot_arr_run_ok(ctx, f, %s)) {\n      dsA_%d = %s; dsI_%d = 0; dsF_%d = 1;\n", P, src, P, src, P, P);
+    for (r = 0; r < in->nredef; r++) {
+      int rr = in->redef_reg[r];
+      fprintf(f, "      v%u = %s;\n", (unsigned)in->redef_val[r],
+              rr == wr ? src : rr == wr + 1 ? "JS_MKVAL(JS_TAG_CATCH_OFFSET, 0)" : old[r]);
+    }
+    fprintf(f, "      goto it_%d;\n    }\n", in->pc);
+    return 1;
+  }
+  if (in->rop == ROP_iter_close) {
+    fprintf(f, "    if (dsF_%d) {\n      dsF_%d = 0;\n", P, P);
+    for (r = 0; r < in->nredef; r++)
+      fprintf(f, "      v%u = %s;\n", (unsigned)in->redef_val[r], old[r]);
+    fprintf(f, "      goto it_%d;\n    }\n", in->pc);
+    return 1;
+  }
+  /* a next: the element in place while the cursor is inside the array, else the end (the step clears the iterator slot) */
+  fprintf(f,
+          "    if (dsF_%d) {\n"
+          "      const uint8_t *dp_ = (const uint8_t *)JS_VALUE_GET_PTR(dsA_%d);\n"
+          "      if (dsI_%d < *(const uint32_t *)(dp_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT)) {\n"
+          "        JSValue _ev = (*(JSValue *const *)(dp_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[dsI_%d];\n"
+          "        dsI_%d++;\n",
+          P, P, P, P, P);
+  for (r = 0; r < in->nredef; r++) {
+    int rr = in->redef_reg[r];
+    fprintf(f, "        v%u = %s;\n", (unsigned)in->redef_val[r], rr == wr + 2 ? "_ev" : rr == wr + 3 ? "JS_FALSE" : old[r]);
+  }
+  fprintf(f, "        goto it_%d;\n      }\n", in->pc);
+  for (r = 0; r < in->nredef; r++) {
+    int rr = in->redef_reg[r];
+    fprintf(f, "      v%u = %s;\n", (unsigned)in->redef_val[r],
+            rr == wr + 2 ? "JS_UNDEFINED" : rr == wr + 3 ? "JS_TRUE" : rr == wr ? "JS_UNDEFINED" : old[r]);
+  }
+  fprintf(f, "      goto it_%d;\n    }\n", in->pc);
+  return 1;
+}
+
 /* The step of a for-of over a dense array, before the instruction's op call: when the iterator is an
    Array Iterator over a dense array whose `next` is the builtin, the element is read in place and the
    index advanced (q2_iter_next_fast), and the window registers the step writes take their new values
@@ -6241,8 +6428,12 @@ static int emit_typed_opcall(
     return 1;
   }
 
-  iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_iter_ends_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
-              e_emit_forin_start_fast(f, fn, in, t, cur);
+  {
+    int ds = e_emit_dsrun(f, fn, in, t, cur);
+    iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_iter_ends_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
+                e_emit_forin_start_fast(f, fn, in, t, cur);
+    iter_fast |= ds;
+  }
   (void)live;
   if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0) {
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
@@ -19958,6 +20149,11 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     if (fn->insns[k].rop == ROP_get_length) g_e_ta_used = 1;
   if (g_e_ta_used)
     fprintf(f, "    const void *ta_sh = NULL; int ta_ok = 0; (void)ta_sh; (void)ta_ok;\n");
+  g_ds.fn = NULL; /* the Q2Func storage is reused from one function to the next */
+  e_ds_analyse(fn);
+  for (k = 0; k < g_ds.n; k++)
+    fprintf(f, "    int dsF_%d = 0; JSValue dsA_%d = JS_UNDEFINED; uint32_t dsI_%d = 0; (void)dsF_%d; (void)dsA_%d; (void)dsI_%d;\n",
+            g_ds.spc[k], g_ds.spc[k], g_ds.spc[k], g_ds.spc[k], g_ds.spc[k], g_ds.spc[k]);
   if (g_e_fl) e_compute_rooted(fn);
   if (g_e_fl)
     fprintf(f, "    (void)fr; (void)ctx; (void)caller_f; (void)this_obj;\n");
