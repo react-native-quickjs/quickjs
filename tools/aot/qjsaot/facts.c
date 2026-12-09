@@ -3373,6 +3373,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
   *nrw_out = 0;
   if (getenv("QJS_AOT_NOVIRT") != NULL || nv <= 0) return 0;
   dbg = getenv("QJS_AOT_DEBUG_VIRT") != NULL;
+  if (dbg) fprintf(stderr, "virt-fn %s\n", fn->g->name);
   memset(&facts, 0, sizeof(facts));
   {
     int saved = e_facts_pure_ok;
