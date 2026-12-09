@@ -11717,7 +11717,10 @@ static int emit_alloc_op(
     case ROP_append:
       /* the spread of an iterable into the array being built (window: array, next index, iterable): the helper writes the next index into the frame */
       if (in->win_n < 3) return 0;
-      snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, qjs_aot_append(ctx, &AOT_REG(fr, %d)))", in->win_reg * 16);
+      if (g_e_spread_call[0])
+        snprintf(call, sizeof(call), "%s", g_e_spread_call);
+      else
+        snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, qjs_aot_append(ctx, &AOT_REG(fr, %d)))", in->win_reg * 16);
       handler_ok = 1;
       okc = "_rc > 0";
       break;
@@ -18895,8 +18898,8 @@ static int e_spread_val(const Q2Func *fn, const ETypes *t, const uint8_t *inS, Q
 static int e_try_fuse_spread_call(
     FILE *f, const Q2Func *fn, int i2, int b, int blk_end, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi) {
-  const Q2Insn *in = &fn->insns[i2], *ap = NULL;
-  int S[48], nS = 0, ib = b, ie = i2 + 1, iend = blk_end, k, np, ns = 0, nused, guard;
+  const Q2Insn *in = &fn->insns[i2], *ap = NULL, *la = NULL;
+  int S[48], nS = 0, ib = b, ie = i2 + 1, iend = blk_end, k, np, ns = 0, nused, guard, lit = 0, nS_la = 0;
   uint8_t *inS;
   Q2ValueId arrset[48];
   int narr = 0;
@@ -18930,6 +18933,8 @@ static int e_try_fuse_spread_call(
           for (q = 0; q < x->nredef && x->redef_reg != NULL && x->redef_val != NULL; q++)
             if (x->redef_reg[q] == x->win_reg && narr < 47) arrset[narr++] = x->redef_val[q];
           ns++;
+          la = x;
+          nS_la = nS + 1;
           break;
         }
         case ROP_apply:
@@ -18938,7 +18943,13 @@ static int e_try_fuse_spread_call(
           ap = x;
           break;
         default:
-          return 0;
+          /* No apply follows: an array literal with spreads, `[...a, ...b]`, ends at its last append. The run is that far; what follows is
+             emitted as it is. QJS_AOT_NOSPREADLIT=1 turns it off. */
+          if (la == NULL || getenv("QJS_AOT_NOSPREADLIT") != NULL) return 0;
+          ap = la;
+          nS = nS_la;
+          lit = 1;
+          goto run_done;
       }
       S[nS++] = ie;
     }
@@ -18953,6 +18964,7 @@ static int e_try_fuse_spread_call(
       iend = nb->first_insn + nb->ninsns;
     }
   }
+run_done:
   if (!ap || ns < 1 || ns > 4) return 0;
   inS = calloc((size_t)fn->ninsns + 1, 1);
   if (inS == NULL) return 0;
@@ -18968,9 +18980,11 @@ static int e_try_fuse_spread_call(
       for (kk = 0; kk < x->ndef; kk++) {
         int r = fn->values[x->def[kk]].reg;
         if (x == ap) continue;
+        /* a literal's result registers: the helper writes the array and the index after it there */
+        if (lit && (r == ap->win_reg || r == ap->win_reg + 1)) continue;
         if (r >= 0 && r < fn->nregs && ((lo[r >> 6] >> (r & 63)) & 1)) bad = 1;
       }
-      if (x->rop == ROP_append) {
+      if (x->rop == ROP_append && !(lit && x->win_reg == ap->win_reg)) {
         /* the next index, in the register after the array's */
         int r = x->win_reg + 1;
         if (r >= 0 && r < fn->nregs && ((lo[r >> 6] >> (r & 63)) & 1)) bad = 1;
@@ -18984,10 +18998,15 @@ static int e_try_fuse_spread_call(
   dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    JSValue spa_%d[%d];\n", i2, nused);
   {
     int slot = 0, ok = 1;
-    if (!e_spread_val(fn, t, inS, ap->win_val[0], buf, sizeof(buf))) ok = 0;
+    if (lit) {
+      /* a literal has no function or receiver: the helper's layout keeps their slots */
+      dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[0] = JS_UNDEFINED;\n    spa_%d[1] = JS_UNDEFINED;\n", i2, i2);
+      slot = 2;
+    } else if (!e_spread_val(fn, t, inS, ap->win_val[0], buf, sizeof(buf))) ok = 0;
     else { dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf); }
-    if (ok && !e_spread_val(fn, t, inS, ap->win_val[1], buf, sizeof(buf))) ok = 0;
-    else if (ok) { dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf); }
+    if (lit || !ok) {
+    } else if (!e_spread_val(fn, t, inS, ap->win_val[1], buf, sizeof(buf))) ok = 0;
+    else { dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf); }
     for (k = 0; ok && k < np; k++) {
       if (!e_spread_val(fn, t, inS, in->win_val[k], buf, sizeof(buf))) { ok = 0; break; }
       dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf);
@@ -19000,7 +19019,11 @@ static int e_try_fuse_spread_call(
     }
     if (!ok || dl >= (int)sizeof(decl) - 200) { free(inS); return 0; }
   }
-  snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_call(ctx, spa_%d, %d, %d, &_o)", i2, np, ns);
+  if (lit)
+    snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_array(ctx, spa_%d, %d, %d, &AOT_REG(fr, %d), &_o)", i2, np, ns,
+             ap->win_reg * 16);
+  else
+    snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_call(ctx, spa_%d, %d, %d, &_o)", i2, np, ns);
   fputs(decl, f);
   /* The profile saw one compiled callee here, always with the same argument count: when the iterables give that many values and the callee
      is that function, it is called directly on them (the values copied out, as the callee may change the arrays), before anything is
@@ -19013,7 +19036,8 @@ static int e_try_fuse_spread_call(
     char keep[1200];
     int kl = 0;
     keep[0] = 0;
-    if (ap->ndef == 0 && ap->narg >= 1 && ap->arg[0].kind == 'r' && ap->redef_reg != NULL && ap->redef_val != NULL) {
+    if (lit) aoff = -1;
+    if (!lit && ap->ndef == 0 && ap->narg >= 1 && ap->arg[0].kind == 'r' && ap->redef_reg != NULL && ap->redef_val != NULL) {
       /* filed as a fallback: the destination is the register it redefines as the first operand. The others it redefines keep their values
          across a direct call (it writes only the destination): each redefined value is the value its register held before. */
       int dr = (int)ap->arg[0].val / 16, k2, ok2 = 1;

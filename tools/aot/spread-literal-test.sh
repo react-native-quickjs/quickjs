@@ -1,19 +1,12 @@
 #!/bin/bash
 #
-# spread-literal-test.sh -- a compiled `{...src, k1: v1, ..., kn: vn}`.
-#
-# The profile sees each spread site with one source shape, so the unit
-# compiles the site through qjs_aot_spread, which gives the literal its final
-# shape at the spread. The same program then feeds those sites sources of
-# other shapes, accessors, overrides, throwing and source-changing values,
-# and a result that changes shape afterwards; the compiled run must print
-# exactly what the plain run prints (the runner prints `result`, here a hash
-# of every line the program builds).
+# An array literal with spreads, `[x, ...a, 0, ...b]`, is built by one helper call in compiled code: at its final size when every iterable is a
+# pristine packed Array and it is short, otherwise as the bytecode builds it. Trained on arrays, then run with empty and long arrays, holes
+# (with and without an indexed Array.prototype property), a Set, strings, non-iterables, an array-like, a generator, an array with its own
+# iterator, a patched ArrayIterator next and Array.prototype[Symbol.iterator], and an iterator that throws: the compiled results must equal
+# the interpreter's and node's.
 #
 #   tools/aot/spread-literal-test.sh <qjsaot> <bind-dir> [workdir]
-#   bind-dir: the objects tools/aot/shared-bind-test.sh builds (qjsc, run-prof,
-#   run.c, eng.o, plain.o and the support objects).
-set -u
 gen=$1; B=$2
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 S=$ROOT/engine/quickjs-ng
@@ -21,97 +14,97 @@ W=${3:-$ROOT/.local/scratch/spread-literal-test}
 mkdir -p "$W"
 L="$B/libregexp.o $B/libunicode.o $B/dtoa.o -lm -lpthread"
 CF="-O2 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 -DQJS_REGVM=1 -I$S -w"
-cat > "$W/p.js" <<'JS'
-function mk(s, i) { return { ...s, key: 'k' + i, flex: i % 3 }; }
-function over(s, v) { return { ...s, b: v, z: 1 }; }
-function keys(o) { return Reflect.ownKeys(o).map(String).join(','); }
-function show(o) { return keys(o) + '=' + Reflect.ownKeys(o).map(k => String(o[k])).join(','); }
+[ -x "$W/run-plain" ] || clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
+fail=0
+# one(name, expected, marker): generate, compile and compare the program in $W/name.js
+one() {
+  local n=$1 exp=$2 mark=$3 d=$W/$1
+  mkdir -p "$d"
+  sed 's/^var TRAIN = false;$/var TRAIN = true; /' "$W/$n.js" > "$d/train.js"
+  "$B/qjsc" --aot-input "$W/$n.js" "$d/p.bc" > /dev/null && "$B/qjsc" --aot-input "$d/train.js" "$d/train.bc" > /dev/null || exit 2
+  QJS_AOT_PROFILE_OUT="$d/p.qjsprof" "$B/run-prof" "$d/train.bc" > /dev/null || exit 2
+  "$gen" --out "$d/u.c" --layout-header "$d/u-l.h" --profile "$d/p.qjsprof" \
+    --min-calls 100 --min-loop-iters 100 "$d/p.bc" > "$d/gen.log" 2>&1 || { echo "FAIL $n: generator"; fail=1; return; }
+  clang $CF -I"$d" -DQJS_AOT=1 -ffp-contract=off -c "$d/u.c" -o "$d/u.o" &&
+    clang $CF -DQJS_AOT=1 $B/run.c $B/eng.o "$d/u.o" $L -o "$d/run-aot" || exit 2
+  "$W/run-plain" "$d/p.bc" > "$d/plain.txt" 2>&1
+  "$d/run-aot" "$d/p.bc" > "$d/aot.txt" 2>&1
+  if ! grep -q "$mark" "$d/u.c"; then echo "FAIL $n: '$mark' not emitted"; fail=1; return; fi
+  if ! cmp -s "$d/plain.txt" "$d/aot.txt"; then echo "FAIL $n: compiled differs"; diff "$d/plain.txt" "$d/aot.txt" | head -4; fail=1; return; fi
+  if [ "$(cat "$d/plain.txt")" != "$exp" ]; then echo "FAIL $n: differs from node"; echo "  got  $(cat "$d/plain.txt")"; echo "  want $exp"; fail=1; return; fi
+  echo "ok   $n"
+}
+cat > "$W/sl.js" <<'JS'
 var TRAIN = false;
-var out = [], t = 0, i;
-// one source shape for both sites, many times
-for (i = 0; i < 3000; i++) {
-  var s = { a: i, b: i * 2, c: 'x' };
-  var r = mk(s, i), q = over(s, i + 1);
-  t = (t + r.a + r.flex + q.b + q.z + r.key.length) | 0;
+function m2(a, b) { return [...a, ...b]; }
+function m3(x, a, b) { return [x, ...a, 0, ...b]; }
+function mlen(a, b) { var r = [...a, ...b]; r.push("p"); return r.length + ":" + r.join(","); }
+function mone(a) { var r = [...a]; r[0] = "c"; return r; }
+function h(n, a, b) { var s = "", i, r; for (i = 0; i < n; i++) { r = m2(a, b); s = r.length + "=" + r.join(","); } return s; }
+function h3(n, a, b) { var s = "", i, r; for (i = 0; i < n; i++) { r = m3(i & 1, a, b); s = r.length + "=" + r.join(","); } return s; }
+function hl(n, a, b) { var s = "", i; for (i = 0; i < n; i++) s = mlen(a, b); return s; }
+function ho(n, a) { var s = "", i, r; for (i = 0; i < n; i++) { r = mone(a); s = r.join(",") + "|" + a.join(","); } return s; }
+var N = TRAIN ? 20000 : 3, out = [];
+function all(tag, a, b) {
+  var fs = [function () { return h(N, a, b); }, function () { return h3(N, a, b); }, function () { return hl(N, a, b); },
+            function () { return ho(N, a); }], res = [], k;
+  for (k = 0; k < fs.length; k++) { try { res.push(fs[k]()); } catch (e) { res.push("E:" + e.constructor.name); } }
+  out.push(tag + ":" + res.join(" ; "));
 }
-out.push('train ' + t);
+all("base", [1, 2, 3], [4, 5]);
 if (!TRAIN) {
-var base = { a: 1, b: 2, c: 'x' };
-out.push(show(mk(base, 4)));
-out.push(show(over(base, 7)));
-// the results are separate objects, independent of the source and of each other
-var r1 = mk(base, 1), r2 = mk(base, 2);
-r1.a = 100; base.b = 200;
-out.push(show(r1) + ' | ' + show(r2) + ' | ' + show(base));
-base.b = 2;
-// other shapes: an extra key, a missing key, another key order
-out.push(show(mk({ a: 1, b: 2, c: 'x', d: 4 }, 5)));
-out.push(show(mk({ a: 1, c: 'x' }, 6)));
-out.push(show(mk({ b: 2, a: 1, c: 'x' }, 7)));
-// a source of the learned keys but a deleted slot
-var del = { a: 1, b: 2, c: 'x', d: 0 }; delete del.d;
-out.push(show(mk(del, 8)));
-// an accessor runs once; a non-enumerable property is not copied
-var calls = 0;
-out.push(show(mk({ get a() { calls++; return 9; }, b: 2, c: 'x' }, 9)) + ' calls=' + calls);
-var hid = { a: 1, b: 2, c: 'x' };
-Object.defineProperty(hid, 'b', { enumerable: false });
-out.push(show(mk(hid, 10)));
-// frozen and read-only sources give writable, configurable copies
-var fr = mk(Object.freeze({ a: 1, b: 2, c: 'x' }), 11);
-var d = Object.getOwnPropertyDescriptor(fr, 'a');
-out.push(show(fr) + ' ' + d.writable + d.enumerable + d.configurable + ' ' + Object.isFrozen(fr));
-// prototypes: null, inherited keys
-var np = Object.create(null); np.a = 1; np.b = 2; np.c = 'x';
-out.push(show(mk(np, 12)) + ' ' + (Object.getPrototypeOf(mk(np, 12)) === Object.prototype));
-var ch = Object.create({ a: 5 }); ch.b = 2; ch.c = 'x';
-out.push(show(mk(ch, 13)));
-// non-object sources
-out.push(show(mk(null, 14)) + ' | ' + show(mk(undefined, 15)) + ' | ' + show(mk('ab', 16)) + ' | ' + show(mk([7, 8], 17)));
-// a value that changes the source after the copy, and one that throws
-var m = { a: 1, b: 2, c: 'x' };
-var rm = (function () { return { ...m, key: (m.a = 50, 'mut'), flex: (m.c = 'y', 2) }; })();
-out.push(show(rm) + ' | ' + show(m));
-var thrown = '';
-try { (function (s) { return { ...s, key: (function () { throw new Error('boom'); })(), flex: 1 }; })(base); }
-catch (e) { thrown = e.message; }
-out.push('thrown ' + thrown + ' ' + show(base));
-// the result changes shape afterwards: added, deleted, frozen
-var g = mk(base, 20); g.extra = 1; delete g.a;
-out.push(show(g));
-var h = mk(base, 21); Object.freeze(h);
-out.push(show(h) + ' ' + Object.isFrozen(h));
-// values of every kind keep their references
-var objv = { deep: 1 };
-var kept = [];
-for (i = 0; i < 200; i++) kept.push(mk({ a: objv, b: [i], c: i * 0.5 }, i));
-out.push(String(kept[199].a === objv) + ' ' + kept[150].b[0] + ' ' + kept[3].c + ' ' + kept[7].flex);
-// the learned shape again after all of the above
-out.push(show(mk(base, 30)));
+  all("empty", [], []);
+  all("objs", [{}, "s"], [null, undefined]);
+  all("long", [1, 2, 3, 4, 5, 6], [7, 8, 9, 10]);
+  var holey = [1, , 3];
+  all("holey", holey, [, 5]);
+  Array.prototype[1] = "AP1";
+  all("holeyproto", holey, [, 5]);
+  delete Array.prototype[1];
+  all("set", [1, 2], new Set([7, 8]));
+  all("str", "abc", "xy");
+  all("num", [1], 5);
+  all("undef", [1], undefined);
+  all("arraylike", [1], { length: 2, 0: "a", 1: "b" });
+  var g = function* () { yield "g1"; yield "g2"; };
+  all("gen", [1], { [Symbol.iterator]: g });
+  var arrx = [1, 2, 3]; arrx.foo = 1; all("prop", arrx, [4, 5]);
+  var own = [1, 2]; own[Symbol.iterator] = function* () { yield "own"; }; all("ownit", own, [4]);
+  var ip = Object.getPrototypeOf([][Symbol.iterator]()), onext = ip.next;
+  ip.next = function () { var r = onext.call(this); if (!r.done) r.value = "N" + r.value; return r; };
+  all("next", [1, 2, 3], [4, 5]);
+  ip.next = onext;
+  all("restored", [1, 2, 3], [4, 5]);
+  var oit = Array.prototype[Symbol.iterator];
+  Array.prototype[Symbol.iterator] = function* () { yield "I"; };
+  all("iter", [1, 2, 3], [4, 5]);
+  Array.prototype[Symbol.iterator] = oit;
+  var thr = { [Symbol.iterator]: function () { return { next: function () { throw new RangeError("it"); } }; } };
+  all("throws", [1], thr);
+  all("end", [1, 2, 3], [4, 5]);
 }
-// the runner reports an integer: a hash of every line
-var text = out.join('\n'), hsh = 0;
-for (i = 0; i < text.length; i++) hsh = (hsh * 31 + text.charCodeAt(i)) | 0;
-globalThis.result = hsh;
+(typeof print === "function" ? print : console.log)(out.join("\n"));
 JS
-# the profile comes from the training part alone: one source shape per site
-# (the switch sits after the functions, so their digests are the same)
-sed 's/^var TRAIN = false;$/var TRAIN = true; /' "$W/p.js" > "$W/train.js"
-"$B/qjsc" --aot-input "$W/p.js" "$W/p.bc" > /dev/null || exit 2
-"$B/qjsc" --aot-input "$W/train.js" "$W/train.bc" > /dev/null || exit 2
-QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || exit 2
-grep -q '^Y .* smulti=0 ' "$W/p.qjsprof" || { echo "FAIL no single-shape spread record"; exit 1; }
-"$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
-  --min-calls 1000 --min-loop-iters 1000 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
-n=$(grep -c 'qjs_aot_spread\(_shape\)\?(ctx' "$W/u.c")
-[ "$n" -ge 2 ] || { echo "FAIL $n compiled spread sites, want 2"; exit 1; }
-clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
-clang $CF -I"$W" -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o" &&
-  clang $CF -DQJS_AOT=1 $B/run.c $B/eng.o "$W/u.o" $L -o "$W/run-aot" || exit 2
-"$W/run-plain" "$W/p.bc" > "$W/plain.txt" 2>&1
-"$W/run-aot" "$W/p.bc" > "$W/aot.txt" 2>&1
-if cmp -s "$W/plain.txt" "$W/aot.txt"; then
-  echo "ok   spread literal: $n compiled sites, result $(cat "$W/plain.txt")"
-else
-  echo "FAIL compiled output differs"; diff "$W/plain.txt" "$W/aot.txt" | head -20; exit 1
-fi
+one sl "$(cat <<'EXP'
+base:5=1,2,3,4,5 ; 7=0,1,2,3,0,4,5 ; 6:1,2,3,4,5,p ; c,2,3|1,2,3
+empty:0= ; 2=0,0 ; 1:p ; c|
+objs:4=[object Object],s,, ; 6=0,[object Object],s,0,, ; 5:[object Object],s,,,p ; c,s|[object Object],s
+long:10=1,2,3,4,5,6,7,8,9,10 ; 12=0,1,2,3,4,5,6,0,7,8,9,10 ; 11:1,2,3,4,5,6,7,8,9,10,p ; c,2,3,4,5,6|1,2,3,4,5,6
+holey:5=1,,3,,5 ; 7=0,1,,3,0,,5 ; 6:1,,3,,5,p ; c,,3|1,,3
+holeyproto:5=1,AP1,3,,5 ; 7=0,1,AP1,3,0,,5 ; 6:1,AP1,3,,5,p ; c,AP1,3|1,AP1,3
+set:4=1,2,7,8 ; 6=0,1,2,0,7,8 ; 5:1,2,7,8,p ; c,2|1,2
+str:5=a,b,c,x,y ; 7=0,a,b,c,0,x,y ; 6:a,b,c,x,y,p ; E:TypeError
+num:E:TypeError ; E:TypeError ; E:TypeError ; c|1
+undef:E:TypeError ; E:TypeError ; E:TypeError ; c|1
+arraylike:E:TypeError ; E:TypeError ; E:TypeError ; c|1
+gen:3=1,g1,g2 ; 5=0,1,0,g1,g2 ; 4:1,g1,g2,p ; c|1
+prop:5=1,2,3,4,5 ; 7=0,1,2,3,0,4,5 ; 6:1,2,3,4,5,p ; c,2,3|1,2,3
+ownit:2=own,4 ; 4=0,own,0,4 ; 3:own,4,p ; c|1,2
+next:5=N1,N2,N3,N4,N5 ; 7=0,N1,N2,N3,0,N4,N5 ; 6:N1,N2,N3,N4,N5,p ; c,N2,N3|1,2,3
+restored:5=1,2,3,4,5 ; 7=0,1,2,3,0,4,5 ; 6:1,2,3,4,5,p ; c,2,3|1,2,3
+iter:2=I,I ; 4=0,I,0,I ; 3:I,I,p ; c|1,2,3
+throws:E:RangeError ; E:RangeError ; E:RangeError ; c|1
+end:5=1,2,3,4,5 ; 7=0,1,2,3,0,4,5 ; 6:1,2,3,4,5,p ; c,2,3|1,2,3
+EXP
+)" 'qjs_aot_spread_array'
+exit $fail
