@@ -277,6 +277,13 @@ typedef struct {
   int n;
   ProfCallee c[PROF_MAX_CALLEES];
 } ProfCallSite;
+/* A `X.apply(thisArg, array)` site's X (a `callee=apply:` record). */
+typedef struct {
+  int pc;
+  int len; /* the length of every array applied, -1 when it varied */
+  unsigned long long hits;
+  char digest[33];
+} ProfApply;
 
 /* A `P` record: the type set of every register the instruction at `pc` writes,
    the same one record shared by the two destinations of a fused op. Its shape
@@ -386,6 +393,8 @@ typedef struct {
   int ncalls, capcalls;
   ProfCallSite *callsites;
   int ncallsites, capcallsites;
+  ProfApply *applies;
+  int napplies, capapplies;
   ProfPc *pcs;
   int npcs, cappcs;
   /* The `K` records: what each call site returned, keyed by the pc just past
@@ -1021,6 +1030,30 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
             for (z = 0; z < 16; z++) sprintf(cd + z * 2, "%02x", dg[z]);
             cd[32] = 0;
           }
+        } else if (!strncmp(cl + 7, "apply:", 6)) {
+          /* `X.apply(thisArg, array)`: X and the length of every array applied (-1 when it varied); kept apart from the site's callees,
+             which are the builtin's */
+          char *ln = strstr(cl, ":len=");
+          ProfApply *ap;
+          if (hex_to_bytes16(cl + 13, dg) == 0 && ln != NULL) {
+            if (e->napplies == e->capapplies) {
+              ProfApply *na_;
+              e->capapplies = e->capapplies ? e->capapplies * 2 : 4;
+              na_ = realloc(e->applies, sizeof(*na_) * (size_t)e->capapplies);
+              if (!na_) return NULL;
+              e->applies = na_;
+            }
+            ap = &e->applies[e->napplies++];
+            ap->pc = pc;
+            ap->hits = hits;
+            ap->len = (int)strtol(ln + 5, NULL, 10);
+            {
+              int z;
+              for (z = 0; z < 16; z++) sprintf(ap->digest + z * 2, "%02x", dg[z]);
+              ap->digest[32] = 0;
+            }
+          }
+          continue;
         } else if (!strncmp(cl + 7, "thru:", 5)) {
           /* `X.call(...)`: X is the callee of kind 4 (see the profile writer) */
           kind = 4;
@@ -3089,6 +3122,35 @@ int qjs_aot_prof_callees(
     }
     return *n;
   }
+  return 0;
+}
+
+/* The function `X.apply(thisArg, array)` applied at the call site ending at `pc`, when the profile saw one X there and every array it
+   applied had one length: 1 with X's digest in `hex` and the length in *len. Else 0. */
+int qjs_aot_prof_apply_callee(const uint8_t dg[16], int pc, char hex[33], int *len) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i, n = 0;
+  if (!e) return 0;
+  for (i = 0; i < e->napplies; i++) {
+    if (e->applies[i].pc != pc) continue;
+    if (n++ > 0 || e->applies[i].len < 0) return 0;
+    memcpy(hex, e->applies[i].digest, 33);
+    *len = e->applies[i].len;
+  }
+  return n == 1;
+}
+
+/* The argument counts the call site ending at `pc` was seen with (its dominant callee's record): 1 with them in *amin, *amax, or 0. */
+int qjs_aot_prof_call_argc(const uint8_t dg[16], int pc, int *amin, int *amax) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i;
+  if (!e) return 0;
+  for (i = 0; i < e->ncalls; i++)
+    if (e->calls[i].pc == pc) {
+      *amin = e->calls[i].argc_min;
+      *amax = e->calls[i].argc_max;
+      return 1;
+    }
   return 0;
 }
 

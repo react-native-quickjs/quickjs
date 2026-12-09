@@ -139,6 +139,8 @@ int g_cc_count;
    q2_call_entry_c); a site with several keeps the full test, which a cached object would
    only make slower. */
 int qjs_aot_wrapper_shape(const char hex[33], int *init_off, int *apply_off);
+int qjs_aot_prof_apply_callee(const uint8_t dg[16], int pc, char hex[33], int *len);
+int qjs_aot_prof_call_argc(const uint8_t dg[16], int pc, int *amin, int *amax);
 static int e_cc_mono(const Q2Func *fn, const Q2Insn *in) {
   int n = 0, kind[4];
   char hex[4][33];
@@ -13104,6 +13106,33 @@ static int emit_typed_call(
     fprintf(f, "      }\n    }\n");
   }
 
+  /* `X.apply(thisArg, array)` where the profile saw one compiled X, always applied to a packed array of one length L: when the callee is the
+     builtin `apply`, the receiver that function and the array a packed array of L elements, X is called directly on the elements (copied
+     out, as X may change the array). Anything else takes the call below. QJS_AOT_NOAPPLYX=1 turns it off. */
+  {
+    char xh[33];
+    int xl = -1;
+    if (!g_e_quiet && !g_e_inl && !g_e_fl && cur != NULL && th >= 0 && na == 2 && getenv("QJS_AOT_NOAPPLYX") == NULL &&
+        qjs_aot_prof_apply_callee(fn->g->digest, in->next, xh, &xl) && xl <= 16 && qjs_aot_unit_has(xh) &&
+        qjs_aot_native_capable(xh) && xl >= qjs_aot_unit_argc(xh)) {
+      char ta[96], aa[96];
+      e_reg_box(ta, sizeof(ta), fn, t, cur, in->win_reg);
+      e_reg_box(aa, sizeof(aa), fn, t, cur, in->win_reg + 1);
+      fprintf(f,
+              "#ifdef Q2_NATIVE_%s\n"
+              "    { JSValue _o, sa_[%d];\n"
+              "      if (q2_is_fn_apply(%s) && q2_call_entry_u(ctx, %s, (const void *)aot_f_%s, 0u) && qjs_aot_apply_fill(ctx, %s, sa_, %d)) {\n"
+              "        int k_;\n"
+              "        E_CAP(f, %d);\n"
+              "        _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%s), %s, sa_, %d);\n"
+              "        for (k_ = 0; k_ < %d; k_++) JS_FreeValue(ctx, sa_[k_]);\n"
+              "        if (__builtin_expect(JS_IsException(_o), 0)) return qjs_aot_throw_here(ctx, f, %d);\n",
+              xh, xl > 0 ? xl : 1, cexp, recv, xh, aa, xl, in->next - 1, xh, recv, ta, xl, xl, in->pc);
+      e_builtin_call_tail(f, fn, in, t, cur, dv, off);
+      fprintf(f, "      }\n    }\n#endif\n");
+    }
+  }
+
   /* A builtin the profile saw at a site: called straight, before the frame sync. The first call
      goes through qjs_aot_call_lean_bind, which makes it when the builtin needs no frame for these
      operands and says how to call that builtin directly and which test admits a call (the
@@ -18973,6 +19002,64 @@ static int e_try_fuse_spread_call(
   }
   snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_call(ctx, spa_%d, %d, %d, &_o)", i2, np, ns);
   fputs(decl, f);
+  /* The profile saw one compiled callee here, always with the same argument count: when the iterables give that many values and the callee
+     is that function, it is called directly on them (the values copied out, as the callee may change the arrays), before anything is
+     synced to the frame; anything else takes the helper below. QJS_AOT_NOSPREADDIRECT=1 turns it off. */
+  {
+    char xh[4][33];
+    unsigned long long xhits[4];
+    int xn = 0, xk[4], amin = -1, amax = -1, aoff = ap->ndef == 1 ? dest_off(fn, ap) : -1;
+    Q2ValueId adv = ap->ndef == 1 ? ap->def[0] : Q2_NO_VALUE;
+    char keep[1200];
+    int kl = 0;
+    keep[0] = 0;
+    if (ap->ndef == 0 && ap->narg >= 1 && ap->arg[0].kind == 'r' && ap->redef_reg != NULL && ap->redef_val != NULL) {
+      /* filed as a fallback: the destination is the register it redefines as the first operand. The others it redefines keep their values
+         across a direct call (it writes only the destination): each redefined value is the value its register held before. */
+      int dr = (int)ap->arg[0].val / 16, k2, ok2 = 1;
+      for (k2 = 0; k2 < ap->nredef && ok2; k2++) {
+        int rr = ap->redef_reg[k2];
+        Q2ValueId rv = ap->redef_val[k2], pv;
+        if (rr == dr) { adv = rv; continue; }
+        if (rv >= (Q2ValueId)t->nvalues || rr < 0 || rr >= fn->nregs) { ok2 = 0; break; }
+        if (t->lb[rv] == E_LB_BOT) continue;
+        pv = cur[rr];
+        if (t->lb[rv] == E_LB_TAG) {
+          char bx[96];
+          e_reg_box(bx, sizeof(bx), fn, t, cur, rr);
+          kl += snprintf(keep + kl, sizeof(keep) - (size_t)kl, "        v%u = %s;\n", (unsigned)rv, bx);
+        } else if (pv != Q2_NO_VALUE && pv != E_UNDEF && pv != E_INFRAME && pv < (Q2ValueId)t->nvalues && t->lb[pv] == t->lb[rv]) {
+          const char pre = t->lb[rv] == E_LB_I32 ? 'i' : t->lb[rv] == E_LB_F64 ? 'd' : 'b';
+          kl += snprintf(keep + kl, sizeof(keep) - (size_t)kl, "        %c%u = %c%u;\n", pre, (unsigned)rv, pre, (unsigned)pv);
+        } else {
+          ok2 = 0;
+        }
+        if (kl >= (int)sizeof(keep) - 100) ok2 = 0;
+      }
+      if (ok2 && adv != Q2_NO_VALUE) aoff = dr * 16;
+      else adv = Q2_NO_VALUE;
+    }
+    if (getenv("QJS_AOT_NOSPREADDIRECT") == NULL && aoff >= 0 && aoff / 16 < fn->nregs && adv < (Q2ValueId)t->nvalues &&
+        (t->lb[adv] == E_LB_TAG || t->lb[adv] == E_LB_I32 || t->lb[adv] == E_LB_F64 || t->lb[adv] == E_LB_BOOL) &&
+        qjs_aot_prof_callees(fn->g->digest, ap->next, &xn, xh, xk, xhits) && xn == 1 && xk[0] == 1 && qjs_aot_unit_has(xh[0]) &&
+        qjs_aot_native_capable(xh[0]) && qjs_aot_prof_call_argc(fn->g->digest, ap->next, &amin, &amax) && amin == amax && amin >= np &&
+        amin <= 16 && amin >= qjs_aot_unit_argc(xh[0])) {
+      if (t->lb[adv] != E_LB_TAG && !e_def_dead(ap, adv)) e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, ap->next, cur, ap);
+      fprintf(f,
+              "#ifdef Q2_NATIVE_%s\n"
+              "    { JSValue _o, sa_[%d];\n"
+              "      if (q2_call_entry_u(ctx, spa_%d[0], (const void *)aot_f_%s, 0u) && qjs_aot_spread_fill(ctx, spa_%d, %d, %d, sa_, %d)) {\n"
+              "        int k_;\n"
+              "        E_CAP(f, %d);\n"
+              "        _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(spa_%d[0]), spa_%d[1], sa_, %d);\n"
+              "        for (k_ = 0; k_ < %d; k_++) JS_FreeValue(ctx, sa_[k_]);\n"
+              "        if (__builtin_expect(JS_IsException(_o), 0)) return qjs_aot_throw_here(ctx, f, %d);\n",
+              xh[0], amin > 0 ? amin : 1, i2, xh[0], i2, np, ns, amin, ap->next - 1, xh[0], i2, i2, amin, amin, ap->pc);
+      fputs(keep, f);
+      e_builtin_call_tail(f, fn, ap, t, cur, adv, aoff);
+      fprintf(f, "      }\n    }\n#endif\n");
+    }
+  }
   {
     int ok = emit_alloc_op(f, fn, ap, t, cur, have_types, hex, fi, b);
     g_e_spread_call[0] = 0;
