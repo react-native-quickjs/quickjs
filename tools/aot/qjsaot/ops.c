@@ -16284,8 +16284,12 @@ static int emit_typed_field_read(
         fprintf(stderr, "qjsaot: arm method read at pc %d has no entry slot\n", in->pc);
         e_fatal("internal inconsistency (see the message above)", NULL);
       }
-      g_pm_flag[dv] = 1;
-      fprintf(f, "    pme%u = ame_%d_%d;\n    { JSValue _f = amv_%d_%d;\n", (unsigned)dv, in->own - 1, site, in->own - 1, site);
+      /* the entry names a method the call on it compares; a value kept untagged is no callee */
+      if (e_rep_prefix(dv)[0] == 'v') {
+        g_pm_flag[dv] = 1;
+        fprintf(f, "    pme%u = ame_%d_%d;\n", (unsigned)dv, in->own - 1, site);
+      }
+      fprintf(f, "    { JSValue _f = amv_%d_%d;\n", in->own - 1, site);
     } else {
       fprintf(f, "    { JSValue _f = *q2_slotp(v%u, aoff_%d_%d);\n", (unsigned)rv, in->own - 1, site);
     }
