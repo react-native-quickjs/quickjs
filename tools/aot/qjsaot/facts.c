@@ -2561,6 +2561,7 @@ static double inl_site_freq(const uint8_t dg[16], int site_next_pc, int unused) 
 }
 static int inl_ncalls;
 
+int e_vargs_copy_ok(const JSAotGenFunc *g);
 static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) {
   Q2Func cf;
   int i, ok = 1, has_back_edge = 0;
@@ -2568,7 +2569,7 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
   inl_ncalls = 0;
   /* the cap counts the bytes a copy holds: with cold copies, the callee's instructions the profile ran (a rare branch is one way out) */
   int hot_len = inl_hot_on() && !qjs_aot_coldcopy_off() && getenv("QJS_AOT_NOHOTLEN") == NULL;
-  if (cg->func_kind != 0 || cg->ctl_count != 0 || cg->light_var_count != 0 || cg->arg_count > 6 ||
+  if (cg->func_kind != 0 || cg->ctl_count != 0 || (cg->light_var_count != 0 && !e_vargs_copy_ok(cg)) || cg->arg_count > 6 ||
       (!hot_len && cg->len > (inl_hot_on() ? inl_callee_cap() : 400)) || cg->len > 4 * inl_callee_cap()) {
     e_inl_why = "kind/ctl/vars/args/len";
     return 0;
@@ -2622,6 +2623,10 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
     }
     /* A constant of the callee's pool or code: the copy reads it through the callee's bytecode (see emit_alloc_op). */
     if (in->rop == ROP_load_const) continue;
+    /* the elided arguments slot of a callee e_vargs_copy_ok accepted: the copy rewrites these (build.c) */
+    if (cg->light_var_count > 0 && (in->rop == ROP_local_uninit || in->rop == ROP_get_arg_el ||
+                                    (in->rop == ROP_special_object && in->narg >= 2 && in->arg[1].val == 8)))
+      continue;
     /* A plain global store: through the global cell, or the copy leaves before it (see e_copy_put_global_ok). */
     if (in->rop == ROP_put_global && inl_hot_on() && e_copy_put_global_ok(cg, in)) continue;
     switch (in->op) {

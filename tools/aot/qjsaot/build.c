@@ -37,6 +37,10 @@ int qjs_aot_prof_copy_cold(const uint8_t dg[16], int pc);
 int qjs_aot_coldcopy_off(void);
 /* the distance in pc between two instructions of a copied callee: room for the guards of up to four arms after a call */
 #define CPCM 4
+/* The parameter registers of a copy: one per declared parameter, and for a callee whose variable area is only the elided arguments slot
+   (e_vargs_copy_ok) Q2_INL_XARGS more, which hold the site's arguments past the declared ones, so that `arguments[i]` reads them. */
+#define Q2_INL_XARGS 8
+static int q2_inl_nparam(const JSAotGenFunc *cg) { return cg->arg_count + (cg->light_var_count > 0 ? Q2_INL_XARGS : 0); }
 int qjs_aot_prof_callees(const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4], unsigned long long hits[4]);
 
 static void q2_build_rpo(Q2Func *f);
@@ -1501,11 +1505,11 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
   f->ninl = nreq;
   /* the registers were counted before the build; assign them from the top down */
   rnext = f->nregs;
-  for (k = 0; k < nreq; k++) rnext -= req[k].g->reg_count + req[k].g->arg_count;
+  for (k = 0; k < nreq; k++) rnext -= req[k].g->reg_count + q2_inl_nparam(req[k].g);
   for (k = 0; k < nreq; k++) {
     const JSAotGenFunc *cg = req[k].g;
     Q2Inl *iv = &f->inl[k];
-    int np = cg->arg_count, pos = 0;
+    int np = q2_inl_nparam(cg), pos = 0;
     iv->g = cg;
     iv->parent = req[k].parent;
     iv->thru = req[k].thru;
@@ -1901,6 +1905,51 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           d.extcall = 1;
           ext_pending = 1;
         }
+      }
+      if (s.rop == ROP_local_uninit || (s.rop == ROP_special_object && s.narg >= 2 && s.arg[1].val == 8)) {
+        /* the elided arguments slot of a copy (q2_inl_nparam) is never read: its initialisation is a jump to the next instruction, and
+           `arguments.length` is the site's argument count */
+        Q2Insn *m = &out[nout++];
+        memset(m, 0, sizeof(*m));
+        m->pc = d.pc;
+        m->next = d.next;
+        m->bpc = m->pc;
+        m->ppc = m->pc;
+        m->opc = s.pc;
+        m->onext = s.next;
+        m->xpc = iv->call_pc;
+        m->own = (uint8_t)(k + 1);
+        if (s.rop == ROP_local_uninit) {
+          m->rop = ROP_branch;
+          m->narg = 1;
+          m->arg[0].kind = 't';
+          m->arg[0].val = 0;
+          m->arg[0].off = -1;
+        } else {
+          int nargs = win_n - (iv->thru ? 1 : 0);
+          m->rop = ROP_load_i32;
+          m->narg = 2;
+          m->arg[0].kind = 'r';
+          m->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * 16;
+          m->arg[0].off = -1;
+          m->arg[1].kind = 'I';
+          m->arg[1].val = nargs < 0 ? 0 : nargs;
+          m->arg[1].off = -1;
+        }
+        q2_decode_roles(g, m);
+        continue;
+      }
+      if (s.rop == ROP_get_arg_el) {
+        /* `arguments[i]` in a copy: the index, then the site's arguments in the parameter registers (q2_inl_nparam), as uses; the
+           emitter picks one by the index and leaves for any other index (emit_typed_arg_el) */
+        int nargs = win_n - (iv->thru ? 1 : 0), q;
+        if (nargs > iv->nparam) nargs = iv->nparam;
+        if (nargs < 0) nargs = 0;
+        d.arg[1].val = 0x8000 + nargs; /* the count of arguments the copy holds, in place of the slot */
+        d.nuse = 1 + nargs;
+        for (q = 0; q < nargs; q++) d.use[1 + q] = (Q2ValueId)(argb + q);
+        out[nout++] = d;
+        continue;
       }
       if (s.rop == ROP_get_arg || s.rop == ROP_get_arg2 || s.rop == ROP_put_arg) {
         /* argument slots are the parameter registers */
@@ -2525,7 +2574,7 @@ int q2_build_ea(
   for (i = 0; i < nex; i++)
     if (ex[i].newreg + 1 > f->nregs) f->nregs = ex[i].newreg + 1;
   /* each copied callee gets its own registers and one per parameter */
-  for (i = 0; i < ninl; i++) f->nregs += inl[i].g->reg_count + inl[i].g->arg_count;
+  for (i = 0; i < ninl; i++) f->nregs += inl[i].g->reg_count + q2_inl_nparam(inl[i].g);
   vreg_base = f->nregs;
   for (i = 0; i < nwebs; i++) f->nregs += webs[i].nfields + 1;
   words = (f->nregs + 63) / 64;

@@ -489,6 +489,23 @@ static int e_inline_typed_ok(const Q2Func *fn) {
         }
       if (!ok) continue;
     }
+    /* `arguments[i]` of a copy picks one of the site's arguments (emit_typed_arg_el): an int index, values of any representation */
+    if (in->rop == ROP_get_arg_el) {
+      int q2_, gok = in->nuse >= 1 && in->ndef == 1 && in->def[0] < (Q2ValueId)types.nvalues && types.lb[in->def[0]] != E_LB_BOT;
+      for (q2_ = 0; gok && q2_ < in->nuse; q2_++)
+        gok = in->use[q2_] < (Q2ValueId)types.nvalues &&
+              (q2_ == 0 ? types.lb[in->use[0]] == E_LB_I32 || types.lb[in->use[0]] == E_LB_TAG
+                        : types.lb[in->use[q2_]] == E_LB_TAG || types.lb[in->use[q2_]] == E_LB_I32 || types.lb[in->use[q2_]] == E_LB_F64 ||
+                              types.lb[in->use[q2_]] == E_LB_BOOL);
+      if (gok && types.lb[in->def[0]] != E_LB_TAG && types.lb[in->def[0]] != E_LB_I32 && types.lb[in->def[0]] != E_LB_F64 &&
+          types.lb[in->def[0]] != E_LB_BOOL)
+        gok = 0;
+      if (!gok) {
+        if (getenv("QJS_AOT_DEBUG_INL")) fprintf(stderr, "  copy: arguments element read at clone pc %d is not typed\n", in->pc);
+        ok = 0;
+      }
+      continue;
+    }
     /* a nullish test reads the tag of any value */
     if (in->rop == ROP_branch_nullish || in->rop == ROP_branch_not_nullish || in->rop == ROP_branch_null || in->rop == ROP_branch_not_null) continue;
     if (in->op != Q2_OP_BINARY && in->op != Q2_OP_COMPARE && in->op != Q2_OP_UNARY &&

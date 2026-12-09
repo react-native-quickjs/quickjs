@@ -18600,10 +18600,55 @@ static int emit_typed_arg_el(
   int dreg;
   char an[32];
 
-  if (!have_types || t == NULL || cur == NULL || g_e_inl || in->own != 0) return 0;
+  if (!have_types || t == NULL || cur == NULL || g_e_inl) return 0;
+  if (in->rop != ROP_get_arg_el || in->ndef < 1 || in->nuse < 1) return 0;
+  if (in->own != 0) {
+    /* a copy (build.c): the uses after the index are the site's arguments, as many as the copy holds; any other index leaves */
+    int nargs = (int)in->arg[1].val - 0x8000, q;
+    if (nargs < 0 || nargs + 1 != in->nuse) return 0;
+    dv = in->def[0];
+    av = in->use[0];
+    if (dv >= (Q2ValueId)t->nvalues || av >= (Q2ValueId)t->nvalues) return 0;
+    dreg = fn->values[dv].reg;
+    if (dreg < 0 || dreg >= fn->nregs) return 0;
+    if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 && t->lb[dv] != E_LB_F64 && t->lb[dv] != E_LB_BOOL) return 0;
+    if (t->lb[av] != E_LB_I32 && t->lb[av] != E_LB_TAG) return 0;
+    for (q = 1; q <= nargs; q++) {
+      Q2ValueId u = in->use[q];
+      if (u >= (Q2ValueId)t->nvalues || (t->lb[u] != E_LB_TAG && t->lb[u] != E_LB_I32 && t->lb[u] != E_LB_F64 && t->lb[u] != E_LB_BOOL))
+        return 0;
+    }
+    e_local_name(an, sizeof(an), av);
+    e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+    if (t->lb[dv] != E_LB_TAG)
+      e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+    e_sweep_guard(f, "vx", in->pc);
+    fprintf(f, "    { JSValue _lv;\n");
+    if (t->lb[av] == E_LB_TAG)
+      fprintf(f, "      if (__builtin_expect(Q2_FORCE_MISS || JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) E_GOTO(vx, %d);\n"
+                 "      uint32_t _ai = (uint32_t)JS_VALUE_GET_INT(%s);\n", an, in->pc, an);
+    else
+      fprintf(f, "      uint32_t _ai = (uint32_t)%s;\n", an);
+    fprintf(f, "      switch (Q2_FORCE_MISS ? %d : _ai) {\n", nargs);
+    for (q = 1; q <= nargs; q++) {
+      Q2ValueId u = in->use[q];
+      if (t->lb[u] == E_LB_TAG) fprintf(f, "      case %d: _lv = v%u; break;\n", q - 1, (unsigned)u);
+      else if (t->lb[u] == E_LB_I32) fprintf(f, "      case %d: _lv = JS_MKVAL(JS_TAG_INT, i%u); break;\n", q - 1, (unsigned)u);
+      else if (t->lb[u] == E_LB_F64) fprintf(f, "      case %d: _lv = E_BOX_F64(d%u); break;\n", q - 1, (unsigned)u);
+      else fprintf(f, "      case %d: _lv = JS_MKVAL(JS_TAG_BOOL, b%u); break;\n", q - 1, (unsigned)u);
+    }
+    fprintf(f, "      default: E_GOTO(vx, %d);\n      }\n", in->pc);
+    g_e_miss_exit_seen = 1;
+    if (!emit_hit_result(f, fn, in, t, dv, dreg, "_lv")) {
+      fprintf(stderr, "qjsaot: arguments element read at pc %d: no guard for the def\n", in->pc);
+      e_fatal("internal inconsistency (see the message above)", NULL);
+    }
+    fprintf(f, "    }\n");
+    cur[dreg] = dv;
+    return 1;
+  }
   /* A frameless body reads the argument vector it was entered with; it has no declared argument buffer to tell apart, so only a function
      with no formal parameter. */
-  if (in->rop != ROP_get_arg_el || in->ndef < 1 || in->nuse < 1) return 0;
   if (g_e_fl ? fn->g->arg_count != 0 : fn->g->light_ok) return 0;
   dv = in->def[0];
   av = in->use[0];
@@ -21638,10 +21683,13 @@ static int e_call_has_compiled_callee(const Q2Func *fn, const Q2Insn *in) {
    arguments slot (the highest variable slot), marked uninitialized by the prologue and named by `get_arg_el` for its slow path. With no
    formal parameter nothing aliases the arguments, so a frameless body needs no variable area: `.length` is `argc`, `[i]` is `argv[i]`, and a
    miss leaves for the generic body, whose exit builds the area. Returns that slot, or -1 when the area holds anything else. */
-int e_vargs_slot(const Q2Func *fn) {
+static int e_vargs_slot_p(const Q2Func *fn);
+int e_vargs_slot(const Q2Func *fn) { return fn->g->arg_count != 0 ? -1 : e_vargs_slot_p(fn); }
+/* e_vargs_slot for a function with parameters as well */
+static int e_vargs_slot_p(const Q2Func *fn) {
   const JSAotGenFunc *g = fn->g;
   int i, slot = -1, top = g->light_var_count - 1;
-  if (g->light_var_count <= 0 || g->arg_count != 0 || g->func_kind != E_FUNC_NORMAL) return -1;
+  if (g->light_var_count <= 0 || g->func_kind != E_FUNC_NORMAL) return -1;
   for (i = 0; i < fn->ninsns; i++) {
     const Q2Insn *in = &fn->insns[i];
     char nm[64];
@@ -21686,6 +21734,33 @@ int e_vargs_capable(const JSAotGenFunc *g) {
     return 0;
   }
   v = e_vargs_slot(&cf) >= 0;
+  q2_free(&cf);
+  if (nmemo < 256) {
+    memcpy(memo[nmemo].dg, g->digest, 16);
+    memo[nmemo++].v = v;
+  }
+  return v;
+}
+
+/* Whether a copy of `g` can stand in for its call although `g` has a variable area: the area is only the elided arguments slot (see
+   e_vargs_slot), nothing forwards the arguments (`apply_arguments`) and no parameter is written. A copy reads `arguments.length` as the site's argument count and
+   `arguments[i]` from the site's arguments (build.c). QJS_AOT_NOINLVARGS=1 turns it off. */
+int e_vargs_copy_ok(const JSAotGenFunc *g) {
+  static struct { uint8_t dg[16]; int v; } memo[256];
+  static int nmemo;
+  Q2Func cf;
+  int i, v;
+  if (g->light_var_count <= 0 || getenv("QJS_AOT_NOINLVARGS") != NULL) return 0;
+  for (i = 0; i < nmemo; i++)
+    if (memcmp(memo[i].dg, g->digest, 16) == 0) return memo[i].v;
+  if (q2_build(g, &cf) < 0) {
+    q2_free(&cf);
+    return 0;
+  }
+  v = e_vargs_slot_p(&cf) >= 0;
+  /* a parameter write would separate the parameter from `arguments[i]` (in strict code), which a copy reads from the same register */
+  for (i = 0; v && i < cf.ninsns; i++)
+    if (cf.insns[i].rop == ROP_apply_arguments || cf.insns[i].rop == ROP_put_arg || cf.insns[i].rop == ROP_put_arg_xfer) v = 0;
   q2_free(&cf);
   if (nmemo < 256) {
     memcpy(memo[nmemo].dg, g->digest, 16);
