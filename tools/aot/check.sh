@@ -65,7 +65,8 @@ hash_of() { sha256sum -- "$@" 2>/dev/null | sha256sum | cut -c1-16; }
 ENG_HASH=$(hash_of $S/quickjs.c $S/libregexp.c $S/libunicode.c $S/dtoa.c $S/*.h $S/*.inc)
 select_gen() {
   GEN_SRC=(tools/aot/qjsaot/*.c)
-  GEN_HASH=$(hash_of "${GEN_SRC[@]}" tools/benchmark/qjs-bench.c "$S/quickjs.h" tools/aot/check.sh)
+  # the generator links the engine and takes the unit's layout from it: an engine change is a new generator
+  GEN_HASH=$(printf '%s %s' "$(hash_of "${GEN_SRC[@]}" tools/benchmark/qjs-bench.c "$S/quickjs.h" tools/aot/check.sh)" "$ENG_HASH" | sha256sum | cut -c1-16)
   BIN="$WORK/gen/$GEN_HASH/$GEN"
   GEN_BASE="$WORK/gen/$GEN_HASH"
 }
