@@ -8522,6 +8522,38 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  return 0;\n"
         "}\n"
+        /* A global store site's own entry: the writable slot it last stored to, for the context and the cell generation it was found
+           under. The generation moves whenever a cached cell could go stale (the same rule the cell table relies on), so the entry
+           is valid exactly while the cell would be. Thread-local: runtimes on other threads keep their own. */
+        "typedef struct { const void *ctx; JSValue *p; uint32_t gen; } Q2GWS;\n"
+        "static inline __attribute__((always_inline)) int q2_put_global_site(JSContext *ctx, uint32_t atom, JSValue v, Q2GWS *e)\n"
+        "{\n"
+        "  const unsigned char *rt = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  uint32_t gen = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_GV_CELL_GEN);\n"
+        "  JSValue *p, old;\n"
+        "  if (__builtin_expect(e->ctx != (const void *)ctx || e->gen != gen, 0)) {\n"
+        "    const unsigned char *set = (const unsigned char *)ctx + QJS_AOT_OFF_CTX_GV_CELLS +\n"
+        "        (size_t)(atom & (QJS_AOT_GV_CELL_SETS - 1)) * QJS_AOT_GV_CELL_WAYS * QJS_AOT_SIZEOF_GV_CELL;\n"
+        "    unsigned w;\n"
+        "    for (w = 0; w < QJS_AOT_GV_CELL_WAYS; w++) {\n"
+        "      const unsigned char *c = set + (size_t)w * QJS_AOT_SIZEOF_GV_CELL;\n"
+        "      if (*(const uint32_t *)(c + QJS_AOT_OFF_GVC_ATOM) == atom && *(const uint32_t *)(c + QJS_AOT_OFF_GVC_GEN) == gen) {\n"
+        "        if (!*(const uint32_t *)(c + QJS_AOT_OFF_GVC_WR)) return 0;\n"
+        "        e->p = (JSValue *)(*(const unsigned char *const *)(c + QJS_AOT_OFF_GVC_SLOT) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "        e->gen = gen;\n"
+        "        e->ctx = ctx;\n"
+        "        break;\n"
+        "      }\n"
+        "    }\n"
+        "    if (w == QJS_AOT_GV_CELL_WAYS) return 0;\n"
+        "  }\n"
+        "  p = e->p;\n"
+        "  old = *p;\n"
+        "  q2_dupn(v);\n"
+        "  *p = v;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(old)) JS_FreeValue(ctx, old);\n"
+        "  return 1;\n"
+        "}\n"
 );
     /* The same helpers with "counted" as one unsigned compare of the tag. A body in the `_nl`
        form renames the helpers to these around itself (e_emit_spec_body_pass). */

@@ -10767,9 +10767,10 @@ static int emit_fl_put_global(
   if ((int)in->arg[2].val == 0)
     fprintf(
         f,
-        "    if (__builtin_expect(!q2_put_global_hit(ctx, qjs_aot_ld_u32(*(const uint8_t *const *)(cb + "
-        "QJS_AOT_OFF_FNBC_REGVM_CODE) + %d), %s), 0)) {\n",
-        in->arg[0].off, vb);
+        "    static __thread Q2GWS gws_%d_%d;\n"
+        "    if (__builtin_expect(!q2_put_global_site(ctx, qjs_aot_ld_u32(*(const uint8_t *const *)(cb + "
+        "QJS_AOT_OFF_FNBC_REGVM_CODE) + %d), %s, &gws_%d_%d), 0)) {\n",
+        in->pc, in->own, in->arg[0].off, vb, in->pc, in->own);
   else
     fprintf(f, "    {\n");
   {
@@ -10836,9 +10837,10 @@ static int emit_store_call(
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     e_sweep_guard(f, "vx", in->pc);
     fprintf(f,
-            "    if (__builtin_expect(Q2_FORCE_MISS || !q2_put_global_hit(ctx, qjs_aot_ld_u32(*(const uint8_t *const *)((const uint8_t *)*(void *const *)"
-            "((const uint8_t *)nco_%d + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE) + QJS_AOT_OFF_FNBC_REGVM_CODE) + %d), %s), 0)) E_GOTO(vx, %d);\n",
-            in->own - 1, in->arg[0].off, vb, in->pc);
+            "    static __thread Q2GWS gws_%d_%d;\n"
+            "    if (__builtin_expect(Q2_FORCE_MISS || !q2_put_global_site(ctx, qjs_aot_ld_u32(*(const uint8_t *const *)((const uint8_t *)*(void *const *)"
+            "((const uint8_t *)nco_%d + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE) + QJS_AOT_OFF_FNBC_REGVM_CODE) + %d), %s, &gws_%d_%d), 0)) E_GOTO(vx, %d);\n",
+            in->pc, in->own, in->own - 1, in->arg[0].off, vb, in->pc, in->own, in->pc);
     g_e_miss_exit_seen = 1;
     /* the registers the decoder files as redefined keep their value, under their new names */
     for (k = 0; k < in->nredef; k++) {
@@ -10935,8 +10937,8 @@ static int emit_store_call(
     else ok = 0;
     if (ok) {
       fprintf(
-          f, "    if (__builtin_expect(!q2_put_global_hit(ctx, qjs_aot_ld_u32(q2_code(f) + %d), %s), 0)) {\n",
-          in->arg[0].off, vb);
+          f, "    static __thread Q2GWS gws_%d_%d;\n    if (__builtin_expect(!q2_put_global_site(ctx, qjs_aot_ld_u32(q2_code(f) + %d), %s, &gws_%d_%d), 0)) {\n",
+          in->pc, in->own, in->arg[0].off, vb, in->pc, in->own);
       e_emit_presync(f, fn, in, t, cur);
       fprintf(f, "    if (__builtin_expect(%s, 0)) return qjs_aot_throw_here(ctx, f, %d);\n", call, in->pc);
       /* the registers the decoder files as redefined keep their value under their new names */
