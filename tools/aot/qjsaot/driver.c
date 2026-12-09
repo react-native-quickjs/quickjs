@@ -5006,6 +5006,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.packed_arrays, lay.off_object_arr_kind, lay.off_rt_shape_free_epoch, lay.off_fnbc_regvm_len, lay.off_fnbc_aot_ident);
       fprintf(lf, "#define QJS_AOT_CLASS_PROXY %uu\n", lay.class_proxy);
       fprintf(lf, "#define QJS_AOT_OFF_CTX_OBJECT_SHAPE %uu\n", lay.off_ctx_object_shape);
+      fprintf(lf, "#define QJS_AOT_OFF_FNBC_CPOOL %uu\n", lay.off_fnbc_cpool);
       fclose(lf);
     }
 
