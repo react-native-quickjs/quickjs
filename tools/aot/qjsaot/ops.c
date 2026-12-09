@@ -304,6 +304,176 @@ static int e_exit_follows(const Q2Func *fn, int i) {
   }
   return 0;
 }
+/* Closures that are never made. A closure the function makes (`make_closure`) whose value only reaches the guards of copies of its own
+   function, and the windows of guarded calls (the arms of a call whose callees are all copies), is not allocated: each copy of it runs
+   against a stand-in object that carries the function's bytecode (its constants and caches), and reads its captured variables from the
+   values the function had when it made the closure. That is exact when the function never writes those variables after making it: only
+   arguments are taken, of a function that has no `put_arg` on them and no arguments object, and the closure's copies write no closure
+   variable. Every exit makes the closure for real (e_exit_store), from the function's own frame, before the generic body sees it; a
+   copy's exits replay the call instead of resuming the callee, which would need the function object. */
+#define E_VCL_MAX 4
+#define E_VCL_CAP 8
+static int *g_e_vcl;      /* per value: 1 + the closure it stands for, or 0 */
+static int g_e_vcl_n;
+static const Q2Func *g_e_vcl_fn;
+static struct {
+  int ins, pc, cidx, ncap, doff;
+  int capi[E_VCL_CAP];
+  uint8_t dig[16];
+} g_e_vcls[E_VCL_MAX];
+static int e_scan(void);
+static int call_callee_off(const Q2Insn *in);
+static int e_vcl_copy_of(const Q2Func *fn, int k) {
+  int c;
+  if (fn == NULL) fn = g_e_vcl_fn;
+  if (g_e_vcl == NULL || fn == NULL || k < 0 || k >= fn->ninl) return -1;
+  for (c = 0; c < g_e_vcl_n; c++)
+    if (memcmp(fn->inl[k].g->digest, g_e_vcls[c].dig, 16) == 0) return c;
+  return -1;
+}
+static void e_vcl_compute(const Q2Func *fn) {
+  int i, j, k, argsobj = 0;
+  int *mark, dbg = getenv("QJS_AOT_DEBUG_VIRT") != NULL;
+  Q2ValueId *rv;
+  free(g_e_vcl);
+  g_e_vcl = NULL;
+  g_e_vcl_n = 0;
+  g_e_vcl_fn = fn;
+  if (g_e_fl || g_e_inl || fn->ninl == 0 || fn->g->cpool_fn == NULL || e_scan() || getenv("QJS_AOT_NOVCL") != NULL) return;
+  g_e_vcl = calloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1), sizeof(int));
+  mark = calloc((size_t)(fn->nvalues > 0 ? fn->nvalues : 1), sizeof(int));
+  rv = malloc(sizeof(Q2ValueId) * (size_t)(fn->nregs > 0 ? fn->nregs : 1));
+  if (g_e_vcl == NULL || mark == NULL || rv == NULL) { free(rv); free(mark); free(g_e_vcl); g_e_vcl = NULL; return; }
+  for (i = 0; i < fn->ninsns; i++)
+    if (fn->insns[i].own == 0 && fn->insns[i].rop == ROP_special_object) argsobj = 1;
+  for (i = 0; i < fn->ninsns && g_e_vcl_n < E_VCL_MAX && !argsobj; i++) {
+    const Q2Insn *m = &fn->insns[i];
+    const JSAotGenFunc *cg = NULL;
+    const uint8_t *dig;
+    int cidx, ok = 1, changed, ncopies = 0, s2, c = g_e_vcl_n;
+    static const uint8_t zero[16];
+    if (m->own != 0 || m->rop != ROP_make_closure || m->ndef != 1 || m->narg < 2) continue;
+    cidx = (int)m->arg[1].val;
+    if (cidx < 0 || cidx >= fn->g->cpool_count) continue;
+    dig = fn->g->cpool_fn[cidx];
+    if (memcmp(dig, zero, 16) == 0) continue;
+    for (k = 0; k < fn->ninl; k++)
+      if (memcmp(fn->inl[k].g->digest, dig, 16) == 0) { cg = fn->inl[k].g; ncopies++; }
+    if (cg == NULL || cg->closure_count > E_VCL_CAP || cg->closure_type == NULL || cg->closure_idx == NULL) continue;
+    /* the captured variables: arguments the function never writes */
+    for (s2 = 0; ok && s2 < cg->closure_count; s2++) {
+      if (cg->closure_type[s2] != 1) { ok = 0; break; }
+      for (j = 0; j < fn->ninsns; j++)
+        if (fn->insns[j].own == 0 && (fn->insns[j].rop == ROP_put_arg || fn->insns[j].rop == ROP_put_arg_xfer) &&
+            fn->insns[j].narg >= 1 && (int)fn->insns[j].arg[0].val == (int)cg->closure_idx[s2])
+          ok = 0;
+    }
+    /* the closure's copies read their variables and make nothing that would need the function object */
+    for (j = 0; ok && j < fn->ninsns; j++) {
+      const Q2Insn *in = &fn->insns[j];
+      if (in->own == 0 || memcmp(fn->inl[in->own - 1].g->digest, dig, 16) != 0) continue;
+      if (in->op == Q2_OP_PUT_VAR_REF || in->rop == ROP_special_object || in->rop == ROP_make_closure) ok = 0;
+    }
+    if (!ok) { if (dbg) fprintf(stderr, "vcl %s pc %d: captures or copies refuse\n", fn->g->name, m->pc); continue; }
+    /* the values that hold the closure: its definition, the moves of it, the block parameters it reaches */
+    memset(mark, 0, sizeof(int) * (size_t)fn->nvalues);
+    mark[m->def[0]] = 1;
+    do {
+      changed = 0;
+      for (j = 0; j < fn->ninsns; j++) {
+        const Q2Insn *in = &fn->insns[j];
+        if (in->op == Q2_OP_MOVE && in->nuse >= 1 && in->ndef == 1 && mark[in->use[0]] && !mark[in->def[0]]) { mark[in->def[0]] = 1; changed = 1; }
+      }
+      for (j = 0; j < fn->nblocks; j++) {
+        const Q2Block *b = &fn->blocks[j];
+        int n2, k2;
+        for (n2 = 0; n2 < b->nsucc; n2++) {
+          const Q2Block *sb = b->succ_block[n2] >= 0 && b->succ_block[n2] < fn->nblocks ? &fn->blocks[b->succ_block[n2]] : NULL;
+          for (k2 = 0; sb != NULL && k2 < b->nedge_args[n2] && k2 < sb->nparams; k2++)
+            if (mark[b->edge_arg[n2][k2]] && !mark[sb->param_val[k2]]) { mark[sb->param_val[k2]] = 1; changed = 1; }
+        }
+      }
+      /* a fallback instruction "redefines" the registers it may write: one that held the closure still holds it */
+      for (j = 0; j < fn->nblocks; j++) {
+        const Q2Block *b = &fn->blocks[j];
+        int x, r2;
+        for (r2 = 0; r2 < fn->nregs; r2++) rv[r2] = Q2_NO_VALUE;
+        for (x = 0; x < b->nlive_in; x++)
+          if (b->in_reg[x] >= 0 && b->in_reg[x] < fn->nregs) rv[b->in_reg[x]] = b->in_val[x];
+        for (x = b->first_insn; x < b->first_insn + b->ninsns; x++) {
+          const Q2Insn *in = &fn->insns[x];
+          int q;
+          for (q = 0; q < in->nredef && in->redef_reg != NULL && in->redef_val != NULL; q++) {
+            int rr = in->redef_reg[q];
+            if (rr >= 0 && rr < fn->nregs && rv[rr] != Q2_NO_VALUE && mark[rv[rr]] && !mark[in->redef_val[q]]) {
+              mark[in->redef_val[q]] = 1;
+              changed = 1;
+            }
+          }
+          for (q = 0; q < in->ndef; q++)
+            if (fn->values[in->def[q]].reg >= 0 && fn->values[in->def[q]].reg < fn->nregs) rv[fn->values[in->def[q]].reg] = in->def[q];
+          for (q = 0; q < in->nredef && in->redef_reg != NULL && in->redef_val != NULL; q++)
+            if (in->redef_reg[q] >= 0 && in->redef_reg[q] < fn->nregs) rv[in->redef_reg[q]] = in->redef_val[q];
+        }
+      }
+    } while (changed);
+    /* every use: a move of it, or a guard (as the callee only of a copy of the closure's own function) */
+    for (j = 0; ok && j < fn->ninsns; j++) {
+      const Q2Insn *in = &fn->insns[j];
+      int u;
+      for (u = 0; ok && u < in->nuse; u++) {
+        if (!mark[in->use[u]]) continue;
+        if (in->op == Q2_OP_MOVE && in->ndef == 1) continue;
+        if (in->inlg > 0) {
+          int cc = call_callee_off(in) / 16;
+          if (fn->values[in->use[u]].reg == cc && (q2_is_sel(in) || memcmp(fn->inl[in->inlg - 1].g->digest, dig, 16) != 0)) ok = 0;
+          continue;
+        }
+        if (dbg) fprintf(stderr, "vcl %s pc %d: value %d used by insn %d rop %d op %d own %d\n", fn->g->name, m->pc, (int)in->use[u], j, in->rop, in->op, in->own);
+        ok = 0;
+      }
+    }
+    /* each copy of the closure's function is entered through a guard on the closure */
+    for (k = 0; ok && k < fn->ninl; k++) {
+      int seen = 0;
+      if (memcmp(fn->inl[k].g->digest, dig, 16) != 0) continue;
+      for (j = 0; j < fn->ninsns; j++) {
+        const Q2Insn *in = &fn->insns[j];
+        int u;
+        if (in->inlg != k + 1) continue;
+        for (u = 0; u < in->nuse; u++)
+          if (fn->values[in->use[u]].reg == call_callee_off(in) / 16 && mark[in->use[u]]) seen = 1;
+        if (!seen) ok = 0;
+      }
+      if (!seen) ok = 0;
+    }
+    if (!ok) { if (dbg) fprintf(stderr, "vcl %s pc %d: refused\n", fn->g->name, m->pc); continue; }
+    for (j = 0; j < fn->nvalues; j++)
+      if (mark[j] && g_e_vcl[j] == 0) g_e_vcl[j] = c + 1;
+    g_e_vcls[c].ins = i;
+    g_e_vcls[c].pc = m->pc;
+    g_e_vcls[c].doff = fn->values[m->def[0]].reg * 16;
+    g_e_vcls[c].cidx = cidx;
+    g_e_vcls[c].ncap = cg->closure_count;
+    for (s2 = 0; s2 < cg->closure_count; s2++) g_e_vcls[c].capi[s2] = (int)cg->closure_idx[s2];
+    memcpy(g_e_vcls[c].dig, dig, 16);
+    g_e_vcl_n++;
+    if (getenv("QJS_AOT_DEBUG_VIRT")) fprintf(stderr, "vcl %s: closure of pc %d (pool %d) not made, %d copies\n", fn->g->name, m->pc, cidx, ncopies);
+  }
+  free(rv);
+  free(mark);
+}
+static int e_vcl_of(Q2ValueId v) {
+  return g_e_vcl != NULL && v != Q2_NO_VALUE && (int)v >= 0 && g_e_vcl[v] > 0 ? g_e_vcl[v] - 1 : -1;
+}
+/* The closure c made where the generic body takes over (an exit, a resumed copy): once, adopted into its own register of the frame,
+   which holds it as the made closure's register would have. */
+static void e_vcl_expr(char *buf, size_t n, int c) {
+  snprintf(buf, n,
+           "({ if (JS_VALUE_GET_TAG(vcm_%d) != JS_TAG_OBJECT) { if (__builtin_expect(qjs_aot_make_closure(ctx, f, %uu, &vcm_%d) < 0, 0)) "
+           "return JS_EXCEPTION; qjs_aot_set_reg_p(ctx, rfr_, %d, vcm_%d); } vcm_%d; })",
+           c, (unsigned)g_e_vcls[c].cidx, c, g_e_vcls[c].doff, c, c);
+}
 static void e_undo_prepare(const Q2Func *fn) {
   int i;
   g_e_undo_fn = fn;
@@ -315,6 +485,8 @@ static void e_undo_prepare(const Q2Func *fn) {
   g_e_resume_n = fn->ninl;
   g_e_resume = calloc((size_t)(fn->ninl > 0 ? fn->ninl : 1), 1);
   for (i = 0; i < fn->ninl; i++) g_e_resume[i] = (unsigned char)e_resume_k(fn, i);
+  e_vcl_compute(fn);
+
   for (i = 0; i < fn->ninsns; i++) {
     g_e_undo_id[i] = -1;
     /* A CLOSURE-CELL STORE OF A COPY IS A STORE LIKE ANY OTHER. A copy's way out
@@ -4574,6 +4746,13 @@ static void e_exit_store(FILE *f, Q2ValueId v, int reg) {
      those are different slots. Writing val->reg here silently left the slot the
      generic body actually reads holding its previous contents. */
   int off = reg * 16;
+  if (e_vcl_of(v) >= 0) {
+    /* a closure that was not made: made now */
+    char vx[400];
+    e_vcl_expr(vx, sizeof(vx), e_vcl_of(v));
+    fprintf(f, "    AOT_SET_B(ctx, fr, %d, %s);\n", off, vx);
+    return;
+  }
   {
     char vx[4096];
     if (e_virt_expr(vx, sizeof(vx), v)) {
@@ -4615,6 +4794,7 @@ static void e_exit_store(FILE *f, Q2ValueId v, int reg) {
    what e_exit_store would store. */
 static void e_exit_expr(char *buf, size_t n, Q2ValueId v) {
   if (e_virt_expr(buf, n, v)) return;
+  if (e_vcl_of(v) >= 0) { e_vcl_expr(buf, n, e_vcl_of(v)); return; }
   switch (e_rep_prefix(v)[0]) {
     case 'i':
       snprintf(buf, n, "JS_MKVAL(JS_TAG_INT, i%u)", (unsigned)v);
@@ -5257,7 +5437,7 @@ static void e_emit_exit(
           /* vkit knock-out (QJS_AOT_XIT_STALE_FL=N): the exit of a frameless body hands the new frame a stale 0 for register N */
           { const char *sk_ = getenv("QJS_AOT_XIT_STALE_FL"); if (sk_ != NULL && atoi(sk_) == (int)r) snprintf(lex[nlv], sizeof(lex[0]), "JS_MKVAL(JS_TAG_INT, 0)"); }
           nlv++;
-        } else if (cur[r] < (Q2ValueId)fn->nvalues && g_e_virt != NULL && g_e_virt[cur[r]]) {
+        } else if (cur[r] < (Q2ValueId)fn->nvalues && ((g_e_virt != NULL && g_e_virt[cur[r]]) || e_vcl_of(cur[r]) >= 0)) {
           /* An object that is not made yet is built last: making it allocates, and the
              collector must find every other register in the frame by then. */
           if (ndefer >= 64) { e_fatal("more than 64 deferred exit stores", NULL); ndefer = 0; }
@@ -5556,6 +5736,13 @@ static void e_emit_resume_exit(
   }
   g_e_n_exit++;
   fprintf(f, "    {\n    JSValue rr_;\n");
+  /* a copy of a closure that was not made resumes in the made closure */
+  for (lvl = 0; lvl < nch; lvl++)
+    if (e_vcl_copy_of(fn, chain[lvl]) >= 0) {
+      char vx[400];
+      e_vcl_expr(vx, sizeof(vx), e_vcl_copy_of(fn, chain[lvl]));
+      fprintf(f, "    nco_%d = (JSObject *)JS_VALUE_GET_PTR(%s);\n", chain[lvl], vx);
+    }
   /* the caller's registers, live across the call, are the frame's to hold */
   for (w = 0; w < fn->lwords; w++) {
     uint64_t bits = lb[w];
@@ -6173,7 +6360,9 @@ static int emit_typed_var_ref_load(
     char ex[64];
     /* The tag is read again in the exit stub, outside the macros an inlined copy rebinds around its own text: a copy names its callee's cell
        vector (`nco_<n>`) explicitly, or the stub would read the CALLER's (NULL when it captures nothing). */
-    if (in->own > 0)
+    if (in->own > 0 && e_vcl_copy_of(fn, in->own - 1) >= 0)
+      snprintf(ex, sizeof(ex), "vcv_%d[%d]", e_vcl_copy_of(fn, in->own - 1), slot);
+    else if (in->own > 0)
       snprintf(ex, sizeof(ex), "q2_vref_get(nco_%d, %d)", in->own - 1, slot);
     else
       snprintf(ex, sizeof(ex), "qjs_aot_get_var_ref(f, %d)", slot);
@@ -6231,7 +6420,9 @@ static int emit_typed_var_ref_check(
       g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
   {
     char ex[64];
-    if (in->own > 0)
+    if (in->own > 0 && e_vcl_copy_of(NULL, in->own - 1) >= 0)
+      snprintf(ex, sizeof(ex), "vcv_%d[%d]", e_vcl_copy_of(NULL, in->own - 1), slot);
+    else if (in->own > 0)
       snprintf(ex, sizeof(ex), "q2_vref_get(nco_%d, %d)", in->own - 1, slot);
     else
       snprintf(ex, sizeof(ex), "qjs_aot_get_var_ref(f, %d)", slot);
@@ -11622,6 +11813,26 @@ static int emit_alloc_op(
     case ROP_make_closure:
       /* "rc": destination, pool index. The closure captures the ROOT's frame and var refs: a copy leaves. */
       if (cp || in->narg < 2 || getenv("QJS_AOT_NOMKCLOSURE") != NULL) return 0;
+      if (!nodest && dv != Q2_NO_VALUE && e_vcl_of(dv) >= 0 && e_rep_prefix(dv)[0] == 'v' && off >= 0) {
+        /* not made (see e_vcl_compute): the stand-in object its copies run against, and the values of the variables it captures */
+        int c = e_vcl_of(dv), q;
+        char cbx[200];
+        e_own_bytecode(cbx, sizeof(cbx));
+        fprintf(f,
+                "    memset(vco_%d, 0, sizeof(vco_%d));\n"
+                "    *(void **)(vco_%d + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE) = JS_VALUE_GET_PTR((*(JSValue *const *)((const uint8_t *)(%s) + QJS_AOT_OFF_FNBC_CPOOL))[%d]);\n",
+                c, c, c, cbx, g_e_vcls[c].cidx);
+        for (q = 0; q < g_e_vcls[c].ncap; q++) fprintf(f, "    vcv_%d[%d] = q2_arg_buf(f)[%d];\n", c, q, g_e_vcls[c].capi[q]);
+        /* the frame takes the live values as at any allocation site: what follows may count on it */
+        for (q = 0; q < fn->norig; q++) {
+          Q2ValueId v = cur[q];
+          if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
+          fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", q * 16, (unsigned)v);
+        }
+        fprintf(f, "    v%u = JS_MKVAL(JS_TAG_UNINITIALIZED, 0);\n    AOT_SET_B(ctx, fr, %d, v%u);\n", (unsigned)dv, off, (unsigned)dv);
+        if (cur != NULL && dreg >= 0 && dreg < fn->nregs) cur[dreg] = dv;
+        return 1;
+      }
       snprintf(call, sizeof(call), "qjs_aot_make_closure(ctx, f, %uu, &_o)", (unsigned)in->arg[1].val);
       break;
     case ROP_array_const:
@@ -12070,6 +12281,10 @@ static int emit_inl_guard(
      unconditional and a store, not a test: it cannot refuse an entry and cannot
      cost a branch. `nco_<n>` is declared once per copy in the body prologue of
      BOTH body kinds, so a second guard for the same copy writes the same object. */
+  if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME && cv < (Q2ValueId)t->nvalues && e_vcl_of(cv) >= 0) {
+    /* the closure was not made (see e_vcl_compute): its copy runs against the stand-in, which is its function by construction */
+    fprintf(f, "    nco_%d = (JSObject *)(void *)vco_%d;\n", in->inlg - 1, e_vcl_of(cv));
+  } else {
   fprintf(f, "    nco_%d = (JSObject *)JS_VALUE_GET_PTR(%s);\n", in->inlg - 1, cexp);
   {
     /* A callee read from a method cell the body validated at entry: the cell's callee is what the entry
@@ -12133,6 +12348,7 @@ static int emit_inl_guard(
           in->pc);
     }
   }
+  }
   /* the copy runs from here on: counted in the caller's statistics line, as inlined code */
   if (g_e_fi >= 0) fprintf(f, "    E_INL_NOTE(%d);\n", g_e_fi);
   e_virt_compute(fn);
@@ -12166,14 +12382,14 @@ static int emit_inl_guard(
     if (env_once) fprintf(f, "    if (__builtin_expect(ipic_%d == NULL, 0)) {\n", ik);
     fprintf(
         f,
-        "    { const uint8_t *cbk_ = *(const uint8_t *const *)((const uint8_t *)JS_VALUE_GET_PTR(%s) + "
-        "QJS_AOT_OFF_OBJECT_FUNC_BYTECODE);\n"
+        "    { const uint8_t *cbk_ = *(const uint8_t *const *)((const uint8_t *)nco_%d + "
+        "QJS_AOT_OFF_OBJECT_FUNC_BYTECODE); (void)(%s);\n"
         "      const uint8_t *pr_ = *(const uint8_t *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC);\n"
         /* a callee that has not run yet has no cache array: it is made here (memory only, no collection), else the first call of a
            callee inside a loop would leave the whole activation to the generic body */
         /* a callee with no cache sites never has a cache array, and its body reads none */
         "      if (__builtin_expect(pr_ == NULL, 0) && *(const uint16_t *)(cbk_ + QJS_AOT_OFF_FNBC_PIC_COUNT) != 0) {\n"
-        "        if (qjs_aot_pic_ensure(ctx, (JSObject *)JS_VALUE_GET_PTR(%s)) < 0) { %s return JS_EXCEPTION; }\n"
+        "        if (qjs_aot_pic_ensure(ctx, nco_%d) < 0) { %s return JS_EXCEPTION; }\n"
         "        pr_ = *(const uint8_t *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC);\n"
         "        if (__builtin_expect(pr_ == NULL, 0)) E_GOTO(vx, %d);\n"
         "      }\n"
@@ -12181,7 +12397,7 @@ static int emit_inl_guard(
         "      iholders_%d = *(void *const *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_PIC_HOLDER) - %d;\n"
         "      ins_%d = (uint32_t)*(const uint16_t *)(cbk_ + QJS_AOT_OFF_FNBC_PIC_COUNT);\n"
         "      icode_%d = *(const uint8_t *const *)(cbk_ + QJS_AOT_OFF_FNBC_REGVM_CODE); }\n",
-        cexp, cexp, capx, in->pc, ik, iv->sbase, ik, iv->sbase, ik, ik);
+        ik, cexp, ik, capx, in->pc, ik, iv->sbase, ik, iv->sbase, ik, ik);
     /* each group of the copy takes the shape of its first filled cell; an access tests its own
        cell against it, and a group nothing filled never matches */
     for (gi = 0; g_e_facts != NULL && gi < g_e_facts->ngroups; gi++) {
@@ -20723,6 +20939,9 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     (void)any;
   }
   e_undo_prepare(fn);
+  for (k = 0; k < g_e_vcl_n; k++)
+    fprintf(f, "    _Alignas(16) uint8_t vco_%d[QJS_AOT_SIZEOF_JSOBJECT]; JSValue vcv_%d[%d]; JSValue vcm_%d = JS_UNDEFINED;\n"
+               "    (void)vco_%d; (void)vcv_%d; (void)vcm_%d;\n", k, k, g_e_vcls[k].ncap > 0 ? g_e_vcls[k].ncap : 1, k, k, k, k);
   e_own_prepare(fn);
   for (k = 0; k < g_e_own_total; k++)
     fprintf(f, "    Q2Own own%d __attribute__((cleanup(q2_own_drop))) = { ctx, JS_UNDEFINED };\n", k);
@@ -21025,7 +21244,14 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
            defined for every body kind, because a copy exists in either; the
            restore below is what differs (a frameless body defines the pair
            itself, a framed one must not leave it defined). */
-        if (in->own > 0)
+        if (in->own > 0 && e_vcl_copy_of(fn, in->own - 1) >= 0)
+          /* a copy of a closure that was not made: its variables are the values the function had when it would have made it */
+          fprintf(
+              f,
+              "#undef qjs_aot_get_var_ref\n#undef qjs_aot_var_ref_ptr\n#define qjs_aot_get_var_ref(f_, i_) (vcv_%d[(i_)])\n"
+              "#define qjs_aot_var_ref_ptr(f_, i_) (&vcv_%d[(i_)])\n",
+              e_vcl_copy_of(fn, in->own - 1), e_vcl_copy_of(fn, in->own - 1));
+        else if (in->own > 0)
           fprintf(
               f,
               "#undef qjs_aot_get_var_ref\n#undef qjs_aot_var_ref_ptr\n#define qjs_aot_get_var_ref(f_, i_) q2_vref_get(nco_%d, (i_))\n"
