@@ -4820,6 +4820,106 @@ static void e_ds_exit_hook(FILE *f, const Q2Func *fn, int pc) {
               g_ds.spc[k], g_ds.spc[k], g_ds.spc[k], g_ds.spc[k]);
 }
 
+#define E_APPLY_DESTR_READS 0x100 /* QJS_AOT_APPLY_DESTR_READS of quickjs-aot-rt.h */
+/* A binding pattern's destructure (`apply` with magic 4, see QJS_AOT_APPLY_DESTR_READS): 1 when its result is read only as the object
+   of get_element, every read lies on the straight chain of blocks that follows it, and that chain holds nothing between the apply and
+   the last read but register moves, constants, local stores and the reads (no JavaScript runs there). The bytecode compiler reads
+   the result at the indices 0..n-1 and then drops it. */
+#define E_DRO_FAIL(k_) do { if (getenv("QJS_AOT_DSRUN_LOG")) fprintf(stderr, "destr pc=%d fail=%d\n", in->pc, k_); return 0; } while (0)
+/* the value an instruction writes to its first (register) operand: its definition, or the new value a fallback lists for the register */
+static Q2ValueId e_dest_value(const Q2Insn *x) {
+  int q;
+  if (x->ndef >= 1) return x->def[0];
+  if (x->narg < 1 || x->arg[0].kind != 'r' || x->redef_reg == NULL || x->redef_val == NULL) return Q2_NO_VALUE;
+  for (q = 0; q < x->nredef; q++)
+    if (x->redef_reg[q] == E_ROFF(x->arg[0]) / 16) return x->redef_val[q];
+  return Q2_NO_VALUE;
+}
+static int e_destr_reads_only(const Q2Func *fn, const Q2Insn *in) {
+  Q2ValueId al[16];
+  int nal = 1, a, ii = (int)(in - fn->insns), last = -1, k, q, b, nuse = 0, seen = 0, guard;
+  if (getenv("QJS_AOT_NODESTRREADS") != NULL) E_DRO_FAIL(1);
+  if (in->rop != ROP_apply || in->narg < 3 || in->arg[2].val != 4 || in->arg[0].kind != 'r') E_DRO_FAIL(2);
+  al[0] = e_dest_value(in);
+  if (al[0] == Q2_NO_VALUE || al[0] >= (Q2ValueId)fn->nvalues) E_DRO_FAIL(3);
+  /* the result and its copies: every use of any of them is a copy or the object of a get_element */
+  for (a = 0; a < nal; a++) {
+    Q2ValueId V = al[a];
+    for (k = 0; k < fn->ninsns; k++) {
+      const Q2Insn *x = &fn->insns[k];
+      int uses = 0;
+      for (q = 0; q < x->nuse; q++)
+        if (x->use[q] == V) uses++;
+      if (x->win_val != NULL)
+        for (q = 0; q < x->win_n; q++)
+          if (x->win_val[q] == V) E_DRO_FAIL(4);
+      if (uses == 0) continue;
+      if (uses == 1 && (x->rop == ROP_move || x->rop == ROP_move_s || x->rop == ROP_move_xfer) && x->narg >= 2 && x->argval[1] == V) {
+        Q2ValueId d = e_dest_value(x);
+        if (d == Q2_NO_VALUE || d >= (Q2ValueId)fn->nvalues || nal >= 16) E_DRO_FAIL(16);
+        { int z, dup = 0; for (z = 0; z < nal; z++) if (al[z] == d) dup = 1; if (!dup) al[nal++] = d; }
+        continue;
+      }
+      if (x->rop != ROP_get_element || x->narg < 3 || x->argval[1] != V || x->argval[0] == V || x->argval[2] == V || uses != 1) {
+        if (getenv("QJS_AOT_DSRUN_LOG")) { char nm[48]; e_rop_name(x->rop, nm, sizeof(nm)); fprintf(stderr, "destr use pc=%d %s narg=%d uses=%d\n", x->pc, nm, x->narg, uses); }
+        E_DRO_FAIL(5);
+      }
+      if (k <= ii) E_DRO_FAIL(6);
+      if (k > last) last = k;
+      nuse++;
+    }
+    for (b = 0; b < fn->nblocks; b++) {
+      const Q2Block *blk = &fn->blocks[b];
+      for (q = 0; q < blk->nsucc && q < 2; q++)
+        if (blk->edge_arg != NULL && blk->edge_arg[q] != NULL) {
+          int e;
+          /* a block parameter that receives it joins the set: its uses are held to the same rule */
+          for (e = 0; e < blk->nedge_args[q]; e++)
+            if (blk->edge_arg[q][e] == V) {
+              int sb = blk->succ_block[q], z, dup = 0;
+              Q2ValueId pv;
+              if (sb < 0 || sb >= fn->nblocks || e >= fn->blocks[sb].nparams || fn->blocks[sb].param_val == NULL) E_DRO_FAIL(7);
+              pv = fn->blocks[sb].param_val[e];
+              for (z = 0; z < nal; z++)
+                if (al[z] == pv) dup = 1;
+              if (dup) continue;
+              if (pv == Q2_NO_VALUE || pv >= (Q2ValueId)fn->nvalues || nal >= 16) E_DRO_FAIL(17);
+              al[nal++] = pv;
+            }
+        }
+    }
+  }
+  if (nuse == 0) E_DRO_FAIL(8);
+  /* the chain from the apply to the last read */
+  for (b = 0; b < fn->nblocks; b++)
+    if (ii >= fn->blocks[b].first_insn && ii < fn->blocks[b].first_insn + fn->blocks[b].ninsns) break;
+  if (b >= fn->nblocks) E_DRO_FAIL(9);
+  k = ii + 1;
+  for (guard = 0; guard < 16; guard++) {
+    const Q2Block *blk = &fn->blocks[b];
+    int end = blk->first_insn + blk->ninsns;
+    for (; k < end; k++) {
+      const Q2Insn *x = &fn->insns[k];
+      if (x->own != 0 || x->inlg || x->vk || x->xpc >= 0) E_DRO_FAIL(10);
+      if (x->rop == ROP_get_element) {
+        int ok = 0;
+        for (a = 0; a < nal; a++)
+          if (x->narg >= 3 && x->argval[1] == al[a]) ok = 1;
+        if (!ok) E_DRO_FAIL(11);
+        seen++;
+      } else if (!e_ds_allowed(x, -1)) {
+        E_DRO_FAIL(12);
+      }
+      if (k == last) return seen == nuse;
+    }
+    if (blk->nsucc != 1 || blk->succ_block[0] < 0 || blk->succ_block[0] >= fn->nblocks) E_DRO_FAIL(13);
+    b = blk->succ_block[0];
+    if (fn->blocks[b].npreds != 1) E_DRO_FAIL(14);
+    k = fn->blocks[b].first_insn;
+  }
+  E_DRO_FAIL(15);
+}
+
 static void e_emit_exit(
     FILE *f, const Q2Func *fn, int pc, char hex[33], int fi,
     const Q2ValueId *cur, const uint64_t *live_set, int handoff, int blkidx) {
@@ -11358,7 +11458,8 @@ static int emit_alloc_op(
         break;
       }
       if (in->win_n < 3 || in->narg < 3) return 0;
-      snprintf(call, sizeof(call), "qjs_aot_apply(ctx, &AOT_REG(fr, %d), %d, &_o)", in->win_reg * 16, (int)in->arg[2].val);
+      snprintf(call, sizeof(call), "qjs_aot_apply(ctx, &AOT_REG(fr, %d), %d, &_o)", in->win_reg * 16,
+               (int)in->arg[2].val | (e_destr_reads_only(fn, in) ? E_APPLY_DESTR_READS : 0));
       handler_ok = 1;
       okc = "_rc > 0";
       break;
