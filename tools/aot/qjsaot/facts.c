@@ -2497,6 +2497,7 @@ static int ctor_candidate(const Q2Func *fn, const Q2Insn *ci, const JSAotGenFunc
 
 static const char *e_inl_why;
 /* the operations the copies lower beyond what q2_lowered lists: the bitwise group, value comparisons, a chained read and a constant-pool operand */
+int qjs_aot_scan_mode(void);
 static int inl_extra_rop(uint16_t rop) {
   switch (rop) {
     case ROP_bitand:
@@ -2699,6 +2700,8 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
         /* A numeric constant-pool load is emitted from the pool: no frame, no
            handler, and nothing that can run JS (see emit_typed_load_const). */
         if (in->rop == ROP_load_const) break;
+        /* An array literal: built by its helper, with the copy's live values rooted in the body's frame (emit_alloc_op). */
+        if (in->rop == ROP_array_from && e_inline_allow_construct && !qjs_aot_scan_mode() && getenv("QJS_AOT_NOCOPYLIT") == NULL) break;
         if (in->rop != ROP_eq && in->rop != ROP_neq && in->rop != ROP_strict_eq && in->rop != ROP_strict_neq && in->rop != ROP_div &&
             in->rop != ROP_put_element && in->rop != ROP_put_element_xfer)
           ok = 0;
@@ -2706,7 +2709,9 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
       default:
         ok = 0;
     }
-    if (!q2_lowered(in->rop) && !inl_extra_rop(in->rop) && !((allow_calls || inl_hot_on()) && (in->rop == ROP_call || in->rop == ROP_call_method))) ok = 0;
+    if (!q2_lowered(in->rop) && !inl_extra_rop(in->rop) &&
+        !(in->rop == ROP_array_from && e_inline_allow_construct && !qjs_aot_scan_mode() && getenv("QJS_AOT_NOCOPYLIT") == NULL) &&
+        !((allow_calls || inl_hot_on()) && (in->rop == ROP_call || in->rop == ROP_call_method))) ok = 0;
     if (!ok && strcmp(e_inl_why, "ok") == 0) {
       static char why[80];
       char nm[48];

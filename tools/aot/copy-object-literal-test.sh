@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# A copied callee that builds an object literal which escapes (linked into a global list) is kept: the literal is built by its
+# A copied callee that builds an object or array literal which escapes (linked into a global list) is kept: the literal is built by its
 # helper with the copy's live values rooted in the body's frame. Bound functions keep their JSBoundFunction in the object's own
 # block. Trained on one receiver shape, then run with a second shape that makes the copy leave after the literal, with collections
 # in between, and with bound functions of 0..4 bound arguments, a bound constructor and a renamed target: the compiled results
@@ -38,7 +38,7 @@ cat > "$W/col.js" <<'JS'
 var TRAIN = false;
 var head = null, tail = null, cur = null, junk = [];
 function link(prev) {
-  var o = { a: prev.a, b: prev.b, tag: prev.tag, next: null };
+  var o = { a: prev.a, b: prev.b, tag: prev.tag, next: null, pair: [prev.b, prev.a, prev.tag] };
   if (tail === null) head = tail = o;
   else tail = tail.next = o;
   return tail;
@@ -60,7 +60,7 @@ function run(n, odd) {
     if ((i & 255) === 0) head = tail = null;
   }
   var c = 0, p = head, t = "";
-  while (p !== null) { c++; t = p.tag + p.a; p = p.next; }
+  while (p !== null) { c++; t = p.tag + p.a + p.pair[2] + (p.pair[1] === p.a) + p.pair[0]; p = p.next; }
   return s + "/" + c + "/" + t;
 }
 function B() { this.v = arguments.length; }
@@ -83,8 +83,8 @@ out.push(run(N, false), run(N, !TRAIN), bounds(TRAIN ? 2000 : 50));
 (typeof print === "function" ? print : console.log)(out.join("\n"));
 JS
 one col "$(cat <<'EXP'
-9015000/183/p2999
-9861376/183/p2999
+9015000/183/p2999ptrue3
+9861376/183/p2999ptrue3
 bound add:1:8 bound add:1:10 bound add:1:10 54,3,0 3 true true bound B undefined bound renamed
 EXP
 )" '(const uint8_t \*)nco_0 + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE), 0, &_o)'
