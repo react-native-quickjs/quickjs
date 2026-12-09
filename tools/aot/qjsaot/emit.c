@@ -652,6 +652,7 @@ static int e_drop_nest(Q2InlReq *ir, int nir, int root) {
   return n;
 }
 
+int qjs_aot_scan_mode(void);
 static int e_build_spec_fn(
     const JSAotGenFunc *g, Q2Func *fn, int allow_ctor, Q2Func *out, char *msg, size_t msglen) {
   Q2Extra *ex = NULL;
@@ -757,11 +758,13 @@ retry_plan:
   free(ex);
   free(ir);
   if (have2 && allow_ctor) {
-    /* a copy that builds an object nobody removed would run an allocation without a frame behind it */
-    int i;
+    /* A copy that calls a constructor nobody removed would run it without a frame behind it. An object literal is built by a
+       helper, with the copy's live values rooted in the body's frame (emit_alloc_op); the stack-map form has no such frame. */
+    int i, lit_ok = !qjs_aot_scan_mode() && getenv("QJS_AOT_NOCOPYLIT") == NULL;
     for (i = 0; i < fn2.ninsns; i++)
       if (fn2.insns[i].own > 0 && fn2.insns[i].vk != Q2_VK_DEF &&
-          (fn2.insns[i].rop == ROP_construct || fn2.insns[i].rop == ROP_object_template || fn2.insns[i].rop == ROP_object_fill)) {
+          (fn2.insns[i].rop == ROP_construct ||
+           (!lit_ok && (fn2.insns[i].rop == ROP_object_template || fn2.insns[i].rop == ROP_object_fill)))) {
         if (dbg) fprintf(stderr, "virt %s: a copied constructor call stays; copying without constructors\n", g->name);
         q2_free(&fn2);
         return e_build_spec_fn(g, fn, 0, out, msg, msglen);

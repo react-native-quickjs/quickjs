@@ -11555,6 +11555,8 @@ static int emit_alloc_op(
      arguments object and `apply` need the callee's own frame. The copy leaves at them (emit_typed_opcall), before any
      effect. */
   if (in->own > 0 && e_alloc_op_exits_in_copy(in->rop)) return 0;
+  /* a frameless body has no frame to root a copy's values in */
+  if (cp && g_e_fl) return 0;
   if (nodest) {
     /* object_fill stores into an existing object: no destination. */
     if (in->narg < 4 || in->arg[0].kind != 'r' || in->win_n < 0) return 0;
@@ -11826,6 +11828,27 @@ static int emit_alloc_op(
             (unsigned)dv, off, in->pc, in->pc);
   }
   fprintf(f, "    /* sync live TAG values to the frame before the allocation */\n");
+  if (cp) {
+    /* A copy's `fr` is its scratch array, which the collector does not see: the values live across the allocation (the callee's
+       registers included, the frame is `fn->nregs` wide) are rooted in the body's frame, and the operands the helper reads from
+       the copy's registers are written there too. */
+    uint64_t *la = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
+    int idx = e_insn_idx(fn, in);
+    if (la == NULL) return 0;
+    if (idx >= 0 && idx + 1 < fn->ninsns) q2_live_before(fn, idx + 1, la);
+    for (r = 0; r < fn->nregs; r++) {
+      Q2ValueId v = cur[r];
+      int opnd = (r >= in->win_reg && r < in->win_reg + (in->win_n > 0 ? in->win_n : 0)) ||
+                 (nodest && in->narg >= 1 && in->arg[0].kind == 'r' && r * 16 == (int)in->arg[0].val);
+      if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)t->nvalues) continue;
+      if (t->lb[v] != E_LB_TAG) continue;
+      if (opnd) fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
+      if (!opnd && !((la[r / 64] >> (r % 64)) & 1)) continue;
+      if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
+      fprintf(f, "    AOT_SET_B(ctx, rfr_, %d, v%u);\n", r * 16, (unsigned)v);
+    }
+    free(la);
+  } else
   for (r = 0; r < fn->norig; r++) {
     Q2ValueId v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
