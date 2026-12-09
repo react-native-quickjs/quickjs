@@ -7845,6 +7845,8 @@ int qjsaot_driver_main(int argc, char **argv) {
           f);
     fprintf(
         f,
+        /* two values with the same tag and the same bits: storing one over the other changes nothing */
+        "#define Q2_SAMEV(a_, b_) (JS_VALUE_GET_TAG(a_) == JS_VALUE_GET_TAG(b_) && JS_VALUE_GET_PTR(a_) == JS_VALUE_GET_PTR(b_))\n"
         "static inline __attribute__((always_inline)) void q2_dup(JSValue v)\n"
         "{\n"
         "  if (JS_VALUE_HAS_REF_COUNT(v))\n"

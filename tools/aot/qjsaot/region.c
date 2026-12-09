@@ -4475,6 +4475,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               if (!(g_rg_chk && g_rg_chk_nc))
               fprintf(o, "        if (__builtin_expect(Q2_CLAIM_BAD(%s, %s, %s) && !(Q2_LAYOUT_BROKEN(ctx) & (1ull << (*(const uint16_t *)(*(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE) + QJS_AOT_OFF_SHAPE_LAYOUT_ID) - 1u))), 0)) goto %s;\n", val, off, vs_, val, xc);
             }
+            int same_ = 0;   /* the store's text opened the same-value test's block */
             if (wdisp_ == 2) {
               char xc2[32], xg2[32];
               rg_xlabel(c, rg_xit(c, ii, xpc), in->pc, "store-oldlay", xc2, sizeof(xc2));
@@ -4485,11 +4486,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               fprintf(o, "        if (nsh_ != NULL) Q2_ADD_FILLED(ctx, %s, nsh_);\n", val);
             } else if (getenv("QJS_AOT_REGION_NOYOUNG") == NULL)
             /* a nursery cell's fields hold no counts (its promotion counts them): the store neither takes the new value's nor drops the old one's */
-            fprintf(o, "        if (Q2_YCR(%s)) *q2_slotp(%s, %s) = %s;\n        else { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, val, off, vs_, val, off, vs_, vs_);
+            { same_ = 1; fprintf(o, "        if (Q2_YCR(%s)) *q2_slotp(%s, %s) = %s;\n        else { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; if (!Q2_SAMEV(old_, %s)) { q2_dup_p(%s); *sp_ = %s;\n", val, val, off, vs_, val, off, vs_, vs_, vs_); }
             else
-            fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_);
+            { same_ = 1; fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = *sp_; if (!Q2_SAMEV(old_, %s)) { q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_, vs_); }
+            /* a store of the value the slot already holds (same tag and bits) changes nothing: no count is taken or dropped, the old value is not touched */
             rg_store_release(c, ii, in);
-            fprintf(o, "        } }\n");
+            fprintf(o, same_ ? "        } } }\n" : "        } }\n");
             }
           }
           break;
