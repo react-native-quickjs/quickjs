@@ -6426,6 +6426,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if ((a1 | b1) & QJS_AOT_STRING_KIND_MASK) return 0;\n"
         "  n = a0 & QJS_AOT_STRING_LEN_MASK;\n"
         "  if (n != (b0 & QJS_AOT_STRING_LEN_MASK)) { *eq = 0; return 1; }\n"
+        /* two different live string atoms never have the same content: the atom table holds one string per content */
+        "  if ((a1 & QJS_AOT_STRING_ATOM_TYPE_MASK) == QJS_AOT_STRING_ATOM_TYPE_STR &&\n"
+        "      (b1 & QJS_AOT_STRING_ATOM_TYPE_MASK) == QJS_AOT_STRING_ATOM_TYPE_STR) { *eq = 0; return 1; }\n"
         "  if ((a0 ^ b0) & QJS_AOT_STRING_WIDE_MASK) return 0;\n"
         "  if (a0 & QJS_AOT_STRING_WIDE_MASK) n *= 2;\n"
         "  pa += QJS_AOT_SIZEOF_JSSTRING; pb += QJS_AOT_SIZEOF_JSSTRING;\n"
@@ -6572,6 +6575,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  p = (*(const unsigned char *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY))[atom];\n"
         "  if (__builtin_expect((*(const uint32_t *)(p + 4) & QJS_AOT_STRING_ATOM_TYPE_MASK) != QJS_AOT_STRING_ATOM_TYPE_STR, 0)) return JS_UNINITIALIZED;\n"
         "  return JS_MKPTR(JS_TAG_STRING, (void *)p);\n"
+        "}\n"
+        /* A predefined string atom (a typeof answer): always a string, always in the table. */
+        "static inline __attribute__((always_inline)) JSValue q2_atom_str_pre(JSContext *ctx, uint32_t atom)\n"
+        "{\n"
+        "  const unsigned char *rt_ = *(const unsigned char *const *)((const unsigned char *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  return JS_MKPTR(JS_TAG_STRING, (*(void *const *const *)(rt_ + QJS_AOT_OFF_RT_ATOM_ARRAY))[atom]);\n"
         "}\n"
         /* An entry can also hold an absent-name verdict (i == Q2_KC_ABSENT): the key names nothing on objects of shape `sh` or their
            prototype chain (`prevProps[k]` of an empty object, `payload[k] !== undefined` before the add), so the read is undefined.

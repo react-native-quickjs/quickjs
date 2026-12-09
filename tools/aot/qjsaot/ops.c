@@ -18447,9 +18447,9 @@ static int emit_typeof_inline(FILE *f, const Q2Func *fn, const Q2Insn *in, const
   af_ = e_builtin_atom_id("function");
   if (!an_ || !as_ || !ab_ || !au_ || !ao_ || !af_) return 0;
   if (t->lb[a] == E_LB_I32 || t->lb[a] == E_LB_F64)
-    fprintf(f, "    v%u = q2_atom_str(ctx, %uu);\n", (unsigned)d, an_);
+    fprintf(f, "    v%u = q2_atom_str_pre(ctx, %uu);\n", (unsigned)d, an_);
   else if (t->lb[a] == E_LB_BOOL)
-    fprintf(f, "    v%u = q2_atom_str(ctx, %uu);\n", (unsigned)d, ab_);
+    fprintf(f, "    v%u = q2_atom_str_pre(ctx, %uu);\n", (unsigned)d, ab_);
   else if (t->lb[a] == E_LB_TAG) {
     fprintf(f,
             "    { uint32_t ta_; int tg_ = JS_VALUE_GET_TAG(v%u);\n"
@@ -18460,7 +18460,7 @@ static int emit_typeof_inline(FILE *f, const Q2Func *fn, const Q2Insn *in, const
             "      else if (tg_ == JS_TAG_NULL) ta_ = %uu;\n"
             "      else if (tg_ == JS_TAG_BOOL) ta_ = %uu;\n"
             "      else ta_ = qjs_aot_typeof_atom(ctx, v%u);\n"
-            "      v%u = q2_atom_str(ctx, ta_); }\n",
+            "      v%u = q2_atom_str_pre(ctx, ta_); }\n",
             (unsigned)a, an_, as_, (unsigned)a, af_, ao_, au_, au_, ao_, ab_, (unsigned)a, (unsigned)d);
   } else
     return 0;
