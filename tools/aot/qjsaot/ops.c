@@ -7125,7 +7125,8 @@ static int emit_typed_opcall(
      body -- so the wrapper brings its own. */
   if (spread_n >= 0 && e_spread_lazy(fn, in, hex) >= 0 && cur != NULL) {
     /* the spread makes the literal (its new_object made nothing): an object of the learned final shape with the source's values, a nursery cell
-       when the unit has them; otherwise the plain empty object, and the step copies */
+       when the unit has them; otherwise the plain empty object, and the step copies (an object in the excluded-names register is an
+       object rest, whose copy leaves those names out: the step makes it) */
     int q, si = e_spread_site(fn, in->pc), toff = e_op_reg(in, 0) * 16, soff = e_op_reg(in, 1) * 16;
     Q2ValueId tv = cur[toff / 16];
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
@@ -7133,12 +7134,13 @@ static int emit_typed_opcall(
     for (q = 0; q < spread_n; q++) fprintf(f, "%s%u", q ? ", " : "", spread_offs[q]);
     if (spread_n == 0) fprintf(f, "0");
     fprintf(f, "};\n"
-               "    void *fsh_ = qjs_aot_spread_shape(ctx, &q2_sp_site[%d], AOT_REG(fr, %d), code_, sp_offs_, %d);\n"
+               "    void *fsh_ = JS_VALUE_GET_TAG(AOT_REG(fr, %d)) == JS_TAG_OBJECT ? NULL\n"
+               "        : qjs_aot_spread_shape(ctx, &q2_sp_site[%d], AOT_REG(fr, %d), code_, sp_offs_, %d);\n"
                "    JSValue o_ = fsh_ ? q2_spread_new(ctx, fsh_, AOT_REG(fr, %d), *(const uint32_t *)((const unsigned char *)q2_sp_site[%d] + 8))\n"
                "        : JS_NewObject(ctx);\n"
                "    if (__builtin_expect(JS_IsException(o_), 0)) return qjs_aot_throw_here(ctx, f, %d);\n"
                "    qjs_aot_set_reg_p(ctx, fr, %d, o_);\n",
-            si, soff, spread_n, soff, si, in->pc, toff);
+            e_op_reg(in, 2) * 16, si, soff, spread_n, soff, si, in->pc, toff);
     if (tv != Q2_NO_VALUE && tv != E_UNDEF) fprintf(f, "    v%u = o_;\n", (unsigned)tv);
     fprintf(f, "    ip_ = fsh_ ? code_ + %d : qjs_aot_step(code_ + %d, fr, f, ctx);\n", in->next, in->pc);
   } else if (spread_n >= 0) {
@@ -7414,7 +7416,7 @@ static int e_spread_lazy(const Q2Func *fn, const Q2Insn *cp, const char *hex) {
   if (g_e_fl || g_e_inl || cp->own != 0 || getenv("QJS_AOT_NOSPREADYOUNG") != NULL) return -1;
   if (e_spread_keys(fn, cp, hex, offs, 32) < 0) return -1;
   treg = e_op_reg(cp, 0);
-  if (treg < 0 || e_op_reg(cp, 1) < 0) return -1;
+  if (treg < 0 || e_op_reg(cp, 1) < 0 || e_op_reg(cp, 2) < 0) return -1;
   for (j = ci - 1; j >= 0; j--) {
     const Q2Insn *x = &fn->insns[j];
     if (x->own != 0 || x->licm_mov) return -1;
