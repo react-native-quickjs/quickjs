@@ -43,6 +43,9 @@ sed 's/^var TRAIN = false;$/var TRAIN = true; /' "$W/p.js" > "$W/train.js"
 QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || exit 2
 "$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --min-calls 100 --min-loop-iters 100 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
+# the retry site is emitted, and every preprocessor directive of the unit starts its line (the unit splitter reads no other)
+grep -q '_inl_off) {' "$W/u.c" || { echo "FAIL ctor inline miss: no retry site in the unit"; exit 1; }
+if grep -nE '^[[:space:]]+#' "$W/u.c" | head -3 | grep .; then echo "FAIL ctor inline miss: an indented preprocessor directive"; exit 1; fi
 clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
 clang $CF -I"$W" -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o" &&
   clang $CF -DQJS_AOT=1 $B/run.c $B/eng.o "$W/u.o" $L -o "$W/run-aot" || exit 2

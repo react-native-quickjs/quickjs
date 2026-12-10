@@ -10923,7 +10923,7 @@ static int emit_typed_construct(
           snprintf(
               itext2, sizeof(itext2),
               "\n#ifdef %s%s\n            if (_inl_off) { %s }\n            else\n#endif\n            %s",
-              gp_, callee[k], ctext0_, itext + 1);
+              gp_, callee[k], ctext0_, itext);
           snprintf(itext, sizeof(itext), "%s", itext2);
         }
         snprintf(ctext, sizeof(ctext), "%s", itext);
