@@ -20005,7 +20005,7 @@ static int e_cold_cut(const Q2Func *fn, const Q2Insn *in) {
       ratio = wgt < 3.0 ? 64 : 0;
     }
     if (ratio <= 0) return 0;
-    n = qjs_aot_prof_pc_exec(fn->g->digest, in->pc);
+    n = qjs_aot_prof_pc_exec(fn->g->digest, pc);
     ent = qjs_aot_prof_entries(fn->g->digest);
     return n >= 0 && ent >= (unsigned long long)ratio && (unsigned long long)n * (unsigned long long)ratio < ent;
   }
