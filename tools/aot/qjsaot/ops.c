@@ -21548,9 +21548,13 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       if (fn->insns[lowered_to].own > 0)
         /* inside a copy: the exit rolls back the copy's undo log / resumes the copy's frames, as every other exit of a copy does */
         e_emit_exit_at(f, fn, lowered_to, fn->insns[lowered_to].pc, hex, fi, cur, b, 1);
-      else
+      else {
+        /* the instruction the exit stands at tells an inline body whether anything ran before it (a replay of the call is right only if not) */
+        g_e_exit_ins = lowered_to;
         e_emit_exit(
             f, fn, fn->insns[lowered_to].pc, hex, fi, cur, lb, 1, b);
+        g_e_exit_ins = -1;
+      }
       free(lb);
     } else {
       /* The whole non-terminator prefix was lowered. Two sub-cases, and they
@@ -21576,8 +21580,11 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         g_e_why = "terminator";
         if (fn->insns[last].own > 0)
           e_emit_exit_at(f, fn, last, fn->insns[last].pc, hex, fi, cur, b, 1);
-        else
+        else {
+          g_e_exit_ins = last;
           e_emit_exit(f, fn, fn->insns[last].pc, hex, fi, cur, set, 1, b);
+          g_e_exit_ins = -1;
+        }
       } else if (blk->nsucc == 1 && blk->succ_block[0] >= 0 &&
                  blk->succ_block[0] < fn->nblocks) {
         /* Fall-through: the block has ONE successor and no terminator, so this is
