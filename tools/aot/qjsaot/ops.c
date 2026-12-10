@@ -2257,7 +2257,9 @@ static int e_resume_member(const Q2Func *fn, int k) {
     const Q2Insn *in = &fn->insns[i];
     if (in->inlg == k + 1) gd = in;
     if (in->own == k + 1) {
-      if (in->extcall == 1 || in->extcall == 2 || in->vk) RK_NO("extcall/virtual");
+      if (in->extcall == 1 || in->extcall == 2) RK_NO("extcall");
+      /* an object of the copy that is not made is made for the callee's frame when it resumes (see e_resume_webs_ok) */
+      if (in->vk && getenv("QJS_AOT_NOVWEBRESUME") != NULL) RK_NO("virtual");
       if (in->rop == ROP_put_arg || in->rop == ROP_put_arg_xfer) RK_NO("put_arg");
     }
   }
@@ -2277,13 +2279,67 @@ static int e_resume_member(const Q2Func *fn, int k) {
 }
 
 /* Whether the exits of copy k resume the callee (see g_e_resume). Only for a framed speculative body. A nest of copies resumes or
-   replays as a whole: it resumes when every copy of it can (callee in the unit, no call that stays a call, no virtual object, no
-   store to a parameter: the callee's arguments are re-read from the window). QJS_AOT_NOMIDEXIT=1 turns it off. */
+   replays as a whole: it resumes when every copy of it can (callee in the unit, no call that stays a call, no object that is not made
+   in two live registers at once, no store to a parameter: the callee's arguments are re-read from the window). QJS_AOT_NOMIDEXIT=1 turns it off. */
+static void e_virt_compute(const Q2Func *fn);
+static uint8_t *g_e_virt;
+/* A resumed nest hands each copy's live registers to its callee's frame, and an object that is not made is made once for every register
+   that holds it: sound only while no instruction of the nest has two live registers that may hold the same unmade object. */
+static int e_resume_webs_ok(const Q2Func *fn, int root) {
+  int j, x, r, ok = 1, *cnt;
+  uint64_t *lb;
+  Q2ValueId *rv;
+  if (fn->nvweb == 0) return 1;
+  if (getenv("QJS_AOT_NOVWEBRESUME") != NULL) return 0;
+  e_virt_compute(fn);
+  if (g_e_virt == NULL) return 0;
+  lb = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
+  rv = malloc(sizeof(Q2ValueId) * (size_t)(fn->nregs > 0 ? fn->nregs : 1));
+  cnt = calloc((size_t)fn->nvweb + 1, sizeof(int));
+  if (lb == NULL || rv == NULL || cnt == NULL) { free(lb); free(rv); free(cnt); return 0; }
+  /* the value each register holds, walked through each block from its live-in values */
+  for (j = 0; ok && j < fn->nblocks; j++) {
+    const Q2Block *b = &fn->blocks[j];
+    for (r = 0; r < fn->nregs; r++) rv[r] = Q2_NO_VALUE;
+    for (x = 0; x < b->nlive_in; x++)
+      if (b->in_reg[x] >= 0 && b->in_reg[x] < fn->nregs) rv[b->in_reg[x]] = b->in_val[x];
+    for (x = b->first_insn; ok && x < b->first_insn + b->ninsns; x++) {
+      const Q2Insn *in = &fn->insns[x];
+      int q;
+      if (in->own > 0 && fn->inl[in->own - 1].root == root) {
+        q2_live_before(fn, x, lb);
+        memset(cnt, 0, sizeof(int) * ((size_t)fn->nvweb + 1));
+        for (r = 0; r < fn->nregs; r++)
+          if (((lb[r >> 6] >> (r & 63)) & 1) && rv[r] != Q2_NO_VALUE && rv[r] < (Q2ValueId)fn->nvalues && g_e_virt[rv[r]] &&
+              ++cnt[g_e_virt[rv[r]]] > 1) {
+            if (getenv("QJS_AOT_DEBUG_RESUME")) {
+              int r2;
+              fprintf(stderr, "resume: nest %d: web %d is live in two registers at pc %d own %d rop %d:", root, g_e_virt[rv[r]] - 1, in->pc, in->own, in->rop);
+              for (r2 = 0; r2 <= r; r2++)
+                if (((lb[r2 >> 6] >> (r2 & 63)) & 1) && rv[r2] != Q2_NO_VALUE && rv[r2] < (Q2ValueId)fn->nvalues && g_e_virt[rv[r2]] == g_e_virt[rv[r]])
+                  fprintf(stderr, " r%d=v%d(def insn %d)", r2, (int)rv[r2], fn->values[rv[r2]].insn);
+              fprintf(stderr, " norig %d\n", fn->norig);
+            }
+            ok = 0;
+          }
+      }
+      for (q = 0; q < in->ndef; q++)
+        if (fn->values[in->def[q]].reg >= 0 && fn->values[in->def[q]].reg < fn->nregs) rv[fn->values[in->def[q]].reg] = in->def[q];
+      for (q = 0; q < in->nredef && in->redef_reg != NULL && in->redef_val != NULL; q++)
+        if (in->redef_reg[q] >= 0 && in->redef_reg[q] < fn->nregs) rv[in->redef_reg[q]] = in->redef_val[q];
+    }
+  }
+  free(lb);
+  free(rv);
+  free(cnt);
+  return ok;
+}
+
 static int e_resume_k(const Q2Func *fn, int k) {
   int i, root = fn->inl[k].root;
   if (getenv("QJS_AOT_NOMIDEXIT") != NULL) RK_NO("knob");
   if (g_e_fl || g_e_inl) RK_NO("frameless");
-  if (fn->nvweb > 0) RK_NO("vweb");
+  if (!e_resume_webs_ok(fn, root)) RK_NO("vweb");
   for (i = 0; i < fn->ninl; i++)
     if (fn->inl[i].root == root && !e_resume_member(fn, i)) {
       if (getenv("QJS_AOT_DEBUG_RESUME")) fprintf(stderr, "resume: copy %d (nest of %d) refused through copy %d\n", k, root, i);
@@ -5702,6 +5758,9 @@ static void e_emit_resume_exit(
   const Q2Insn *root_gd = NULL;
   (void)blkidx;
   if (lb == NULL) abort();
+  e_virt_compute(fn);
+  g_e_stub_cur = cur;
+  g_e_stub_pc = in->pc;
   for (c = in->own - 1; c >= 0 && nch < 4; c = fn->inl[c].parent) chain[nch++] = c;
   rootc = chain[nch - 1];
   q2_live_before(fn, ins, lb);
