@@ -369,7 +369,7 @@ int q2_vr_regs(const struct JSAotGenFunc *g, int *vbase, int *nvar, int *abase, 
    `fallthrough`, at the end of the block that falls into `anchor_pc`), and the original becomes a
    copy of it. */
 /* A rewrite of one instruction of the combined program, found by its pc. */
-enum { Q2_RW_CONSTRUCT = 1, Q2_RW_GET, Q2_RW_PROTO, Q2_RW_PUT, Q2_RW_LIT, Q2_RW_FILL, Q2_RW_CHAIN, Q2_RW_ABSENT };
+enum { Q2_RW_CONSTRUCT = 1, Q2_RW_GET, Q2_RW_PROTO, Q2_RW_PUT, Q2_RW_LIT, Q2_RW_FILL, Q2_RW_CHAIN, Q2_RW_ABSENT, Q2_RW_ALIT };
 typedef struct Q2Rewrite {
   int kind, pc, web, arg;
 } Q2Rewrite;

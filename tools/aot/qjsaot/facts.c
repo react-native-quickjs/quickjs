@@ -3392,6 +3392,49 @@ static int lit_candidate(const Q2Func *fn, int ti_insn, const JSAotGenFunc **cg_
   return 1;
 }
 
+/* An array literal that could be virtual: `array_from` of a window of at most Q2_VMAXF elements. Its fields are its elements, in
+   order; any array literal of as many elements may share its web (they are all made the same way). */
+static int arr_candidate(const Q2Func *fn, int ai, CtorSum *sum) {
+  const Q2Insn *in = &fn->insns[ai];
+  int j, n;
+  if (getenv("QJS_AOT_NOVIRTARR") != NULL) return 0;
+  if (in->rop != ROP_array_from || in->ndef != 1 || in->narg < 3 || in->arg[2].kind != 'b' || in->win_val == NULL) return 0;
+  n = (int)in->arg[2].val;
+  if (n < 1 || n > Q2_VMAXF || n != in->win_n) return 0;
+  memset(sum, 0, sizeof(*sum));
+  sum->nfields = n;
+  for (j = 0; j < n; j++) {
+    sum->atom[j] = -1;
+    sum->aoff[j] = -1;
+    sum->site[j] = -1;
+    sum->fkind[j] = Q2_VF_CONST;
+    sum->crop[j] = ROP_load_undefined;
+  }
+  sum->lit = 2;
+  sum->ti = -1;
+  sum->own = in->own;
+  return 1;
+}
+
+/* The constant index `key` an element read takes, when it has one. */
+static int elem_const_key(const Q2Func *fn, Q2ValueId key, int *idx) {
+  const Q2Value *kv;
+  if (key >= (Q2ValueId)fn->nvalues) return 0;
+  kv = &fn->values[key];
+  if (kv->is_const && kv->con_kind == Q2_CON_INT) {
+    *idx = (int)kv->con;
+    return 1;
+  }
+  if (kv->insn >= 0) {
+    const Q2Insn *d = &fn->insns[kv->insn];
+    if ((d->rop == ROP_load_i8 || d->rop == ROP_load_i8_s || d->rop == ROP_load_i32) && d->narg >= 2) {
+      *idx = (int)d->arg[1].val;
+      return 1;
+    }
+  }
+  return 0;
+}
+
 int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrite **rw_out, int *nrw_out) {
   EFacts facts;
   int nv = fn->nvalues, i, k, c, j, nweb = 0, nrw = 0, caprw = 0, ret = 0, dbg, pass, changed;
@@ -3496,6 +3539,14 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       ncand++;
       continue;
     }
+    if (ci->rop == ROP_array_from && ci->ndef == 1) {
+      if (!arr_candidate(fn, c, &sums[ncand])) continue;
+      if (dbg) fprintf(stderr, "virt: candidate array at pc %d own %d (%d elements)\n", (int)ci->pc, (int)ci->own, sums[ncand].nfields);
+      cgs[ncand] = NULL;
+      candof[ci->def[0]] = ncand;
+      ncand++;
+      continue;
+    }
     if (ci->rop != ROP_construct || ci->ndef != 1) continue;
     if (!ctor_candidate(fn, ci, &cg, &sums[ncand])) {
       if (dbg) fprintf(stderr, "virt: construct at pc %d own %d is not a candidate\n", (int)ci->pc, (int)ci->own);
@@ -3518,7 +3569,9 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
   for (c = 0; c < fn->ninsns; c++) {
     const Q2Insn *ci = &fn->insns[c];
     int root, nmem = 0, ok = 1, first_rw = nrw, nc2 = 0, cands[16], cc0 = -1, m;
-    if ((ci->rop != ROP_construct && ci->rop != ROP_object_template) || ci->ndef != 1 || candof[ci->def[0]] < 0) continue;
+    if ((ci->rop != ROP_construct && ci->rop != ROP_object_template && ci->rop != ROP_array_from) || ci->ndef != 1 ||
+        candof[ci->def[0]] < 0)
+      continue;
     root = uf_find(uf, (int)ci->def[0]);
     if (claimed_root[root]) continue;
     claimed_root[root] = 1;
@@ -3532,12 +3585,14 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       {
         const Q2Insn *di = &fn->insns[mv->insn];
         if ((di->rop == ROP_move || di->rop == ROP_move_s || di->rop == ROP_move_xfer) && di->vk == 0) continue;
-        if ((di->rop == ROP_construct || di->rop == ROP_object_template) && candof[memlist[j]] >= 0) {
+        if ((di->rop == ROP_construct || di->rop == ROP_object_template || di->rop == ROP_array_from) && candof[memlist[j]] >= 0) {
           const CtorSum *s0, *s1;
           if (cc0 < 0) cc0 = candof[memlist[j]];
           s0 = &sums[cc0];
           s1 = &sums[candof[memlist[j]]];
-          if (cgs[candof[memlist[j]]] != cgs[cc0] || nc2 >= 16 || s0->lit != s1->lit || s0->ti != s1->ti || s0->own != s1->own) ok = 0;
+          if (nc2 >= 16 || s0->lit != s1->lit) ok = 0;
+          else if (s0->lit == 2 ? s0->nfields != s1->nfields
+                                : (cgs[candof[memlist[j]]] != cgs[cc0] || s0->ti != s1->ti || s0->own != s1->own)) ok = 0;
           else cands[nc2++] = mv->insn;
         } else {
           ok = 0;
@@ -3580,12 +3635,18 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
             if (rw_push(&rw, &nrw, &caprw, Q2_RW_GET, ui->pc, nweb, found) < 0) goto done;
           } else if (!sm->lit && site >= 0 && e_facts_site_group(&facts, site) >= 0 && e_facts_site_proto(&facts, site) == 1) {
             if (rw_push(&rw, &nrw, &caprw, Q2_RW_PROTO, ui->pc, nweb, 0) < 0) goto done;
-          } else if (sm->lit && e_copy_absent_read(fn, ui) && getenv("QJS_AOT_NOVIRTABSENT") == NULL) {
+          } else if (sm->lit == 1 && e_copy_absent_read(fn, ui) && getenv("QJS_AOT_NOVIRTABSENT") == NULL) {
             /* a property the literal does not make (`config.key`): undefined while no link of its chain has it */
             if (rw_push(&rw, &nrw, &caprw, Q2_RW_ABSENT, ui->pc, nweb, 0) < 0) goto done;
           } else {
             ok = 0;
           }
+        } else if (ui->rop == ROP_get_element && sums[cc0].lit == 2 && u->slot == 0 && ui->nuse >= 2 && ui->ndef == 1) {
+          /* an element read at a constant index of an array literal: the element's register (an index past its end reads the
+             array's prototype chain, so it keeps the array real) */
+          int ix = -1;
+          if (!elem_const_key(fn, ui->use[1], &ix) || ix < 0 || ix >= sums[cc0].nfields) ok = 0;
+          else if (rw_push(&rw, &nrw, &caprw, Q2_RW_GET, ui->pc, nweb, ix) < 0) goto done;
         } else if ((ui->rop == ROP_get_field_chain || ui->rop == ROP_get_field_chain_own) && u->slot == 0 && ui->narg >= 8 &&
                    ui->arg[0].kind == 'r' && ui->arg[2].kind == 'a' && ui->arg[4].kind == 'r' && ui->arg[6].kind == 'a' &&
                    ui->arg[7].kind == 's') {
@@ -3596,7 +3657,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
             if (sm->atom[sa] == (int)ui->arg[2].val) found = sa;
           if (found < 0) ok = 0;
           else if (rw_push(&rw, &nrw, &caprw, Q2_RW_CHAIN, ui->pc, nweb, found) < 0) goto done;
-        } else if (ui->rop == ROP_object_fill && u->slot == 0 && sums[cc0].lit && ui->narg >= 4 &&
+        } else if (ui->rop == ROP_object_fill && u->slot == 0 && sums[cc0].lit == 1 && ui->narg >= 4 &&
                    (int)ui->arg[3].val == sums[cc0].ti && ui->own == sums[cc0].own && (int)ui->arg[2].val == sums[cc0].nfields) {
           /* the literal's fill: each field's register takes its value from the window. A value of the web itself would be the
              object escaping into itself. */
@@ -3651,7 +3712,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
           int k;
           for (k = 0; ok && k < si->nredef; k++)
             if (si->redef_reg[k] == r) {
-              if (dbg) fprintf(stderr, "virt: web at pc %d: reg %d is rewritten by the op at pc %d own %d\n", (int)ci->pc, r, (int)si->pc, (int)si->own);
+              if (dbg) { char nm5[48]; e_rop_name(si->rop, nm5, sizeof(nm5)); fprintf(stderr, "virt: web at pc %d: reg %d is rewritten by %s at pc %d own %d\n", (int)ci->pc, r, nm5, (int)si->pc, (int)si->own); }
               ok = 0;
             }
         }
@@ -3676,7 +3737,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       const uint64_t *lo;
       uint8_t over[512];
       if (j & 1) {
-        if (!sums[cc0].lit) continue;
+        if (sums[cc0].lit != 1) continue;
         for (q4 = at + 1; q4 < fn->ninsns; q4++)
           if (fn->insns[q4].rop == ROP_object_fill && fn->insns[q4].nuse >= 1 && fn->insns[q4].use[0] == cj->def[0]) break;
         if (q4 >= fn->ninsns) {
@@ -3687,7 +3748,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       }
       endi = at;
       memset(over, 0, sizeof(over));
-      if (cj->own && (!sums[cc0].lit || (j & 1))) {
+      if (cj->own && (sums[cc0].lit != 1 || (j & 1))) {
         /* In a copied callee the registers the call reads stay live to the end of the copy (an exit
            inside it leaves for the call), so the object is judged where the copy ends; nothing after
            the construct in the copy may then leave. */
@@ -3759,7 +3820,7 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
       webs[nweb].ti = sm->ti;
       webs[nweb].own = sm->own;
       for (j = 0; j < nc2; j++)
-        if (rw_push(&rw, &nrw, &caprw, sm->lit ? Q2_RW_LIT : Q2_RW_CONSTRUCT, fn->insns[cands[j]].pc, nweb, 0) < 0) goto done;
+        if (rw_push(&rw, &nrw, &caprw, sm->lit == 2 ? Q2_RW_ALIT : sm->lit ? Q2_RW_LIT : Q2_RW_CONSTRUCT, fn->insns[cands[j]].pc, nweb, 0) < 0) goto done;
       nweb++;
     }
   }

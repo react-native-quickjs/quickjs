@@ -4621,6 +4621,24 @@ static int e_virt_expr(char *buf, size_t n, Q2ValueId v) {
       g_e_stub_cur == NULL)
     return 0;
   vw = &g_e_virt_fn->vweb[g_e_virt[v] - 1];
+  if (vw->lit == 2) {
+    /* an array literal: made from the values its element registers hold, as array_from makes it */
+    vals[0] = 0;
+    for (j = 0; j < vw->nfields; j++) {
+      Q2ValueId av = g_e_stub_cur[vw->freg[j]];
+      if (av == Q2_NO_VALUE || av == E_UNDEF || av == E_INFRAME || av >= (Q2ValueId)g_e_types->nvalues)
+        snprintf(one, sizeof(one), "JS_UNDEFINED");
+      else
+        e_exit_expr(one, sizeof(one), av);
+      len += snprintf(vals + len, sizeof(vals) - (size_t)len, "%s%s", j ? ", " : "", one);
+      if ((size_t)len + 1 >= sizeof(vals)) e_fatal("the elements of an array made at an exit do not fit their buffer", NULL);
+    }
+    if (snprintf(buf, n,
+                 "({ JSValue vv_[%d] = {%s}; JSValue t_; if (qjs_aot_array_from(ctx, vv_, %d, &t_) < 0) return JS_EXCEPTION; t_; })",
+                 vw->nfields, vals, vw->nfields) >= (int)n)
+      e_fatal("the expression of an array made at an exit does not fit its buffer", NULL);
+    return 1;
+  }
   if (vw->lit) {
     /* an object literal: its template, filled with the values the field registers hold (qjs_aot_virt_lit), from the bytecode
        of the program the literal is in */
@@ -20035,16 +20053,19 @@ static int e_cold_cut(const Q2Func *fn, const Q2Insn *in) {
   static int off = -1, never = -1;
   if (off < 0) off = getenv("QJS_AOT_NOCOLDCUT") != NULL;
   if (never < 0) never = getenv("QJS_AOT_COLDCUT_NEVER") != NULL;
+  int pc = in->pc;
   if (off || in->own != 0 || in->pc < 0 || fn->g == NULL || qjs_aot_prof_entries(fn->g->digest) == 0) return 0;
-  if (never) return qjs_aot_prof_unexecuted(fn->g->digest, in->pc);
-  if (qjs_aot_prof_unexecuted(fn->g->digest, in->pc)) return 1;
+  /* an instruction the IR made (past the end of the code) runs where the instruction it stands for does */
+  if (pc > fn->exit_pc) pc = in->bpc;
+  if (never) return qjs_aot_prof_unexecuted(fn->g->digest, pc);
+  if (qjs_aot_prof_unexecuted(fn->g->digest, pc)) return 1;
   /* QJS_AOT_COLDCUT_SEL=lo-hi: the rule for rarely run instructions applies only to functions whose first digest byte is in [lo, hi] */
   {
     static int lo = -1, hi = 255;
     if (lo < 0) { const char *e = getenv("QJS_AOT_COLDCUT_SEL"); lo = 0; if (e) sscanf(e, "%d-%d", &lo, &hi); }
     if (fn->g->digest[0] < lo || fn->g->digest[0] > hi) return 0;
   }
-  if (qjs_aot_prof_copy_cold(fn->g->digest, in->pc)) return 1;
+  if (qjs_aot_prof_copy_cold(fn->g->digest, pc)) return 1;
   /* A very large function that holds little of the profile (at least E_BIG_INSNS instructions, under 3 percent of it) also leaves at
      blocks run in under 1/64 of its entries: such a function sets the unit's compile time (the compiler's costly passes grow faster
      than the function), and those blocks cost it little. QJS_AOT_COLD_RATIO=R applies 1/R to every function instead (0: none). */

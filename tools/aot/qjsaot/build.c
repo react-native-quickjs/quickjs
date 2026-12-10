@@ -2298,6 +2298,29 @@ static int q2_apply_rewrites(
           m->vk = Q2_VK_DEF;
           m->vweb = (uint8_t)(r->web + 1);
         }
+      } else if (r->kind == Q2_RW_ALIT) {
+        /* an array literal: each element's register takes its value from the window (which array_from leaves as it is), and the
+           array is a name for the web */
+        int j, wr = in->win_reg;
+        Q2Insn *m;
+        for (j = 0; j < vw->nfields; j++) {
+          m = &out[nout++];
+          Q2_SYN(m, ROP_move, synpc, in->pc, in->next);
+          synpc++;
+          m->own = in->own;
+          m->narg = 2;
+          m->arg[0].kind = 'r';
+          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].off = -1;
+          m->arg[1].kind = 'r';
+          m->arg[1].val = (int64_t)(wr + j) * 16;
+          m->arg[1].off = -1;
+          q2_decode_roles(g, m);
+        }
+        m = &out[nout++];
+        *m = *in;
+        m->vk = Q2_VK_DEF;
+        m->vweb = (uint8_t)(r->web + 1);
       } else if (r->kind == Q2_RW_LIT) {
         /* an object literal's template: its fields start undefined, and the object is a name for the web */
         int j;
