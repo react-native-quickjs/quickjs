@@ -5591,7 +5591,8 @@ static void e_emit_exit(
                "        if (ip_ == QJS_AOT_COLD_RET || ip_ == QJS_AOT_SUSPEND) return qjs_aot_ret(f);\n"
                "        switch ((uint32_t)(ip_ - code_)) {\n", pc);
     for (q = 0; q < g_e_rj_n; q++)
-      fprintf(f, "        case %d: if (Q2_EPOCH_MOVED(ctx)) break; goto osr_%d;\n", g_e_rj[q], g_e_rj[q]);
+      /* the entry the body is left by when the re-entry cannot load a live value (osr_fail) is this pc, not the one the function was entered at */
+      fprintf(f, "        case %d: if (Q2_EPOCH_MOVED(ctx)) break; entry_pc = %d; goto osr_%d;\n", g_e_rj[q], g_e_rj[q], g_e_rj[q]);
     fprintf(f, "        default: continue;\n        }\n        break;\n      }\n");
     e_emit_ret_g(f, "      ", hex, "(uint32_t)(ip_ - code_)");
     fprintf(f, "    } }\n");
@@ -5620,7 +5621,7 @@ static void e_emit_exit(
           if (fn->insns[q].pc == pc) nx = fn->insns[q].next;
         for (q = 0; q < g_e_osr_res_n; q++)
           if (g_e_osr_res[q] == nx)
-            fprintf(f, "      if (ip_ == code_ + %d) goto osr_%d;\n", nx, nx);
+            fprintf(f, "      if (ip_ == code_ + %d) { entry_pc = %d; goto osr_%d; }\n", nx, nx, nx);
       }
       e_emit_ret_g(f, "      ", hex, "(uint32_t)(ip_ - code_)");
       fprintf(f, "    } }\n");
