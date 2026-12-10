@@ -1369,6 +1369,8 @@ static int q2_fallback_writes(const Q2Insn *in, int m) {
   if (in->rop == ROP_get_private || in->rop == ROP_define_private || in->rop == ROP_private_symbol || in->rop == ROP_super_get)
     return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
   if (in->rop == ROP_put_private) return 0;
+  /* a global store writes the global (a setter runs in its own frame) and no register */
+  if (in->rop == ROP_put_global && getenv("QJS_AOT_PUTG_REDEF") == NULL) return 0;
   /* `nip_catch` removes the catch entry and moves the returned value into its destination; the variable-slot ops write their one register */
   if (in->rop == ROP_nip_catch || in->rop == ROP_get_local_s0 || in->rop == ROP_put_local_xfer_s0)
     return in->narg > 0 && in->arg[0].kind == 'r' && m == q2_ri((int)in->arg[0].val);
