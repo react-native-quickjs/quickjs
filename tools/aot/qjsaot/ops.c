@@ -21053,7 +21053,14 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       fprintf(f, "    int dsE_%d = 0, dsP_%d = 0; JSValue dsK_%d = JS_UNDEFINED, dsV_%d = JS_UNDEFINED;\n", g_ds.spc[k], g_ds.spc[k],
               g_ds.spc[k], g_ds.spc[k]);
   }
-  if (g_e_fl) e_compute_rooted(fn);
+  /* which values are already rooted is known for a frameless body only; a framed body roots every value it keeps live across a call
+     (the array of the last frameless body names another function's values) */
+  if (g_e_fl) {
+    e_compute_rooted(fn);
+  } else {
+    free(g_e_rooted);
+    g_e_rooted = NULL;
+  }
   if (g_e_fl)
     fprintf(f, "    (void)fr; (void)ctx; (void)caller_f; (void)this_obj;\n");
   else
