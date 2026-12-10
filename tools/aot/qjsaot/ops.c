@@ -16769,6 +16769,10 @@ static int emit_typed_field_read(
      from String.prototype, which the PIC does not cache: a per-site cell keeps its
      shape and the property's offset, and the value is read from the slot. */
   fprintf(f, "      } else {\n");
+  /* the code the site's atom is read from: a copy's callee, not the root (the offset is into the callee's bytecode) */
+  char cx_[24];
+  if (in->own > 0) snprintf(cx_, sizeof(cx_), "icode_%d", in->own - 1);
+  else snprintf(cx_, sizeof(cx_), "%s", g_e_fl ? "ecb" : "q2_code(f)");
   if (g_e_facts->pmexit[e_insn_idx(fn, in)]) {
     /* the facts took this load for no safepoint because its miss leaves */
     e_group_exit_stub(f, in, cur, rv);
@@ -16783,8 +16787,8 @@ static int emit_typed_field_read(
     fprintf(
         f,
         "        static Q2Lmt lmt_%d;\n"
-        "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(ecb + %d), &_f%s)) {\n",
-        in->pc, in->pc, (unsigned)rv, in->arg[2].off, pmset);
+        "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f%s)) {\n",
+        in->pc, in->pc, (unsigned)rv, cx_, in->arg[2].off, pmset);
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     fprintf(f, "        } else E_GOTO(vx, %d);\n", in->pc);
   } else if (!g_e_fl && !g_e_quiet && in->arg[2].kind == 'a' && in->arg[2].off >= 0) {
@@ -16802,8 +16806,8 @@ static int emit_typed_field_read(
       fprintf(
           f,
           "        static Q2Lmt lmt_%d;\n"
-          "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(ecb + %d), &_f%s)) {\n",
-          in->pc, in->pc, (unsigned)rv, in->arg[2].off, pmset);
+          "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f%s)) {\n",
+          in->pc, in->pc, (unsigned)rv, cx_, in->arg[2].off, pmset);
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
       fprintf(f, "        } else {\n");
     }
@@ -16826,25 +16830,25 @@ static int emit_typed_field_read(
     fprintf(
         f,
         "        static Q2Abs ab_%d;\n"
-        "        if (q2_abs_hit(ctx, &ab_%d, v%u, qjs_aot_ld_u32(q2_code(f) + %d))) {\n"
+        "        if (q2_abs_hit(ctx, &ab_%d, v%u, qjs_aot_ld_u32(%s + %d))) {\n"
         "        _f = JS_UNDEFINED;\n",
-        in->pc, in->pc, (unsigned)rv, in->arg[2].off);
+        in->pc, in->pc, (unsigned)rv, cx_, in->arg[2].off);
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     fprintf(f, "        } else {\n");
     fprintf(
         f,
         "        static Q2StrCell sc_%d;\n"
-        "        if (q2_strproto_hit(ctx, v%u, &sc_%d, qjs_aot_ld_u32(q2_code(f) + %d), &_f)) {\n",
-        in->pc, (unsigned)rv, in->pc, in->arg[2].off);
+        "        if (q2_strproto_hit(ctx, v%u, &sc_%d, qjs_aot_ld_u32(%s + %d), &_f)) {\n",
+        in->pc, (unsigned)rv, in->pc, cx_, in->arg[2].off);
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     /* A plain object whose chain the caches do not serve: the name read through the shapes,
        an absent one (`config.key` with no key) as undefined, with no op call. */
-    fprintf(f, "        } else if (qjs_aot_get_atom_plain(v%u, qjs_aot_ld_u32(q2_code(f) + %d), &_f)) {\n",
-            (unsigned)rv, in->arg[2].off);
+    fprintf(f, "        } else if (qjs_aot_get_atom_plain(v%u, qjs_aot_ld_u32(%s + %d), &_f)) {\n",
+            (unsigned)rv, cx_, in->arg[2].off);
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) {
-      fprintf(f, "        } else if (gt_%d.slot >= 0 && qjs_aot_get_getter_fill(ctx, v%u, qjs_aot_ld_u32(q2_code(f) + %d), &gt_%d, &_f)) {\n",
-              in->pc, (unsigned)rv, in->arg[2].off, in->pc);
+      fprintf(f, "        } else if (gt_%d.slot >= 0 && qjs_aot_get_getter_fill(ctx, v%u, qjs_aot_ld_u32(%s + %d), &gt_%d, &_f)) {\n",
+              in->pc, (unsigned)rv, cx_, in->arg[2].off, in->pc);
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     }
     fprintf(f, "        } else {\n");
