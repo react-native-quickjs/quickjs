@@ -12181,7 +12181,19 @@ static int emit_alloc_op(
   }
   fprintf(f, "      if (__builtin_expect(_rc < 0, 0)) return qjs_aot_throw_here(ctx, f, %d);\n", in->pc);
   fprintf(f, "      if (%s) {\n", okc);
-  if (!nodest)
+  if (!nodest && in->own > 0 && !g_e_fl)
+    /* A copy's own frame is scratch the collector does not scan: the reference the result holds goes to the real frame, and
+       the copy's frame gets the same value for a way out that reads it there. */
+    fprintf(
+        f,
+        "        if (_rc == 2) _o = AOT_REG(fr, %d);\n"
+        "        else {\n"
+        "          if (JS_VALUE_HAS_REF_COUNT(_o)) qjs_aot_set_reg_p(ctx, rfr_, %d, _o);\n"
+        "          else AOT_SET_B(ctx, rfr_, %d, _o);\n"
+        "          AOT_REG(fr, %d) = _o;\n"
+        "        }\n",
+        off, off, off, off);
+  else if (!nodest)
     fprintf(
         f,
         "        if (_rc == 2) _o = AOT_REG(fr, %d);\n"
