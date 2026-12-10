@@ -2994,7 +2994,7 @@ static int plan_copy(
           next++;
         }
       }
-      if (!nested_ok && !ext && inl_hot_on() && getenv("QJS_AOT_REALCALL") != NULL && ci != NULL && ci->win_n <= 6 && ci->ndef == 1 && ci->nredef == 0) {
+      if (!nested_ok && !ext && inl_hot_on() && ci != NULL && e_copy_real_call_ok(cg->digest, ci->next) && ci->win_n <= 6 && ci->ndef == 1 && ci->nredef == 0) {
         /* the call stays a real call inside the copy; stores after it need the nest to resume */
         int jj, stores2 = 0;
         for (jj = ci_ix + 1; jj < cf.ninsns; jj++)
@@ -3025,7 +3025,7 @@ static int plan_copy(
           }
           fprintf(stderr, "\n");
         }
-      if (inl_hot_on() && getenv("QJS_AOT_REALCALL") != NULL && ci != NULL && ci->win_n <= 6 && ci->ndef == 1 && ci->nredef == 0) {
+      if (inl_hot_on() && ci != NULL && e_copy_real_call_ok(cg->digest, ci->next) && ci->win_n <= 6 && ci->ndef == 1 && ci->nredef == 0) {
         /* the call cannot be copied: it stays a real call inside the copy (emit_copy_real_call); stores after it need the nest to resume */
         int jj;
         for (jj = ci_ix + 1; jj < cf.ninsns; jj++)
@@ -3296,6 +3296,18 @@ int e_ctor_fields(const char hex[33], int *nf, int aoff[8], int argidx[8]) {
     argidx[i] = sm.argidx[i];
   }
   *nf = sm.nfields;
+  return 1;
+}
+
+int e_copy_real_call_ok(const uint8_t digest[16], int next_pc) {
+  char hex[4][33];
+  int kind[4], n = 0, k;
+  unsigned long long hits[4];
+  if (getenv("QJS_AOT_REALCALL") != NULL) return 1;
+  if (getenv("QJS_AOT_NOBUILTINCALL") != NULL) return 0;
+  if (!qjs_aot_prof_callees(digest, next_pc, &n, hex, kind, hits) || n < 1 || n > 3) return 0;
+  for (k = 0; k < n; k++)
+    if (kind[k] != 2) return 0;
   return 1;
 }
 

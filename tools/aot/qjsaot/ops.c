@@ -13078,7 +13078,18 @@ static int emit_copy_real_call(
         "#endif\n",
         callee[k], na);
   }
-  fprintf(f, "      { _r = 1; _o = JS_Call(ctx, cw_[0], cw_[1], %d, &cw_[2]); }\n", na);
+  {
+    /* builtins only at this site: the engine's direct call of a builtin, which takes the general call when the callee is another */
+    int all_c = n > 0 && n <= 3;
+    for (k = 0; k < n && k < 4; k++)
+      if (kind[k] != 2) all_c = 0;
+    if (all_c)
+      fprintf(f, "      { int _rc = qjs_aot_call_c(ctx, %d, -1, %d, cw_[0], cw_[1], &cw_[2], &_o);\n"
+                 "        if (_rc < 0) _o = JS_EXCEPTION;\n        else if (_rc == 0) _o = JS_Call(ctx, cw_[0], cw_[1], %d, &cw_[2]); }\n",
+              g_e_ccall_next++, na, na);
+    else
+      fprintf(f, "      { _r = 1; _o = JS_Call(ctx, cw_[0], cw_[1], %d, &cw_[2]); }\n", na);
+  }
   for (i = 0; i < na + 2; i++) fprintf(f, "      JS_FreeValue(ctx, cw_[%d]);\n", i);
   fprintf(f, "      if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) return JS_EXCEPTION;\n");
   if (e_def_dead(in, dv)) {
@@ -22174,6 +22185,9 @@ static const char *e_fl_prefilter(const Q2Func *fn) {
   if (g->light_need > 16 * 1024) return "frame over 16 KB";
   if (g->light_var_count > 0 && e_vargs_slot(fn) < 0) return "variable area";
   if (g->func_kind != E_FUNC_NORMAL) return "not a plain function";
+  /* a copy that stores after a nested call leaves only by resuming its callee, which needs the frame */
+  for (i = 0; i < fn->ninl; i++)
+    if (fn->inl[i].lifted) return "a copy that resumes";
   /* A call site keeps the function framed, unless every one is an intrinsic the
      analysis may lower: its fallback is an exit, so the body needs no frame. A
      site the analysis then keeps as a call blocks the emission below. */

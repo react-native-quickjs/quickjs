@@ -110,6 +110,9 @@ int e_copy_objis_site(const struct Q2Func *fn, const struct Q2Insn *in);
 int qjs_aot_prof_callees(
     const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4],
     unsigned long long hits[4]);
+/* A call of a copied callee that stays a real call inside the copy: every callee the profile saw at it is a builtin (the engine's
+   direct builtin call), or QJS_AOT_REALCALL is set for any call. */
+int e_copy_real_call_ok(const uint8_t digest[16], int next_pc);
 const char *e_fl_why_not(void);
 
 /* The registers live immediately BEFORE an instruction: live-out minus the

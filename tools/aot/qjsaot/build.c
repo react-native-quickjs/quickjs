@@ -1902,7 +1902,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         } else if (getenv("QJS_AOT_NOOBJIS") == NULL && s.win_n == 2 && qjs_aot_prof_callees(cg->digest, s.next, &pn, ph, pk, pht) && pn == 1 &&
                    pk[0] == 2 && strcmp(ph[0], "js_object_is:0") == 0) {
           /* Object.is: decided in place by the copy (see e_copy_objis_site) */
-        } else if (getenv("QJS_AOT_INL_OFF") == NULL && getenv("QJS_AOT_REALCALL") != NULL && d.win_n <= 6 && s.ndef == 1 && s.nredef == 0) {
+        } else if (getenv("QJS_AOT_INL_OFF") == NULL && e_copy_real_call_ok(cg->digest, s.next) && d.win_n <= 6 && s.ndef == 1 && s.nredef == 0) {
           d.extcall = 3; /* a call that stays a real call, anywhere in the copy (see emit_copy_real_call) */
         } else {
           d.extcall = 1;
