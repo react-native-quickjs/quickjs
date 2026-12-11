@@ -2592,6 +2592,16 @@ static int rg_frame_owned(const Q2Func *fn, const char *cv) {
   }
   return 1;
 }
+/* An argument the root never replaces is the same value on every pass: it is invariant, and its origin is a local read once at the region's entry, so the checks on it are made there. */
+static void rg_arg_inv(RCtx *c, const Q2Func *fn, const char *nm, int slot) {
+  char ex[24];
+  if (!rg_frame_owned(fn, nm)) return;
+  rg_inv_add(c, nm);
+  snprintf(ex, sizeof(ex), "rgarg_%d", slot);
+  if (!rg_hoist_on(c)) return;
+  if (strstr(c->hoist.p ? c->hoist.p : "", ex) == NULL) rs_add(&c->hoist, "    JSValue rgarg_%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", slot, slot, slot);
+  rg_orig_set(c, nm, ex);
+}
 
 /* Whether the value named `cv` (C text of a region value) is kept alive for the region's whole run by something the callee cannot release: the
    root's `this` and arguments (the caller's frame holds them), the object of a construct of the region (its slot rn_K), or, in an inlined frame,
@@ -4064,13 +4074,13 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (is_root) {
               fprintf(o, "        %sv%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", I->pfx, dv, s0, s0);
               /* an argument the root never replaces: the same value on every pass */
-              if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv); if (rg_frame_owned(fn, tmp_)) rg_inv_add(c, tmp_); }
+              if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv); rg_arg_inv(c, fn, tmp_, s0); }
             } else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv, s0 < I->nargs ? I->arg[s0] : "JS_UNDEFINED");
             if (in->rop == ROP_get_arg2 && dv2 >= 0 && in->narg > 3) {
               int s1 = (int)in->arg[3].val;
               if (is_root) {
                 fprintf(o, "        %sv%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", I->pfx, dv2, s1, s1);
-                if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv2); if (rg_frame_owned(fn, tmp_)) rg_inv_add(c, tmp_); }
+                if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv2); rg_arg_inv(c, fn, tmp_, s1); }
               } else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, s1 < I->nargs ? I->arg[s1] : "JS_UNDEFINED");
             }
           }
