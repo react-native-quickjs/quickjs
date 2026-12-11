@@ -2922,6 +2922,8 @@ static void apply_escapes(void) {
       }
       if (R->pts) {
         for (f = R->st[s].fl_head - 1; f >= 0; f = R->fl[f].fl_next - 1) {
+            /* a method's home object is read only by the method's own `super`, which the analysis follows: unknown code that calls the method does not receive it */
+            if (R->st[s].kind == SK_FUNC && R->fl[f].name == bn_name("#home")) continue;
             g_cur_fn = -1; g_cur_pc = s; g_cur_why = "reachable from an escaped object";
             { int before = bs_count(&R->esc); esc_add(&R->nd[R->fl[f].node].pts); if (bs_count(&R->esc) != before) changed = 1; }
             if ((R->nd[R->fl[f].node].cls & K_UNK) == 0 || !bs_has(&R->nd[R->fl[f].node].pts, 0)) { nd_cls(R->fl[f].node, K_UNK); nd_site(R->fl[f].node, 0); }
