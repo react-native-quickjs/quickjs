@@ -172,6 +172,19 @@ def split_top(text, sep):
     return parts
 
 
+def const_tables(items):
+    """Names of the non-static q2_ const tables the unit defines (no pointer, so every byte is fixed): each part keeps its own copy, so the
+    compiler folds a lookup of a constant index there as it does in the whole unit, instead of loading it from another part."""
+    names = set()
+    for it in items:
+        if it.kind != 'data' or it.static or it.owner or not it.name or not it.name.startswith('q2_') or it.text.lstrip().startswith('_Static_assert'):
+            continue
+        decl, _, init = it.text.partition('=')
+        if init and re.search(r'\bconst\b', decl) and '*' not in decl and not re.search(r'\bextern\b', decl):
+            names.add(it.name)
+    return names
+
+
 def externalize_data(it):
     """static mutable data in the prelude -> 'extern decl; #ifdef DEFS def #endif' (initializers only on the definition)."""
     if not it.static or re.search(r'\bstatic\s+(?:_Thread_local\s+)?const\b', it.head):
@@ -338,6 +351,8 @@ def main():
                     todo.append(m)
         ei_use[k] = use
 
+    tables = const_tables(items)
+
     def emit_for(key):
         hs = set(parts[key]) if key else set()
         buf = []
@@ -365,6 +380,9 @@ def main():
                 continue
             if it.kind == 'data' and it.text.lstrip().startswith('_Static_assert'):
                 buf.append(it.text)
+                continue
+            if it.kind == 'data' and nm in tables and not it.static:
+                buf.append('static ' + re.sub(r'^(\s*)extern\s+', r'\1', it.text))
                 continue
             if it.kind == 'data':
                 ex = externalize_data(it)
