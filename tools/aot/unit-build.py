@@ -20,6 +20,8 @@ import argparse, hashlib, os, re, subprocess, sys, threading, time, concurrent.f
 
 # BSD time reports with -l, GNU time with -v
 TIME_FLAG = '-l' if sys.platform == 'darwin' else '-v'
+# a function body of more lines than this is built without optimisation (UNIT_BUILD_OPTNONE_LINES overrides)
+OPTNONE_LINES = int(os.environ.get('UNIT_BUILD_OPTNONE_LINES', '20000'))
 HEX = re.compile(r'[0-9a-f]{32}')
 ATTR = re.compile(r'__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)')
 
@@ -148,6 +150,10 @@ def classify(it):
         it.kind = 'data'
     hx = HEX.search(it.name or '')
     it.owner = hx.group(0) if hx else None
+    if it.kind == 'fndef' and it.nlines > OPTNONE_LINES:
+        # A body this long is straight-line code whose optimisation takes more time and memory than the whole rest of the unit; it is cold
+        # by construction (the hot-cover selection keeps hot functions short), so it is built without optimisation.
+        it.text = '__attribute__((optnone)) ' + it.text
 
 
 def split_top(text, sep):
