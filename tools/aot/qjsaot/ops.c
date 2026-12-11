@@ -9888,10 +9888,10 @@ static int emit_inl_nested_call(
   if (!g_e_inl) {
     fprintf(
         f,
-        "    if (%sJS_IsFunction(ctx, %s)) {\n"
+        "    if (%sJS_IsFunction(ctx, %s)) {\n%s"
         "        JSValue _o = JS_Call(ctx, %s, %s, %s, %s);\n"
         "        if (__builtin_expect(JS_IsException(_o), 0)) return _o;\n",
-        aex, cexp, cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp);
+        aex, cexp, allleaf ? spl : "", cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp);
     if (!g_e_inl && t->lb[dv] == E_LB_TAG && !dead) {
       /* The owned result parks in the published window, then its count is dropped (the
          drop can run a collection); the next safepoint gives the value a slot. */
