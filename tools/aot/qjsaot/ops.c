@@ -7020,6 +7020,7 @@ static int e_spread_lazy(const Q2Func *fn, const Q2Insn *cp, const char *hex);
 static int e_spread_site(const Q2Func *fn, int pc);
 static int e_op_reg(const Q2Insn *x, int a);
 
+static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int reg);
 static int emit_typed_opcall(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     const uint64_t *live, char hex[33], int fi, int b) {
@@ -7083,6 +7084,32 @@ static int emit_typed_opcall(
     return 1;
   }
 
+  /* A rest array not made runs no step: the registers it would redefine keep their values (no frame round trip), and its own register
+     holds UNINITIALIZED (see e_vrs_compute). A typed value among them takes the general path below. */
+  if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins] && cur != NULL) {
+    int ok_ = 1;
+    for (r = 0; r < in->nredef && ok_; r++) {
+      Q2ValueId v = in->redef_val[r];
+      int reg = in->redef_reg[r];
+      if (v == Q2_NO_VALUE || v >= (Q2ValueId)t->nvalues || reg == g_e_vrs_reg) continue;
+      if (reg < 0 || reg >= fn->nregs || t->lb[v] != E_LB_TAG || cur[reg] == Q2_NO_VALUE || cur[reg] == E_INFRAME) ok_ = 0;
+    }
+    if (ok_) {
+      fprintf(f, "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", g_e_vrs_reg * 16);
+      for (r = 0; r < in->nredef; r++) {
+        Q2ValueId v = in->redef_val[r];
+        int reg = in->redef_reg[r];
+        char bx[160];
+        if (v == Q2_NO_VALUE || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
+        if (reg == g_e_vrs_reg) { fprintf(f, "    v%u = JS_MKVAL(JS_TAG_UNINITIALIZED, 0);\n", (unsigned)v); continue; }
+        if (cur[reg] == E_UNDEF) snprintf(bx, sizeof(bx), "JS_UNDEFINED");
+        else e_reg_box(bx, sizeof(bx), fn, t, cur, reg);
+        fprintf(f, "    v%u = %s;\n", (unsigned)v, bx);
+      }
+      g_e_opcalls++;
+      return 1;
+    }
+  }
   {
     int ds = e_emit_dsrun(f, fn, in, t, cur);
     iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_iter_ends_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
