@@ -318,6 +318,8 @@ static int *g_e_vcl;      /* per value: 1 + the closure it stands for, or 0 */
    first argument. */
 static uint8_t *g_e_vrs;
 static int g_e_vrs_on, g_e_vrs_ins = -1, g_e_vrs_reg, g_e_vrs_first, g_e_vrs_nv;
+/* A field read whose miss tries the site's prototype getter cache before the step (see qjs_aot_get_accessor): the receiver and the atom. */
+static char g_e_acc_recv[32], g_e_acc_atom[96];
 static int e_vrs_of(Q2ValueId v) { return g_e_vrs_on && g_e_vrs != NULL && v != Q2_NO_VALUE && (int)v >= 0 && (int)v < g_e_vrs_nv && g_e_vrs[v]; }
 /* The rest array, made the first time something outside the body needs it: its own register, which nothing else writes, owns it. */
 static void e_vrs_mat_expr(char *buf, size_t n) {
@@ -7089,7 +7091,7 @@ static int emit_typed_opcall(
   }
   (void)live;
   if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0 &&
-      !(g_e_vrs_on && in == &fn->insns[g_e_vrs_ins])) {
+      !(g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) && !g_e_acc_recv[0]) {
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
     XsCur c;
     int k, q;
@@ -7171,6 +7173,14 @@ static int emit_typed_opcall(
                "    ip_ = qjs_aot_spread(ctx, &sp_site_, fr, code_ + %d, code_, sp_offs_, %d) ? code_ + %d\n"
                "        : qjs_aot_step(code_ + %d, fr, f, ctx);\n",
             in->pc, spread_n, in->next, in->pc);
+  } else if (g_e_acc_recv[0] && dest_off(fn, in) >= 0) {
+    /* a getter on a prototype, for any of the receiver shapes the site learned: called here, the result in the destination */
+    fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
+               "    { static QJSAotGetPoly ga_%d; int ga_r_;\n"
+               "      E_CAP(f, %d);\n"
+               "      ga_r_ = qjs_aot_get_accessor(ctx, f, %s, %s, &ga_%d, fr, %d);\n"
+               "      ip_ = ga_r_ > 0 ? code_ + %d : ga_r_ < 0 ? NULL : qjs_aot_step(code_ + %d, fr, f, ctx); }\n",
+            in->pc, in->pc, g_e_acc_recv, g_e_acc_atom, in->pc, dest_off(fn, in), in->next, in->pc);
   } else if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) {
     /* the rest array is not made here (see e_vrs_compute): its register holds UNINITIALIZED until something outside this body needs it */
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_ = code_ + %d;\n"
@@ -16886,7 +16896,15 @@ static int emit_typed_field_read(
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     }
     fprintf(f, "        } else {\n");
-    if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+    if (!g_e_fl && !g_e_inl && in->own == 0 && getenv("QJS_AOT_NOGETPOLY") == NULL) {
+      snprintf(g_e_acc_recv, sizeof(g_e_acc_recv), "v%u", (unsigned)rv);
+      snprintf(g_e_acc_atom, sizeof(g_e_acc_atom), "qjs_aot_ld_u32(%s + %d)", cx_, in->arg[2].off);
+    }
+    {
+      int ok_ = emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b);
+      g_e_acc_recv[0] = 0;
+      if (!ok_) return 0;
+    }
     fprintf(f, "        }\n");
     fprintf(f, "        }\n");
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
