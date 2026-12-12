@@ -16083,6 +16083,41 @@ static void e_own_prepare(const Q2Func *fn) {
 int qjs_aot_layout_claims_any(void);
 int qjs_aot_layout_claim_of(int layout, int slot);
 
+/* The layouts (bit L-1 for layout L, 1..63) whose promises a write of group g could break: a layout with a promise on a slot one of
+   the group's stores writes, or any promise at all when a store's slot is not known before the run. An object of another layout
+   takes the group's stores without a test (a layout's slots are checked only where it promises something). QJS_AOT_NOCLAIMMASK=1:
+   every layout. */
+/* Whether a store of a value of lattice type `lb` keeps promise `c`: an int keeps "an int" and "not counted", a double or a
+   boolean keeps "not counted"; anything else may break any promise. */
+static int e_claim_kept(int c, int lb) {
+  if (c == 0) return 1;
+  if (lb == E_LB_I32) return c == 0x81 || c == 0x80;
+  if (lb == E_LB_F64 || lb == E_LB_BOOL) return c == 0x80;
+  return 0;
+}
+static uint64_t e_group_claim_mask(const Q2Func *fn, int g) {
+  const EGroup *gr = &g_e_facts->groups[g];
+  uint64_t m = 0;
+  int q, z, l, k;
+  if (getenv("QJS_AOT_NOCLAIMMASK") != NULL) return ~0ull;
+  for (q = 0; q < gr->nsites; q++)
+    for (z = 0; z < g_e_facts->nsites; z++) {
+      int ks, si, lb = E_LB_TAG;
+      if (g_e_facts->sites[z].site != gr->sites[q] || !g_e_facts->sites[z].write) continue;
+      ks = e_site_const_slot_at(g, gr->sites[q], 0);
+      /* the stored value's type in the body: put_field obj, value */
+      si = g_e_facts->sites[z].insn;
+      if (fn != NULL && g_e_types != NULL && si >= 0 && si < fn->ninsns && fn->insns[si].rop == ROP_put_field &&
+          fn->insns[si].nuse >= 2 && fn->insns[si].use[1] < (Q2ValueId)g_e_types->nvalues && getenv("QJS_AOT_NOCLAIMTYPE") == NULL)
+        lb = g_e_types->lb[fn->insns[si].use[1]];
+      if (ks >= 32) continue;   /* no promise covers a slot past the first 32 (the engine checks none there) */
+      for (l = 1; l <= 63; l++) {
+        if (ks >= 0) { if (!e_claim_kept(qjs_aot_layout_claim_of(l, ks), lb)) m |= 1ull << (l - 1); continue; }
+        for (k = 0; k < 32; k++) if (!e_claim_kept(qjs_aot_layout_claim_of(l, k), lb)) { m |= 1ull << (l - 1); break; }
+      }
+    }
+  return m;
+}
 static int e_group_claim_refused(int g) {
   const EGroup *gr;
   int q, z;
@@ -21278,14 +21313,28 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           }
         }
       }
-      if (e_group_claim_refused(g))
-        fprintf(
-            f,
-            "    if (__builtin_expect(gsh%d != E_NO_SHAPE && Q2_ENTERS_LAYOUT((const unsigned char *)gsh%d), 0)) {\n"
-            "        E_REFUSE_NOTE(%d);\n"
-            "        return %s;\n"
-            "    }\n",
-            g, g, fi, gen0);
+      if (e_group_claim_refused(g)) {
+        /* a store of the group into an object of a layout that promises something about the stored slots must take the engine's
+           checked store: the entry refuses that layout's shape; another layout's object takes the body */
+        const uint64_t cm_ = e_group_claim_mask(fn, g);
+        if (cm_ == ~0ull)
+          fprintf(
+              f,
+              "    if (__builtin_expect(gsh%d != E_NO_SHAPE && Q2_ENTERS_LAYOUT((const unsigned char *)gsh%d), 0)) {\n"
+              "        E_REFUSE_NOTE(%d);\n"
+              "        return %s;\n"
+              "    }\n",
+              g, g, fi, gen0);
+        else if (cm_ != 0)
+          fprintf(
+              f,
+              "    if (__builtin_expect(gsh%d != E_NO_SHAPE && Q2_ENTERS_LAYOUT((const unsigned char *)gsh%d) &&\n"
+              "                         ((0x%llxull >> ((*(const uint16_t *)((const unsigned char *)gsh%d + QJS_AOT_OFF_SHAPE_LAYOUT_ID) - 1u) & 63u)) & 1u), 0)) {\n"
+              "        E_REFUSE_NOTE(%d);\n"
+              "        return %s;\n"
+              "    }\n",
+              g, g, (unsigned long long)cm_, g, fi, gen0);
+      }
       /* A shape kept across calls on the strength of its layout must be that layout's. */
       if (e_group_ret(g) != 0)
         fprintf(
