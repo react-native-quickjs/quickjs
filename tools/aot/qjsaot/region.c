@@ -132,7 +132,7 @@ typedef struct RGlob { char g[40], f[40]; int obj; } RGlob;   /* obj: the value 
 
 /* A construct (`new F(args)` of a global F) in the region: the object is owned by the region (`rn_K`) until it returns or leaves. */
 #define RG_MAXC 256
-typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot; } RCons;   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
+typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
    kvis: the container's aliases (instance, value) the analysis followed, for the reads of `cfield` that would hand out the child */
 
 /* TRUST: a class of the region (AOT-REDESIGN.md, the class table): the allocation site, its constructor's global, and its fields in add order. At the region's first
@@ -2253,12 +2253,38 @@ static int rg_only_private_key(const Q2Func *fn, Q2ValueId v) {
   }
   return seen;
 }
-static int rg_field_init_call(const RInst *I, const Q2Insn *in) {
+/* The fields a class's fields initializer defines, in order, when the call `in` of instance I is the constructor's call of it: the callee is read with
+   get_var_ref, called with the object being built as `this`, and its body only defines fields of `this` (public or private) to a constant (a number, undefined,
+   null or a boolean) or a constant path, which the region stores into the object it builds. */
+/* Whether v of an initializer body is its `this`: a field definition leaves the object it defines on in its register, so the next definition's object is that one. */
+static int rg_fi_this(const Q2Func *q, Q2ValueId v, int depth) {
+  int di;
+  if (rg_is_this(q, v)) return 1;
+  if ((int32_t)v < 0 || (int32_t)v >= q->nvalues || depth > 64) return 0;
+  di = q->values[v].insn;
+  if (di < 0 || di >= q->ninsns) return 0;
+  if ((q->insns[di].rop == ROP_define_field || q->insns[di].rop == ROP_define_private) && q->insns[di].nuse >= 1) return rg_fi_this(q, q->insns[di].use[0], depth + 1);
+  if ((q->insns[di].rop == ROP_move || q->insns[di].rop == ROP_move_s || q->insns[di].rop == ROP_move_xfer) && q->insns[di].nuse >= 1) return rg_fi_this(q, q->insns[di].use[0], depth + 1);
+  return 0;
+}
+typedef struct {
+  int n;                  /* the public fields, in the order the initializer defines them */
+  char nm[32][40];
+  char val[32][64];       /* each one's value, as a C expression */
+  int kind[32];           /* 0: an int32 iv, 1: a double dv, 2: another constant, 3: the constant path path[..npath] */
+  int32_t iv[32];
+  double dv[32];
+  char path[32][4][40];
+  int npath[32];
+  int cslot[32];          /* kind 3: the initializer's cell its path starts at (a class's own name), else -1 (a global) */
+} RFInit;
+static int rg_field_init_vals(const RInst *I, const Q2Insn *in, RFInit *fi) {
   const JSAotGenFunc *tg[2];
   Q2Func q;
   int ok = 0, j, nd = 0;
   const Q2Func *fn = &I->q;
   const Q2Insn *cd;
+  if (fi != NULL) fi->n = 0;
   if (in->rop != ROP_call_method || in->nuse < 2 || in->win_n != 0 || !rg_is_this(fn, in->use[1])) return 0;
   cd = (int32_t)in->use[0] >= 0 && (int32_t)in->use[0] < fn->nvalues && fn->values[rg_base(fn, in->use[0])].insn >= 0 ? &fn->insns[fn->values[rg_base(fn, in->use[0])].insn] : NULL;
   if (cd == NULL || cd->rop != ROP_get_var_ref) return 0;
@@ -2267,14 +2293,108 @@ static int rg_field_init_call(const RInst *I, const Q2Insn *in) {
   if (q2_build(tg[0], &q) < 0 || !q.ok) { q2_free(&q); return 0; }
   ok = 1;
   for (j = 0; j < q.ninsns && ok; j++) {
-    switch (q.insns[j].rop) {
-      case ROP_define_private: nd++; break;
-      case ROP_get_var_ref: case ROP_load_this: case ROP_load_undefined: case ROP_return_undefined: case ROP_move: case ROP_move_s: case ROP_local_uninit: case ROP_special_object: case ROP_branch_s: case ROP_var_ref_check: break;
-      default: ok = 0;
+    const Q2Insn *x = &q.insns[j];
+    switch (x->rop) {
+      case ROP_define_field: case ROP_define_private: {
+        /* define_field obj, value; define_private dst, obj, key, value (a private field is named by its name's description, as the bundle resolved the key) */
+        int priv = x->rop == ROP_define_private, oi = priv ? 1 : 0, vi = priv ? 3 : 1;
+        int vb = x->nuse > vi ? rg_base(&q, x->use[vi]) : -1, di = vb >= 0 && vb < q.nvalues ? q.values[vb].insn : -1, k;
+        const Q2Insn *d;
+        char nm[40];
+        double pn = 0;
+        if ((!priv && getenv("QJS_AOT_REGION_NOFIELDINIT") != NULL) || fi == NULL || di < 0 || !rg_fi_this(&q, x->use[oi], 0) ||
+            !(priv ? qjs_aot_bundle_private_name(tg[0], x->pc, nm, sizeof(nm)) : rg_atom(x, nm, sizeof(nm))) || fi->n >= 32 ||
+            (priv && getenv("QJS_AOT_REGION_NOPRIVINIT") != NULL && q.insns[di].rop != ROP_load_undefined)) {
+          if (getenv("QJS_AOT_REGION_WHY")) { int ov_ = x->nuse > oi ? (int)x->use[oi] : -1, oi_ = ov_ >= 0 && ov_ < q.nvalues ? q.values[ov_].insn : -9; fprintf(stderr, "why: fields initializer %s: define_field at pc %d: value def %d, this %d (object v%d insn %d rop %d block %d param %d)\n", tg[0]->name[0] ? tg[0]->name : "<anon>", x->pc, di, x->nuse > 0 && rg_is_this(&q, x->use[0]), ov_, oi_, oi_ >= 0 ? (int)q.insns[oi_].rop : -1, ov_ >= 0 ? q.values[ov_].block : -1, ov_ >= 0 ? q.values[ov_].param_of : -1); }
+          ok = 0; break;
+        }
+        for (k = 0; k < fi->n; k++) if (strcmp(fi->nm[k], nm) == 0) ok = 0;   /* a name defined twice: the first definition decides the slot */
+        d = &q.insns[di];
+        k = fi->n;
+        fi->kind[k] = 2;
+        switch (d->rop) {
+          case ROP_load_undefined: snprintf(fi->val[k], sizeof(fi->val[k]), "JS_UNDEFINED"); break;
+          case ROP_load_null: snprintf(fi->val[k], sizeof(fi->val[k]), "JS_NULL"); break;
+          case ROP_load_true: snprintf(fi->val[k], sizeof(fi->val[k]), "JS_TRUE"); break;
+          case ROP_load_false: snprintf(fi->val[k], sizeof(fi->val[k]), "JS_FALSE"); break;
+          case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32:
+            if (d->narg < 2) { ok = 0; break; }
+            fi->kind[k] = 0; fi->iv[k] = (int32_t)d->arg[1].val;
+            snprintf(fi->val[k], sizeof(fi->val[k]), "JS_MKVAL(JS_TAG_INT, %d)", (int)fi->iv[k]);
+            break;
+          case ROP_load_const:
+            /* a number of the pool (kept exactly as the engine would load it: an int entry stays an int, a double a double) */
+            if (d->narg < 3 || d->arg[2].kind != 'c' || d->arg[1].val != REG_CONST_CPOOL || !qjs_aot_pool_num(tg[0], (uint32_t)d->arg[2].val, &pn)) { ok = 0; break; }
+            if (qjs_aot_pool_tag(tg[0], (uint32_t)d->arg[2].val) == 1) {
+              fi->kind[k] = 0; fi->iv[k] = (int32_t)pn;
+              snprintf(fi->val[k], sizeof(fi->val[k]), "JS_MKVAL(JS_TAG_INT, %d)", (int)fi->iv[k]);
+            } else if (pn == pn && pn != __builtin_inf() && pn != -__builtin_inf()) {
+              fi->kind[k] = 1; fi->dv[k] = pn;
+              snprintf(fi->val[k], sizeof(fi->val[k]), "__JS_NewFloat64(%a)", pn);
+            } else ok = 0;
+            break;
+          default: {
+            /* a constant path `G.f..` (a global, or the class's own name, then plain fields): the value the region holds for it, behind its facts */
+            int pn_ = 0;
+            if (!rg_trust_on() || getenv("QJS_AOT_REGION_NOFIELDPATH") != NULL || !rg_cpath(&q, vb, fi->path[k], &pn_) || pn_ < 1) { ok = 0; break; }
+            {
+              int b0_ = vb, d0_;
+              /* the path's first link: walk the field reads down to the global read or the cell read */
+              for (;;) {
+                d0_ = b0_ >= 0 && b0_ < q.nvalues ? q.values[b0_].insn : -1;
+                if (d0_ < 0) { ok = 0; break; }
+                if (q.insns[d0_].rop == ROP_get_global) { fi->cslot[k] = -1; break; }
+                if (q.insns[d0_].rop == ROP_get_var_ref) { fi->cslot[k] = q.insns[d0_].narg >= 2 ? (int)q.insns[d0_].arg[1].val : -1; if (fi->cslot[k] < 0) ok = 0; break; }
+                if (q.insns[d0_].nuse < 1) { ok = 0; break; }
+                b0_ = rg_base(&q, q.insns[d0_].use[0]);
+              }
+            }
+            fi->npath[k] = pn_;
+            fi->kind[k] = 3;
+            break;
+          }
+        }
+        if (!ok && getenv("QJS_AOT_REGION_WHY")) { char rn_[48]; e_rop_name((uint16_t)d->rop, rn_, sizeof(rn_)); fprintf(stderr, "why: fields initializer %s: .%s is set to a %s, not a constant\n", tg[0]->name[0] ? tg[0]->name : "<anon>", nm, rn_); }
+        if (ok) { snprintf(fi->nm[k], sizeof(fi->nm[k]), "%s", nm); fi->n++; }
+        nd++;
+        break;
+      }
+      case ROP_load_undefined: case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const:
+      case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own:
+        /* a constant, or a link of a constant path, is only a defined field's value (checked at the define and below) */
+        break;
+      case ROP_get_var_ref: case ROP_load_this: case ROP_return_undefined: case ROP_move: case ROP_move_s: case ROP_local_uninit: case ROP_special_object: case ROP_branch_s: case ROP_var_ref_check: break;
+      default:
+        if (getenv("QJS_AOT_REGION_WHY")) { char rn_[48]; e_rop_name((uint16_t)x->rop, rn_, sizeof(rn_)); fprintf(stderr, "why: fields initializer %s: %s at pc %d is not a field definition\n", tg[0]->name[0] ? tg[0]->name : "<anon>", rn_, x->pc); }
+        ok = 0;
+    }
+  }
+  /* a constant that is used by anything but a field definition is not this pattern */
+  for (j = 0; j < q.ninsns && ok; j++) {
+    const Q2Insn *x = &q.insns[j];
+    int u;
+    for (u = 0; u < x->nuse && ok; u++) {
+      int vb = rg_base(&q, x->use[u]), di = vb >= 0 && vb < q.nvalues ? q.values[vb].insn : -1;
+      if (di < 0) continue;
+      switch (q.insns[di].rop) {
+        case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const:
+          if (!((x->rop == ROP_define_field && u == 1) || (x->rop == ROP_define_private && u == 3)) && x->rop != ROP_move && x->rop != ROP_move_s) ok = 0;
+          break;
+        case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own:
+          /* a link feeds the next link or the definition (a field read's value is never a call's callee or an operand of anything else here) */
+          if (!((x->rop == ROP_define_field && u == 1) || (x->rop == ROP_define_private && u == 3)) && !((x->rop == ROP_get_field || x->rop == ROP_get_field_own || x->rop == ROP_get_field2 || x->rop == ROP_get_field2_own) && u == 0) &&
+              x->rop != ROP_move && x->rop != ROP_move_s) ok = 0;
+          break;
+        default: break;
+      }
     }
   }
   q2_free(&q);
   return ok && nd > 0;
+}
+static int rg_field_init_call(const RInst *I, const Q2Insn *in) {
+  RFInit fi;
+  return rg_field_init_vals(I, in, &fi);
 }
 static int rg_cons_seen(RCtx *c, const RInst *I, int pc, FILE *o) {
   RCons *K = &c->cons[I->cons - 1];
@@ -7204,6 +7324,7 @@ static void rg_sk_fref(RCtx *c) {
       ty = rg_tyof(c->in[n], v);
       if (ty != RT_I32 && ty != RT_F64) mask |= fidx < 0 ? (K->nn < 32 && getenv("QJS_AOT_REGION_NOLATEMASK") == NULL ? ~0u << K->nn : ~0u) : 1u << fidx;   /* a late field's slot is not named here: every slot past the construction's own */
     }
+    mask |= K->firef;   /* the fields initializer's held values (constant paths) are counted references too */
     if (K->late && getenv("QJS_AOT_REGION_NOLATEMASK") == NULL) { unsigned room_ = rg_stack_room(K); if (room_ > 0 && room_ < 32) mask &= (1u << room_) - 1u; }   /* an object with late fields holds no more than its block's room: the late region of the mask ends there */
     K->fref = mask;
     if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "stackobj: root %.8s cons %d release reads fields %x of %d%s\n", c->hex, ki, mask, K->nn, K->late ? " + late" : "");
@@ -7275,6 +7396,8 @@ static void rg_virt_decide(RCtx *c) {
       }
     }
     if (ok) for (j = 0; j < K->nn; j++) if (cls[j] < 0) { ok = 0; r = "a field that is never stored"; break; }
+    /* a fields initializer's value is held by the field's local: a number, and an int for an int field */
+    if (ok) for (j = 0; j < K->nn; j++) if (((K->fibad >> j) & 1u) || (((K->fidbl >> j) & 1u) && cls[j] == 0)) { ok = 0; r = "a fields initializer value the field's local cannot hold"; break; }
     if (ok && getenv("QJS_AOT_REGION_MIXLOOSE") == NULL && (mixf_ & (noint_ | ~seen_))) { ok = 0; r = "stores of different boxing classes (no plain store whose claim allows both an int and a double)"; nmix++; }
     if (ok) for (j = 0; j < K->nn; j++) if (cls[j] == 3) cls[j] = 2;
     if (!ok) { if (why) fprintf(stderr, "virtual: root %.8s cons %d stays a block (%s)\n", c->hex, ki, r); nrej++; continue; }

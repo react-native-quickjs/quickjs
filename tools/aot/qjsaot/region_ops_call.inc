@@ -148,9 +148,69 @@
         case ROP_call_method: {
           char tmp[48];
           int callee = u0 >= 0 ? rg_base(fn, (Q2ValueId)u0) : u0, npop0 = c->npop;
-          if (I->fresh && I->cons > 0 && rg_field_init_call(I, in) && in->ndef >= 1 && dv >= 0) {
-            /* the object is built in its final shape with its private fields undefined: the initializer has nothing left to do */
-            if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the fields initializer: the fields are already defined */\n", I->pfx, dv);
+          RFInit fi_;
+          if (I->fresh && I->cons > 0 && in->ndef >= 1 && dv >= 0 && rg_field_init_vals(I, in, &fi_)) {
+            /* the fields the initializer defines (public and private) get its constants and held values, stored as the constructor's own stores are (nothing else sees
+               the object yet, and a define on a fresh object adds the field whatever its prototype holds) */
+            RCons *K = &c->cons[I->cons - 1];
+            int q_, cpq_[32];
+            /* the constant paths first: each is held by the region behind its facts; one that starts at the initializer's cell (the class's own name) needs that cell to
+               hold the global the path names, tested here before anything is stored, so a failed test leaves with the object untouched */
+            for (q_ = 0; q_ < fi_.n; q_++) {
+              int q1_;
+              cpq_[q_] = -1;
+              if (fi_.kind[q_] != 3) continue;
+              cpq_[q_] = rg_cp_add(c, fi_.path[q_], fi_.npath[q_]);
+              q1_ = fi_.cslot[q_] >= 0 ? rg_cp_add(c, fi_.path[q_], 1) : -2;
+              if (cpq_[q_] < 0 || q1_ == -1) return rg_fail(c, "pc %d: .%s: too many constant paths", in->pc, fi_.nm[q_]);
+              if (c->emit && q1_ >= 0) {
+                char cp_[48];
+                fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT, 0)) goto %s;\n", I->pfx, u0, xl);
+                fprintf(o, "        { JSValue t_ = q2_vref_get((JSObject *)JS_VALUE_GET_PTR(%sv%d), %d);\n"
+                           "          if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(t_) != JS_VALUE_GET_PTR(%s), 0)) goto %s; }   /* the initializer's cell is the global %s */\n",
+                        I->pfx, u0, fi_.cslot[q_], rg_cp_text(c, q1_, cp_, sizeof(cp_)), xl, fi_.path[q_][0]);
+              }
+            }
+            for (q_ = 0; q_ < fi_.n; q_++) {
+              int ni;
+              for (ni = 0; ni < K->nn && strcmp(K->names[ni], fi_.nm[q_]) != 0; ni++) {}
+              if (ni == K->nn) {
+                if (c->emit) return rg_fail(c, "pc %d: .%s was not seen by the first pass", in->pc, fi_.nm[q_]);
+                if (K->nn >= 32) return rg_fail(c, "pc %d: too many fields in a constructed object", in->pc);
+                snprintf(K->names[K->nn++], sizeof(K->names[0]), "%s", fi_.nm[q_]);
+              }
+              if (K->esc) return rg_fail(c, "pc %d: .%s is defined by the fields initializer after the object was seen", in->pc, fi_.nm[q_]);
+              /* a private field is a slot of the final shape: an object the engine defines field by field would need the private symbol, which the region does not hold */
+              if (c->emit && fi_.nm[q_][0] == '#' && !K->virt && !K->direct) return rg_fail(c, "pc %d: .%s: a private field of an object not made in its final shape", in->pc, fi_.nm[q_]);
+              K->seen |= 1u << ni;
+              K->fiset |= 1u << ni;
+              if (fi_.kind[q_] >= 2) K->fibad |= 1u << ni;
+              if (fi_.kind[q_] == 1) K->fidbl |= 1u << ni;
+              if (fi_.kind[q_] == 3) K->firef |= 1u << ni;
+              if (!c->emit) continue;
+              if (K->virt) {
+                /* a virtual field: its local (an int field holds an int constant, a double field either) */
+                if (fi_.kind[q_] >= 2 || (fi_.kind[q_] == 1 && K->vty[ni] == RT_I32)) return rg_fail(c, "pc %d: .%s: a fields initializer value the field's local cannot hold", in->pc, fi_.nm[q_]);
+                if (K->vty[ni] == RT_I32) fprintf(o, "        vf_%d_%d = %d; vs_%d |= %uu;\n", I->cons - 1, ni, (int)fi_.iv[q_], I->cons - 1, 1u << ni);
+                else fprintf(o, "        vf_%d_%d = %a; vs_%d |= %uu;\n", I->cons - 1, ni, fi_.kind[q_] == 0 ? (double)fi_.iv[q_] : fi_.dv[q_], I->cons - 1, 1u << ni);
+              } else if (fi_.kind[q_] == 3) {
+                /* a held value: stored as the constructor's own store of a value is (a count unless the object is a nursery cell) */
+                char cp_[48];
+                rg_cp_text(c, cpq_[q_], cp_, sizeof(cp_));
+                if (K->direct)
+                  fprintf(o, "        { JSValue nv_ = %s, *sp_ = q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY); if (Q2_YCR(%sv%d)) *sp_ = nv_; else { JSValue old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); } }   /* the fields initializer: .%s */\n",
+                          cp_, I->pfx, u1, ni, I->pfx, u1, fi_.nm[q_]);
+                else
+                  fprintf(o, "        { JSValue nv_ = %s; q2_dup_p(nv_);\n          if (__builtin_expect(JS_DefinePropertyValue(ctx, %sv%d, rgc_at_%s_%d[%d], nv_, JS_PROP_C_W_E) <= 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; } }   /* the fields initializer: .%s */\n",
+                          cp_, I->pfx, u1, c->hex, I->cons - 1, ni, xl, fi_.nm[q_]);
+              } else if (K->direct)
+                /* the object was made in its final shape: the slot is the field's place in the list and holds undefined; a constant takes no count */
+                fprintf(o, "        *q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY) = %s;   /* the fields initializer: .%s */\n", I->pfx, u1, ni, fi_.val[q_], fi_.nm[q_]);
+              else
+                fprintf(o, "        if (__builtin_expect(JS_DefinePropertyValue(ctx, %sv%d, rgc_at_%s_%d[%d], %s, JS_PROP_C_W_E) <= 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }   /* the fields initializer: .%s */\n",
+                        I->pfx, u1, c->hex, I->cons - 1, ni, fi_.val[q_], xl, fi_.nm[q_]);
+            }
+            if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the fields initializer: the fields are defined */\n", I->pfx, dv);
             break;
           }
           if (callee < 0 || u1 < 0 || in->ndef < 1) return rg_fail(c, "pc %d: a call of a shape the region does not know", in->pc);
