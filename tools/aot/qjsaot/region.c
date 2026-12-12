@@ -7826,7 +7826,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "  if ((ta == JS_TAG_INT || ta == JS_TAG_FLOAT64) && (tb == JS_TAG_INT || tb == JS_TAG_FLOAT64)) { double x_ = ta == JS_TAG_INT ? (double)JS_VALUE_GET_INT(a) : JS_VALUE_GET_FLOAT64(a), y_ = tb == JS_TAG_INT ? (double)JS_VALUE_GET_INT(b) : JS_VALUE_GET_FLOAT64(b); *out = x_ == y_; return 1; }\n");
   fprintf(o, "  if (ta == tb) { if (ta == JS_TAG_INT || ta == JS_TAG_BOOL) { *out = JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b); return 1; } if (ta == JS_TAG_OBJECT || ta == JS_TAG_SYMBOL) { *out = JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b); return 1; } if (na) { *out = 1; return 1; } if (ta == JS_TAG_STRING) return q2_str_eq(a, b, out); return 0; }\n");
   fprintf(o, "  if (na && nb) { *out = !strict; return 1; }\n");
-  fprintf(o, "  if (na || nb) { if ((na ? tb : ta) == JS_TAG_INT || (na ? tb : ta) == JS_TAG_BOOL || (na ? tb : ta) == JS_TAG_OBJECT) { *out = 0; return 1; } return 0; }\n");
+  /* null or undefined against any other language value is false for == and === alike: neither converts the other side */
+  fprintf(o, "  if (na || nb) { int to_ = na ? tb : ta; if (to_ == JS_TAG_INT || to_ == JS_TAG_BOOL || to_ == JS_TAG_OBJECT || to_ == JS_TAG_STRING || to_ == JS_TAG_STRING_ROPE || to_ == JS_TAG_SYMBOL || to_ == JS_TAG_FLOAT64 || to_ == JS_TAG_BIG_INT || to_ == JS_TAG_SHORT_BIG_INT) { *out = 0; return 1; } return 0; }\n");
   fprintf(o, "  if ((ta == JS_TAG_INT && tb == JS_TAG_BOOL) || (ta == JS_TAG_BOOL && tb == JS_TAG_INT)) { *out = strict ? 0 : JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b); return 1; }\n");
   fprintf(o, "  if (strict && (ta == JS_TAG_OBJECT || tb == JS_TAG_OBJECT) && (ta == JS_TAG_INT || ta == JS_TAG_BOOL || tb == JS_TAG_INT || tb == JS_TAG_BOOL || ta == JS_TAG_OBJECT || tb == JS_TAG_OBJECT)) { *out = 0; return 1; }\n");
   /* a symbol is equal to itself only, and a strict equality of a symbol with another kind of value is false */
