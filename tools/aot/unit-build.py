@@ -20,8 +20,10 @@ import argparse, hashlib, os, re, subprocess, sys, threading, time, concurrent.f
 
 # BSD time reports with -l, GNU time with -v
 TIME_FLAG = '-l' if sys.platform == 'darwin' else '-v'
-# a function body of more lines than this is built without optimisation (UNIT_BUILD_OPTNONE_LINES overrides)
+# a function body of more lines than this is built without optimisation unless its function is hot (UNIT_BUILD_OPTNONE_LINES overrides)
 OPTNONE_LINES = int(os.environ.get('UNIT_BUILD_OPTNONE_LINES', '20000'))
+# the profile weight (percent, the report's `func ... weight=`) from which a long body is optimised all the same (UNIT_BUILD_OPTNONE_HOT overrides)
+OPTNONE_HOT = float(os.environ.get('UNIT_BUILD_OPTNONE_HOT', '0.5'))
 HEX = re.compile(r'[0-9a-f]{32}')
 ATTR = re.compile(r'__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)')
 
@@ -150,10 +152,6 @@ def classify(it):
         it.kind = 'data'
     hx = HEX.search(it.name or '')
     it.owner = hx.group(0) if hx else None
-    if it.kind == 'fndef' and it.nlines > OPTNONE_LINES:
-        # A body this long is straight-line code whose optimisation takes more time and memory than the whole rest of the unit; it is cold
-        # by construction (the hot-cover selection keeps hot functions short), so it is built without optimisation.
-        it.text = '__attribute__((optnone)) ' + it.text
 
 
 def split_top(text, sep):
@@ -281,6 +279,19 @@ def main():
                 if m:
                     share[cur_hex] = float(m.group(1))
                 cur_hex = None
+    # A body this long is straight-line code whose optimisation takes more time and memory than the rest of its part, so a cold one is built
+    # without optimisation. A hot one is optimised: unoptimised, every value lives in its own stack slot and every helper stays a call, and
+    # a function run often then costs more than the interpreter would (a 70,000-line body set a frame of 131 KB on each call).
+    fweight = {}
+    if args.report:
+        fw = re.compile(r'^func .* weight=([\d.]+)% .*hex=([0-9a-f]{32})')
+        for l in open(args.report, errors='replace'):
+            m = fw.match(l)
+            if m:
+                fweight[m.group(2)] = max(fweight.get(m.group(2), 0.0), float(m.group(1)))
+    for it in items:
+        if it.kind == 'fndef' and it.nlines > OPTNONE_LINES and fweight.get(it.owner, 0.0) < OPTNONE_HOT:
+            it.text = '__attribute__((optnone)) ' + it.text
     comp = {h: h for h in owners}
     csize = dict(owners)
 
