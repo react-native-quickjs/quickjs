@@ -21099,14 +21099,25 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
               "        return %s;\n"
               "      }\n",
               fi, gen0);
+        /* A second bytecode of the function at one epoch (a script evaluated again, a second realm): the per-body statics are
+           validated again for it. The engine moves the invalidation epoch first, so an activation of the other bytecode still
+           running leaves at its next post-call check before it reads a static rewritten under it, as after any invalidation. Two
+           bytecodes that alternate would move the epoch on every switch: past 4096 switches the entry takes the generic body
+           for the other bytecode, as it always did (QJS_AOT_NOREBIND=1: from the first). */
         if (getenv("QJS_AOT_NOSTATICSH") == NULL)
           fprintf(
               f,
               "      if (__builtin_expect(q2_ep == e_vep && e_vcb != NULL, 0)) {\n"
-              "        E_REFUSE_NOTE(%d);\n"
-              "        return %s;\n"
+              "        static uint32_t e_rb_;\n"
+              "        if (%s++e_rb_ > 4096u) {\n"
+              "          E_REFUSE_NOTE(%d);\n"
+              "          return %s;\n"
+              "        }\n"
+              "        qjs_aot_entry_rebind(ctx);\n"
+              "        q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n"
+              "        q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF);\n"
               "      }\n",
-              fi, gen0);
+              getenv("QJS_AOT_NOREBIND") != NULL ? "1 || " : "", fi, gen0);
         for (g = 0; g < fn->ninl; g++)
           if (e_copy_nfold(fn, g) > 0) fprintf(f, "      e_gfc%d = 0;\n", g);
         /* The globals the body holds as literals are confirmed first: the first confirmation
