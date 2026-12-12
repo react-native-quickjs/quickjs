@@ -314,6 +314,19 @@ static int e_exit_follows(const Q2Func *fn, int i) {
 #define E_VCL_MAX 4
 #define E_VCL_CAP 8
 static int *g_e_vcl;      /* per value: 1 + the closure it stands for, or 0 */
+/* A rest array that is not made (see e_vrs_compute): per value, 1 when it holds the array; the rest instruction, its register and its
+   first argument. */
+static uint8_t *g_e_vrs;
+static int g_e_vrs_on, g_e_vrs_ins = -1, g_e_vrs_reg, g_e_vrs_first, g_e_vrs_nv;
+static int e_vrs_of(Q2ValueId v) { return g_e_vrs_on && g_e_vrs != NULL && v != Q2_NO_VALUE && (int)v >= 0 && (int)v < g_e_vrs_nv && g_e_vrs[v]; }
+/* The rest array, made the first time something outside the body needs it: its own register, which nothing else writes, owns it. */
+static void e_vrs_mat_expr(char *buf, size_t n) {
+  snprintf(buf, n,
+           "({ if (JS_VALUE_GET_TAG(AOT_REG(fr, %d)) != JS_TAG_OBJECT) { JSValue ra_; "
+           "if (__builtin_expect(qjs_aot_rest_make(ctx, f, %d, &ra_) < 0, 0)) return JS_EXCEPTION; qjs_aot_set_reg_p(ctx, fr, %d, ra_); } "
+           "AOT_REG(fr, %d); })",
+           g_e_vrs_reg * 16, g_e_vrs_first, g_e_vrs_reg * 16, g_e_vrs_reg * 16);
+}
 static int g_e_vcl_n;
 static const Q2Func *g_e_vcl_fn;
 static struct {
@@ -5511,7 +5524,7 @@ static void e_emit_exit(
           /* vkit knock-out (QJS_AOT_XIT_STALE_FL=N): the exit of a frameless body hands the new frame a stale 0 for register N */
           { const char *sk_ = getenv("QJS_AOT_XIT_STALE_FL"); if (sk_ != NULL && atoi(sk_) == (int)r) snprintf(lex[nlv], sizeof(lex[0]), "JS_MKVAL(JS_TAG_INT, 0)"); }
           nlv++;
-        } else if (cur[r] < (Q2ValueId)fn->nvalues && ((g_e_virt != NULL && g_e_virt[cur[r]]) || e_vcl_of(cur[r]) >= 0)) {
+        } else if (cur[r] < (Q2ValueId)fn->nvalues && ((g_e_virt != NULL && g_e_virt[cur[r]]) || e_vcl_of(cur[r]) >= 0 || e_vrs_of(cur[r]))) {
           /* An object that is not made yet is built last: making it allocates, and the
              collector must find every other register in the frame by then. */
           if (ndefer >= 64) { e_fatal("more than 64 deferred exit stores", NULL); ndefer = 0; }
@@ -6521,6 +6534,8 @@ static int emit_typed_var_ref_check(
 static XsCur *g_ps_col;       /* when set, e_emit_presync collects its stores here instead of printing them */
 static int g_ps_over;
 static void e_ps_store(FILE *f, int off, char kind, unsigned vid) {
+  /* a rest array not made is stored as it is made, inline (the text pass rewrites the store) */
+  if (g_ps_col != NULL && kind == 'V' && e_vrs_of((Q2ValueId)vid)) { g_ps_over = 1; return; }
   if (g_ps_col != NULL) {
     if (g_ps_col->n >= XS_MAX_VALS) { g_ps_over = 1; return; }
     g_ps_col->off[g_ps_col->n] = off; g_ps_col->kind[g_ps_col->n] = kind; g_ps_col->vid[g_ps_col->n] = vid; g_ps_col->reg[g_ps_col->n] = off / 16;
@@ -7073,7 +7088,8 @@ static int emit_typed_opcall(
     iter_fast |= ds;
   }
   (void)live;
-  if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0) {
+  if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0 &&
+      !(g_e_vrs_on && in == &fn->insns[g_e_vrs_ins])) {
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
     XsCur c;
     int k, q;
@@ -7155,6 +7171,10 @@ static int emit_typed_opcall(
                "    ip_ = qjs_aot_spread(ctx, &sp_site_, fr, code_ + %d, code_, sp_offs_, %d) ? code_ + %d\n"
                "        : qjs_aot_step(code_ + %d, fr, f, ctx);\n",
             in->pc, spread_n, in->next, in->pc);
+  } else if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) {
+    /* the rest array is not made here (see e_vrs_compute): its register holds UNINITIALIZED until something outside this body needs it */
+    fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_ = code_ + %d;\n"
+               "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", in->next, g_e_vrs_reg * 16);
   } else
   fprintf(
       f,
@@ -11788,7 +11808,7 @@ static int e_alloc_op_exits_in_copy(int rop) {
 }
 
 /* A spread call the emitter fuses (e_try_fuse_spread_call): the call text of its `apply`, set while that instruction is emitted. */
-static char g_e_spread_call[160];
+static char g_e_spread_call[1024];
 
 static int emit_alloc_op(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
@@ -11797,7 +11817,7 @@ static int emit_alloc_op(
   int off, dreg, r, na = 0, handler_ok = 0;
   const char *okc = "1";
   int redef_mode = 0, nodest = in->rop == ROP_object_fill, src_off = -1, src_off2 = -1;
-  char call[256];
+  char call[1024];
   /* A copy reads the callee's pool and code through its own locals, bound where its guard passed. */
   const int cp = in->own > 0, declines = cp && (in->rop == ROP_binary_cpool || in->rop == ROP_add || in->rop == ROP_sub ||
                                                   in->rop == ROP_mul || in->rop == ROP_div || in->rop == ROP_mod);
@@ -12144,6 +12164,8 @@ static int emit_alloc_op(
     Q2ValueId v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
+    /* a spread call that forwards a rest array not made: its registers keep what they hold (nothing the collector follows) */
+    if (g_e_spread_call[0] && e_vrs_of(v)) continue;
     fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
   }
   /* Typed values the op may read (its window) or that the reload below takes from the
@@ -19280,7 +19302,7 @@ static int e_try_fuse_spread_call(
     FILE *f, const Q2Func *fn, int i2, int b, int blk_end, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi) {
   const Q2Insn *in = &fn->insns[i2], *ap = NULL, *la = NULL;
-  int S[48], nS = 0, ib = b, ie = i2 + 1, iend = blk_end, k, np, ns = 0, nused, guard, lit = 0, nS_la = 0;
+  int S[48], nS = 0, ib = b, ie = i2 + 1, iend = blk_end, k, np, ns = 0, nused, guard, lit = 0, nS_la = 0, fwd = 0;
   uint8_t *inS;
   Q2ValueId arrset[48];
   int narr = 0;
@@ -19394,8 +19416,12 @@ run_done:
     }
     for (k = 0; ok && k < nS; k++) {
       const Q2Insn *x = &fn->insns[S[k]];
+      unsigned vb_;
+      char tl_;
       if (x->rop != ROP_append) continue;
       if (!e_spread_val(fn, t, inS, x->win_val[2], buf, sizeof(buf))) { ok = 0; break; }
+      /* the only iterable is a rest array not made: the call forwards the arguments it would hold */
+      if (!lit && ns == 1 && sscanf(buf, "v%u%c", &vb_, &tl_) == 1 && e_vrs_of((Q2ValueId)vb_)) { fwd = 1; snprintf(buf, sizeof(buf), "JS_UNDEFINED"); }
       dl += snprintf(decl + dl, sizeof(decl) - (size_t)dl, "    spa_%d[%d] = %s;\n", i2, slot++, buf);
     }
     if (!ok || dl >= (int)sizeof(decl) - 200) { free(inS); return 0; }
@@ -19403,7 +19429,14 @@ run_done:
   if (lit)
     snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_array(ctx, spa_%d, %d, %d, &AOT_REG(fr, %d), &_o)", i2, np, ns,
              ap->win_reg * 16);
-  else
+  else if (fwd) {
+    char mx[600];
+    e_vrs_mat_expr(mx, sizeof(mx));
+    snprintf(g_e_spread_call, sizeof(g_e_spread_call),
+             "({ int rc_ = qjs_aot_spread_call_rest(ctx, spa_%d, %d, f, %d, &_o); "
+             "if (rc_ == 0) { spa_%d[%d] = %s; rc_ = qjs_aot_spread_call(ctx, spa_%d, %d, 1, &_o); } rc_; })",
+             i2, np, g_e_vrs_first, i2, 2 + np, mx, i2, np);
+  } else
     snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_call(ctx, spa_%d, %d, %d, &_o)", i2, np, ns);
   fputs(decl, f);
   /* The profile saw one compiled callee here, always with the same argument count: when the iterables give that many values and the callee
@@ -19981,6 +20014,191 @@ static uint8_t *e_maybe_undef(const Q2Func *fn, const int *osr_blk, int osr_n) {
   free(defs); free(in); free(tmp); free(acc); free(isosr); free(seen);
   return need;
 }
+/* A rest parameter that is only spread into calls, `function (x, ...a) { g(x, ...a); }`, is not made: the call forwards the arguments it
+   would hold (qjs_aot_spread_call_rest). The array is made, once, where something outside the body may read it (an exit, a step, a call
+   or an allocation sync): every frame store of a value that holds it makes it first (the text pass below), and its own register owns it.
+   The function has one rest instruction, of its own code, whose register nothing else writes; no loop or resumption entry, no try, no
+   `arguments`, no copied callee; and every use of the array is a move of it or the iterable of a spread append. QJS_AOT_NOVRS=1 turns it off. */
+static int g_e_vrs_block;
+static void e_vrs_compute(const Q2Func *fn, const ETypes *t, int osr_n) {
+  int i, k, q, ri = -1, dreg, changed, nv = fn->nvalues, dbg = getenv("QJS_AOT_DEBUG_VRS") != NULL;
+  Q2ValueId R = Q2_NO_VALUE;
+  const Q2Insn *in;
+  uint8_t *mk;
+  free(g_e_vrs);
+  g_e_vrs = NULL;
+  g_e_vrs_on = 0;
+  g_e_vrs_ins = -1;
+  g_e_vrs_nv = 0;
+  if (g_e_vrs_block || getenv("QJS_AOT_NOVRS") != NULL || g_e_fl || g_e_inl || fn->ninl != 0 || osr_n != 0 || t == NULL || nv <= 0) return;
+  for (i = 0; i < fn->nblocks; i++)
+    if (fn->blocks[i].ctl_in != 0) return;
+  for (i = 0; i < fn->ninsns; i++) {
+    const ERole *rl;
+    in = &fn->insns[i];
+    rl = e_roles[in->rop];
+    if ((rl != NULL && rl->control == E_CF_TRY) || in->rop == ROP_special_object) return;
+    if (in->rop == ROP_rest) {
+      if (ri >= 0 || in->own != 0) return;
+      ri = i;
+    }
+  }
+  if (ri < 0) return;
+  in = &fn->insns[ri];
+  if (in->narg < 2 || in->arg[0].kind != 'r') return;
+  dreg = E_ROFF(in->arg[0]) / 16;
+  if (dreg < 0 || dreg >= fn->norig) return;
+  if (in->ndef == 1 && fn->values[in->def[0]].reg == dreg) R = in->def[0];
+  for (q = 0; q < in->nredef && in->redef_reg != NULL && in->redef_val != NULL; q++)
+    if (in->redef_reg[q] == dreg) R = in->redef_val[q];
+  if (R == Q2_NO_VALUE || R >= (Q2ValueId)nv || R >= (Q2ValueId)t->nvalues) return;
+  /* nothing else writes the register */
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *x = &fn->insns[i];
+    if (i == ri) continue;
+    for (q = 0; q < x->ndef; q++)
+      if (fn->values[x->def[q]].reg == dreg) { if (dbg) fprintf(stderr, "vrs %s: pc %d writes the rest register\n", fn->g->name, x->pc); return; }
+    if (x->narg >= 1 && x->arg[0].kind == 'r' && E_ROFF(x->arg[0]) / 16 == dreg && x->nredef > 0) {
+      for (q = 0; q < x->nredef && x->redef_reg != NULL; q++)
+        if (x->redef_reg[q] == dreg) { if (dbg) fprintf(stderr, "vrs %s: pc %d may write the rest register\n", fn->g->name, x->pc); return; }
+    }
+  }
+  mk = calloc((size_t)nv, 1);
+  if (mk == NULL) return;
+  mk[R] = 1;
+  do {
+    changed = 0;
+    for (i = 0; i < fn->ninsns; i++) {
+      const Q2Insn *x = &fn->insns[i];
+      if (x->op == Q2_OP_MOVE && x->nuse >= 1 && x->ndef == 1 && mk[x->use[0]] && !mk[x->def[0]]) { mk[x->def[0]] = 1; changed = 1; }
+    }
+    for (i = 0; i < fn->nblocks; i++) {
+      const Q2Block *b = &fn->blocks[i];
+      int n2;
+      for (n2 = 0; n2 < b->nsucc; n2++) {
+        const Q2Block *sb = b->succ_block[n2] >= 0 && b->succ_block[n2] < fn->nblocks ? &fn->blocks[b->succ_block[n2]] : NULL;
+        for (k = 0; sb != NULL && k < b->nedge_args[n2] && k < sb->nparams; k++)
+          if (b->edge_arg[n2][k] != Q2_NO_VALUE && mk[b->edge_arg[n2][k]] && !mk[sb->param_val[k]]) { mk[sb->param_val[k]] = 1; changed = 1; }
+      }
+    }
+  } while (changed);
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *x = &fn->insns[i];
+    for (k = 0; k < x->nuse; k++)
+      if (mk[x->use[k]] && !(x->op == Q2_OP_MOVE && x->ndef == 1)) {
+        if (dbg) fprintf(stderr, "vrs %s: value %d used at pc %d (rop %d)\n", fn->g->name, (int)x->use[k], x->pc, (int)x->rop);
+        free(mk);
+        return;
+      }
+    for (k = 0; k < x->win_n && x->win_val != NULL; k++)
+      if (x->win_val[k] != Q2_NO_VALUE && x->win_val[k] < (Q2ValueId)nv && mk[x->win_val[k]] && !(x->rop == ROP_append && k == 2)) {
+        if (dbg) fprintf(stderr, "vrs %s: value %d in the window of pc %d (rop %d)\n", fn->g->name, (int)x->win_val[k], x->pc, (int)x->rop);
+        free(mk);
+        return;
+      }
+  }
+  for (k = 0; k < nv; k++)
+    if (mk[k] && (k >= (int)t->nvalues || t->lb[k] != E_LB_TAG)) { free(mk); return; }
+  g_e_vrs = mk;
+  g_e_vrs_nv = nv;
+  g_e_vrs_on = 1;
+  g_e_vrs_ins = ri;
+  g_e_vrs_reg = dreg;
+  g_e_vrs_first = (int)in->arg[1].val;
+  if (dbg) fprintf(stderr, "vrs %s: rest at pc %d (register %d, from argument %d) not made\n", fn->g->name, in->pc, dreg, g_e_vrs_first);
+}
+
+/* The text pass: every frame store of a value that holds the rest array not made stores the array, made first. Then no other text may
+   read such a value (it holds UNINITIALIZED): a declaration, an assignment to it, a move into another one or an edge temporary, and the
+   exit trace are all that may name it. Returns 0 when the body names one otherwise (the body is made again with the array made). */
+static int e_vrs_rewrite(char **bufp, size_t *lenp) {
+  const char *b = *bufp;
+  size_t len = *lenp, i = 0;
+  char *o = NULL, mx[600];
+  size_t ol = 0;
+  FILE *m;
+  int ok = 1;
+  e_vrs_mat_expr(mx, sizeof(mx));
+  m = open_memstream(&o, &ol);
+  if (m == NULL) return 0;
+  while (i < len) {
+    size_t e = i, j;
+    while (e < len && b[e] != '\n') e++;
+    /* the line [i, e) */
+    {
+      char line_[64];
+      const char *ln = b + i;
+      size_t ll = e - i, p = 0;
+      size_t ws = 0;
+      while (ws < ll && ln[ws] == ' ') ws++;
+      (void)line_;
+      while (p < ll) {
+        const char *st = NULL;
+        size_t sl = 0;
+        if (ll - p > 19 && strncmp(ln + p, "AOT_SET_B(ctx, fr, ", 19) == 0) { st = ln + p; sl = 19; }
+        else if (ll - p > 21 && strncmp(ln + p, "AOT_SET_B(ctx, rfr_, ", 21) == 0) { st = ln + p; sl = 21; }
+        if (st != NULL) {
+          size_t q2 = p + sl;
+          while (q2 < ll && isdigit((unsigned char)ln[q2])) q2++;
+          if (q2 + 3 < ll && ln[q2] == ',' && ln[q2 + 1] == ' ' && ln[q2 + 2] == 'v' && isdigit((unsigned char)ln[q2 + 3])) {
+            size_t q3 = q2 + 3;
+            unsigned n = 0;
+            while (q3 < ll && isdigit((unsigned char)ln[q3])) n = n * 10 + (unsigned)(ln[q3++] - '0');
+            if (q3 < ll && ln[q3] == ')' && e_vrs_of((Q2ValueId)n)) {
+              fwrite(ln + p, 1, q2 + 2 - p, m);
+              fputs(mx, m);
+              p = q3;
+              continue;
+            }
+          }
+        }
+        /* any other name of such a value */
+        if (ln[p] == 'v' && (p == 0 || !(isalnum((unsigned char)ln[p - 1]) || ln[p - 1] == '_')) && p + 1 < ll && isdigit((unsigned char)ln[p + 1])) {
+          size_t q3 = p + 1;
+          unsigned n = 0;
+          while (q3 < ll && isdigit((unsigned char)ln[q3])) n = n * 10 + (unsigned)(ln[q3++] - '0');
+          if (!(q3 < ll && (isalnum((unsigned char)ln[q3]) || ln[q3] == '_')) && e_vrs_of((Q2ValueId)n)) {
+            int fine = 0;
+            /* a declaration, or an assignment to it */
+            if (p == ws || (p >= 8 && strncmp(ln + p - 8, "JSValue ", 8) == 0)) fine = 1;
+            /* a move into another such value or into an edge temporary: `vM = vN;`, `JSValue v_tK = vN;` */
+            else if (q3 < ll && ln[q3] == ';' && p >= 3 && strncmp(ln + p - 3, " = ", 3) == 0) {
+              size_t a = ws, a2;
+              if (ll - a > 8 && strncmp(ln + a, "JSValue ", 8) == 0) a += 8;
+              a2 = a;
+              if (a2 + 2 < ll && ln[a2] == 'v' && ln[a2 + 1] == '_' && ln[a2 + 2] == 't') fine = 1;
+              else if (a2 + 1 < ll && ln[a2] == 'v' && isdigit((unsigned char)ln[a2 + 1])) {
+                unsigned n2 = 0;
+                size_t a3 = a2 + 1;
+                while (a3 < ll && isdigit((unsigned char)ln[a3])) n2 = n2 * 10 + (unsigned)(ln[a3++] - '0');
+                if (e_vrs_of((Q2ValueId)n2) && a3 + 3 == p) fine = 1;
+              }
+            }
+            else if (ll - ws > 12 && strncmp(ln + ws, "E_EXIT_LOGO(", 12) == 0) fine = 1;
+            if (!fine) {
+              if (getenv("QJS_AOT_DEBUG_VRS") != NULL) fprintf(stderr, "vrs: the body reads v%u: %.*s\n", n, (int)ll, ln);
+              ok = 0;
+            }
+          }
+          fwrite(ln + p, 1, q3 - p, m);
+          p = q3;
+          continue;
+        }
+        fputc(ln[p], m);
+        p++;
+      }
+    }
+    j = e;
+    if (j < len) fputc('\n', m);
+    i = e + 1;
+  }
+  fclose(m);
+  if (!ok) { free(o); return 0; }
+  free(*bufp);
+  *bufp = o;
+  *lenp = ol;
+  return 1;
+}
 static int e_emit_spec_body_pass(FILE *f, const Q2Func *fn, char hex[33]) {
   int rc;
   g_e_nolazy = !g_e_inl || g_e_inl_nl;
@@ -19994,28 +20212,44 @@ static int e_emit_spec_body_pass(FILE *f, const Q2Func *fn, char hex[33]) {
         "#define q2_put_slotpp_k q2_put_slotpp_k_nl\n#define q2_put_slotpp_ko q2_put_slotpp_ko_nl\n"
         "#define q2_put_slot_own q2_put_slot_own_nl\n#define q2_put_slotpp_own q2_put_slotpp_own_nl\n"
         "#define q2_put_slot q2_put_slot_nl\n");
-  if (e_xs_enabled() && !g_e_inl && !g_e_fl) {
-    /* the body is rendered first so that the outlined exit functions, known only at its end, precede it */
-    XsReg reg, *saved = g_xs_reg;
-    char *mb = NULL;
-    size_t ml = 0;
-    FILE *m = open_memstream(&mb, &ml);
-    memset(&reg, 0, sizeof(reg));
-    if (m != NULL) {
+  {
+    /* the body is rendered first so that the outlined exit functions, known only at its end, precede it, and so that the text pass of
+       a rest array not made (e_vrs_rewrite) runs on it; a body the pass refuses is made again with the array made */
+    int use_xs = e_xs_enabled() && !g_e_inl && !g_e_fl, attempt;
+    rc = -1;
+    for (attempt = 0; attempt < 2; attempt++) {
+      XsReg reg, *saved = g_xs_reg;
+      char *mb = NULL;
+      size_t ml = 0;
+      FILE *m = open_memstream(&mb, &ml);
       int q;
-      g_xs_reg = &reg;
+      if (m == NULL) {
+        g_e_vrs_block = 1;
+        rc = e_emit_spec_body_pass_inner(f, fn, hex);
+        g_e_vrs_block = 0;
+        break;
+      }
+      memset(&reg, 0, sizeof(reg));
+      if (use_xs) g_xs_reg = &reg;
+      g_e_vrs_block = attempt;
       rc = e_emit_spec_body_pass_inner(m, fn, hex);
+      g_e_vrs_block = 0;
       fclose(m);
       g_xs_reg = saved;
-      for (q = 0; q < reg.nshape; q++) fputs(reg.def[q], f);
-      e_write_without_unused_decls(f, mb, ml);
+      if (g_e_vrs_on && attempt == 0 && !e_vrs_rewrite(&mb, &ml)) {
+        free(mb);
+        e_xs_free(&reg);
+        g_e_vrs_on = 0;
+        continue;
+      }
+      g_e_vrs_on = 0;
+      for (q = 0; use_xs && q < reg.nshape; q++) fputs(reg.def[q], f);
+      if (use_xs) e_write_without_unused_decls(f, mb, ml);
+      else fwrite(mb, 1, ml, f);
       free(mb);
       e_xs_free(&reg);
-    } else {
-      rc = e_emit_spec_body_pass_inner(f, fn, hex);
+      break;
     }
-  } else {
-    rc = e_emit_spec_body_pass_inner(f, fn, hex);
   }
   if (g_e_nolazy)
     fprintf(
@@ -21105,6 +21339,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     int nv = fn->nvalues;
     int any = 0;
     uint8_t *mu = getenv("QJS_AOT_INIT_LOCALS") != NULL ? NULL : e_maybe_undef(fn, osr_blk, osr_n);
+    e_vrs_compute(fn, &types, osr_n);
     for (k = 0; k < nv; k++) {
       if (g_steal_src != NULL && k < g_steal_nv && g_steal_src[k]) fprintf(f, "    int own%u = 0;\n", (unsigned)k);
       /* Declared by the ANALYSIS's representation, the same source the emitters
