@@ -5468,10 +5468,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (ao_.ty == RT_I32) snprintf(xs_, sizeof(xs_), "(%s != 0)", ao_.s); else snprintf(xs_, sizeof(xs_), "(%s != 0 && %s == %s)", ao_.s, ao_.s, ao_.s);
           fprintf(o, "        if (%s %s) { %s goto %sB%d; } else { %s goto %sB%d; }\n", xs_, last->rop == ROP_branch_if ? "!= 0" : "== 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
         } else {
-        /* a branch on a value: JS truthiness for a boolean or an int (its payload), an object (true), null and undefined (false); a double, string or
-           anything else leaves */
+        /* a branch on a value: JS truthiness for a boolean or an int (its payload), an object (true), null and undefined (false), a double (not 0
+           and not NaN), a flat string (not empty); a rope or anything else leaves */
         fprintf(o, "        { int tv_; switch (JS_VALUE_GET_TAG(%sv%d)) { case JS_TAG_BOOL: case JS_TAG_INT: tv_ = JS_VALUE_GET_INT(%sv%d) != 0; break;\n", I->pfx, a, I->pfx, a);
-        fprintf(o, "            case JS_TAG_OBJECT: if (__builtin_expect(Q2_HTMLDDA(ctx), 0)) goto %s; tv_ = 1; break; case JS_TAG_NULL: case JS_TAG_UNDEFINED: tv_ = 0; break;\n            case JS_TAG_FLOAT64: { double d_ = JS_VALUE_GET_FLOAT64(%sv%d); tv_ = d_ != 0 && d_ == d_; break; } default: goto %s; }\n", xl2, I->pfx, a, xl2);
+        fprintf(o, "            case JS_TAG_OBJECT: if (__builtin_expect(Q2_HTMLDDA(ctx), 0)) goto %s; tv_ = 1; break; case JS_TAG_NULL: case JS_TAG_UNDEFINED: tv_ = 0; break;\n            case JS_TAG_FLOAT64: { double d_ = JS_VALUE_GET_FLOAT64(%sv%d); tv_ = d_ != 0 && d_ == d_; break; }\n"
+                   "            case JS_TAG_STRING: tv_ = (*(const uint32_t *)((const unsigned char *)JS_VALUE_GET_PTR(%sv%d) + QJS_AOT_OFF_JSSTRING_LEN_BITS) & 0x7fffffffu) != 0; break;\n"
+                   "            default: goto %s; }\n", xl2, I->pfx, a, I->pfx, a, xl2);
         fprintf(o, "          if (tv_ %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n",
                 last->rop == ROP_branch_if ? "!= 0" : "== 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
         }
