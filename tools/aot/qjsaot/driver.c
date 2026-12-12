@@ -9869,6 +9869,37 @@ int qjsaot_driver_main(int argc, char **argv) {
         f,
         "const uint32_t qjs_aot_count = "
         "sizeof(qjs_aot_table) / sizeof(qjs_aot_table[0]);\n");
+    /* The top-level functions of the unit's scripts: the functions no other function's constant pool holds. The engine asks at each
+       evaluation whether a top-level function is one of them, seen for the first time; such a script is part of the program the
+       facts were derived from, so its evaluation breaks none of them. */
+    {
+      int nroot = 0, nheld = 0, j, k;
+      uint8_t (*heldv)[16];
+      for (j = 0; j < nfuncs; j++) nheld += funcs[j].cpool_fn ? funcs[j].cpool_count : 0;
+      heldv = malloc(16 * (size_t)(nheld > 0 ? nheld : 1));
+      nheld = 0;
+      for (j = 0; heldv && j < nfuncs; j++)
+        for (k = 0; funcs[j].cpool_fn && k < funcs[j].cpool_count; k++)
+          memcpy(heldv[nheld++], funcs[j].cpool_fn[k], 16);
+      if (heldv) qsort(heldv, (size_t)nheld, 16, select_cmp);
+      fprintf(f, "static const uint8_t q2_script_digest[][16] = {\n");
+      for (i = 0; heldv && i < nfuncs; i++) {
+        if (i > 0 && memcmp(funcs[i].digest, funcs[i - 1].digest, 16) == 0) continue;
+        if (bsearch(funcs[i].digest, heldv, (size_t)nheld, 16, select_cmp)) continue;
+        fprintf(f, "  {");
+        for (k = 0; k < 16; k++) fprintf(f, "%s0x%02x", k ? "," : "", funcs[i].digest[k]);
+        fprintf(f, "},\n");
+        nroot++;
+      }
+      free(heldv);
+      if (nroot == 0) fprintf(f, "  {0},\n");
+      fprintf(f, "};\nstatic uint8_t q2_script_seen[%d];\n", nroot > 0 ? nroot : 1);
+      fprintf(f, "int qjs_aot_unit_script(const uint8_t digest[16])\n{\n  uint32_t i;\n"
+                 "  for (i = 0; i < %du; i++)\n"
+                 "    if (memcmp(q2_script_digest[i], digest, 16) == 0) {\n"
+                 "      if (q2_script_seen[i]) return 0;\n"
+                 "      q2_script_seen[i] = 1;\n      return 1;\n    }\n  return 0;\n}\n", nroot);
+    }
     /* The direct-call rows, in the order the bodies registered them. */
     fprintf(f, "uint64_t e_cs_cnt[E_CS_MAX];\n");
     fprintf(f, "const char *const e_cs_caller[E_CS_MAX] = {\n");
