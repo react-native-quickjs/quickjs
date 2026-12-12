@@ -3255,13 +3255,15 @@ int e_copy_tbl_chain(const Q2Func *fn, const Q2Insn *in) {
          in->arg[7].kind == 's' && getenv("QJS_AOT_COPYTBLCHAIN") != NULL;
 }
 static int e_lmt_site(const Q2Insn *in, int fvlb) {
-  /* A frameless body's entry validates the cells of every grouped site, which a method called on receivers of several shapes fails at each call: opt-in only. */
+  /* A frameless or inline body serves a method read its cells miss (a method several prototypes up, which the cells do not
+     hold: a deep class chain) from the learned table, instead of leaving the body at every call. QJS_AOT_NOFLLMT=1 turns it
+     off; QJS_AOT_FLLMT=<hex prefix[,prefix]> keeps it to the frameless bodies of those functions. */
   if (g_e_fl) {
-    /* QJS_AOT_FLLMT=<hex prefix[,prefix]>: only the frameless bodies of those functions (experiment) */
     const char *e = getenv("QJS_AOT_FLLMT");
     char hx[33];
     int q;
-    if (e == NULL || g_e_fn == NULL) return 0;
+    if (getenv("QJS_AOT_NOFLLMT") != NULL || g_e_fn == NULL) return 0;
+    if (e == NULL) e = "all";
     for (q = 0; q < 16; q++) snprintf(hx + 2 * q, 3, "%02x", g_e_fn->g->digest[q]);
     if (strcmp(e, "all") != 0) {
       int ok = 0;
@@ -3274,7 +3276,7 @@ static int e_lmt_site(const Q2Insn *in, int fvlb) {
       if (!ok) return 0;
     }
   }
-  if (in->rop == ROP_get_this_field2 && getenv("QJS_AOT_THISLMT") == NULL) return 0; /* measured +3 Minstr on deltablue: opt-in */
+  if (in->rop == ROP_get_this_field2 && getenv("QJS_AOT_NOTHISLMT") != NULL) return 0;
   return in->own == 0 && (in->rop == ROP_get_field2 || in->rop == ROP_get_this_field2) && fvlb == E_LB_TAG && in->narg >= 4 && in->arg[2].kind == 'a' &&
          in->arg[2].off >= 0 && getenv("QJS_AOT_NOLMT") == NULL;
 }
