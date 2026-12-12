@@ -19896,6 +19896,91 @@ static void e_write_without_unused_decls(FILE *f, const char *buf, size_t len) {
   free(cnt);
   (void)kn;
 }
+/* The values that can be read before any path from an entry has defined them, by a forward must-defined analysis over the
+   blocks: nothing is defined at the entry (a parameter of the entry block is a register's starting value, `undefined`), an
+   OSR entry reloads each live-in of its block (or refuses), an edge defines
+   the parameters it passes, and a block defines its own values. Only a value live into a block where it is not defined on
+   every path needs the `JS_UNDEFINED` initializer; any other initializer is a store on every call that clang cannot prove dead
+   in a large body (a body of a few hundred values live across calls paid hundreds of them). NULL means initialize every value. */
+static uint8_t *e_maybe_undef(const Q2Func *fn, const int *osr_blk, int osr_n) {
+  int nb = fn->nblocks, nv = fn->nvalues, words = (nv + 63) / 64, b, i, k, n, changed, guard = 0;
+  uint64_t *in, *tmp, *acc, *defs;
+  uint8_t *isosr, *seen, *need;
+  if (nb <= 0 || nv <= 0 || fn->rpo == NULL) return NULL;
+  in = malloc((size_t)nb * (size_t)words * 8);
+  tmp = malloc((size_t)words * 8);
+  acc = malloc((size_t)words * 8);
+  isosr = calloc((size_t)nb, 1);
+  seen = calloc((size_t)nb, 1);
+  need = calloc((size_t)nv, 1);
+  defs = calloc((size_t)nb * (size_t)words, 8);
+  if (defs != NULL)
+    for (k = 0; k < nv; k++)
+      if (fn->values[k].block >= 0 && fn->values[k].block < nb) defs[(size_t)fn->values[k].block * words + (k >> 6)] |= 1ull << (k & 63);
+  if (!defs || !in || !tmp || !acc || !isosr || !seen || !need) { free(defs); free(in); free(tmp); free(acc); free(isosr); free(seen); free(need); return NULL; }
+  for (i = 0; i < osr_n; i++) if (osr_blk[i] >= 0 && osr_blk[i] < nb) isosr[osr_blk[i]] = 1;
+  memset(in, 0xff, (size_t)nb * (size_t)words * 8);
+  do {
+    changed = 0;
+    for (i = 0; i < fn->nrpo; i++) {
+      const Q2Block *blk;
+      int any = 0;
+      b = fn->rpo[i];
+      blk = &fn->blocks[b];
+      memset(acc, 0xff, (size_t)words * 8);
+      /* nothing is defined at the entry: a parameter of the entry block is a register's starting value, which is the initializer */
+      if (b == 0) { memset(acc, 0, (size_t)words * 8); any = 1; }
+      for (k = 0; k < blk->npreds; k++) {
+        int pb = blk->preds[k], w;
+        const Q2Block *p = &fn->blocks[pb];
+        if (pb < 0 || pb >= nb || !seen[pb]) continue;
+        for (n = 0; n < p->nsucc; n++) {
+          int np, q;
+          if (p->succ_block[n] != b) continue;
+          /* out(p): what reached p plus everything p defines */
+          for (q = 0; q < words; q++) tmp[q] = in[(size_t)pb * words + q] | defs[(size_t)pb * words + q];
+          np = blk->nparams;
+          if (p->nedge_args[n] >= 0 && p->nedge_args[n] < np) np = p->nedge_args[n];
+          for (q = 0; q < np; q++) {
+            Q2ValueId pv = blk->param_val[q];
+            if (p->edge_arg[n][q] != Q2_NO_VALUE && pv < (Q2ValueId)nv) tmp[pv >> 6] |= 1ull << (pv & 63);
+          }
+          for (w = 0; w < words; w++) acc[w] &= tmp[w];
+          any = 1;
+        }
+      }
+      if (isosr[b]) {
+        memset(tmp, 0, (size_t)words * 8);
+        for (k = 0; k < blk->nlive_in; k++) if (blk->in_val[k] < (Q2ValueId)nv) tmp[blk->in_val[k] >> 6] |= 1ull << (blk->in_val[k] & 63);
+        for (k = 0; k < words; k++) acc[k] &= tmp[k];
+        any = 1;
+      }
+      if (!any) memset(acc, 0, (size_t)words * 8);
+      if (!seen[b] || memcmp(acc, in + (size_t)b * words, (size_t)words * 8) != 0) {
+        memcpy(in + (size_t)b * words, acc, (size_t)words * 8);
+        seen[b] = 1;
+        changed = 1;
+      }
+    }
+  } while (changed && ++guard < 4 * nb + 8);
+  if (changed) { free(defs); free(in); free(tmp); free(acc); free(isosr); free(seen); free(need); return NULL; }
+  for (i = 0; i < fn->nrpo; i++) {
+    const Q2Block *blk = &fn->blocks[fn->rpo[i]];
+    const uint64_t *bi = in + (size_t)fn->rpo[i] * words;
+    for (k = 0; k < blk->nlive_in; k++) {
+      Q2ValueId v = blk->in_val[k];
+      if (v < (Q2ValueId)nv && !(bi[v >> 6] >> (v & 63) & 1)) need[v] = 1;
+    }
+    for (k = 0; k < blk->nparams; k++) {
+      Q2ValueId v = blk->param_val[k];
+      if (v < (Q2ValueId)nv && !(bi[v >> 6] >> (v & 63) & 1)) need[v] = 1;
+    }
+  }
+  /* a value with no defining block is not covered by the analysis */
+  for (k = 0; k < nv; k++) if (fn->values[k].block < 0 || fn->values[k].block >= nb) need[k] = 1;
+  free(defs); free(in); free(tmp); free(acc); free(isosr); free(seen);
+  return need;
+}
 static int e_emit_spec_body_pass(FILE *f, const Q2Func *fn, char hex[33]) {
   int rc;
   g_e_nolazy = !g_e_inl || g_e_inl_nl;
@@ -21019,6 +21104,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   {
     int nv = fn->nvalues;
     int any = 0;
+    uint8_t *mu = getenv("QJS_AOT_INIT_LOCALS") != NULL ? NULL : e_maybe_undef(fn, osr_blk, osr_n);
     for (k = 0; k < nv; k++) {
       if (g_steal_src != NULL && k < g_steal_nv && g_steal_src[k]) fprintf(f, "    int own%u = 0;\n", (unsigned)k);
       /* Declared by the ANALYSIS's representation, the same source the emitters
@@ -21039,7 +21125,11 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           fprintf(f, "    int b%u = %s;\n", (unsigned)k, e_poison_locals() ? "1" : "0");
           break;
         default:
-          fprintf(f, "    JSValue v%u = %s;\n", (unsigned)k, e_poison_locals() ? "JS_MKVAL(JS_TAG_INT, 777777)" : "JS_UNDEFINED");
+          /* Initialized only where a path can read it undefined (see e_maybe_undef). */
+          if (e_poison_locals() || mu == NULL || mu[k])
+            fprintf(f, "    JSValue v%u = %s;\n", (unsigned)k, e_poison_locals() ? "JS_MKVAL(JS_TAG_INT, 777777)" : "JS_UNDEFINED");
+          else
+            fprintf(f, "    JSValue v%u __attribute__((unused));\n", (unsigned)k);
           fprintf(f, "    const unsigned char *pp%u = NULL; (void)pp%u;\n", (unsigned)k, (unsigned)k);
           if (g_pm_n > 0 || g_pm_flag != NULL) fprintf(f, "    const void *pme%u = NULL; (void)pme%u;\n", (unsigned)k, (unsigned)k);
           break;
@@ -21047,6 +21137,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       any = 1;
     }
     (void)any;
+    free(mu);
   }
   e_undo_prepare(fn);
   for (k = 0; k < g_e_vcl_n; k++)
