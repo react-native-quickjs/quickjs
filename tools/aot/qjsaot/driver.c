@@ -7384,6 +7384,18 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (__builtin_expect(!JS_VALUE_HAS_REF_COUNT(vb[slot]) && !JS_VALUE_HAS_REF_COUNT(v), 1)) vb[slot] = v;\n"
         "  else qjs_aot_put_local(ctx, vb, slot, v);\n"
         "}\n\n"
+        /* Whether a site's prototype getter cache (QJSAotGetPoly) knows the receiver's shape under the current epochs: the read is then the
+           getter's, and the chain's plain-data walk is skipped. */
+        "static inline __attribute__((always_inline)) int q2_ga_hit(const QJSAotGetPoly *c, JSValue v, const uint8_t *rt)\n"
+        "{\n"
+        "  const void *sh; int i;\n"
+        "  if (c->n == 0 || JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT) return 0;\n"
+        "  if (c->iep != *(const uint32_t *)(rt + QJS_AOT_OFF_RT_PIC_EPOCH + 4) ||\n"
+        "      c->oep != *(const uint32_t *)(rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4)) return 0;\n"
+        "  sh = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(v) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  for (i = 0; i < c->n; i++) if (c->sh[i] == sh) return 1;\n"
+        "  return 0;\n"
+        "}\n\n"
         "static inline JSValue *q2_arg_buf(JSRegRun *f)\n"
         "{\n"
         "  return *(JSValue **)((unsigned char *)f +\n"

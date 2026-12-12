@@ -7176,11 +7176,11 @@ static int emit_typed_opcall(
   } else if (g_e_acc_recv[0] && dest_off(fn, in) >= 0) {
     /* a getter on a prototype, for any of the receiver shapes the site learned: called here, the result in the destination */
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
-               "    { static QJSAotGetPoly ga_%d; int ga_r_;\n"
+               "    { int ga_r_;\n"
                "      E_CAP(f, %d);\n"
                "      ga_r_ = qjs_aot_get_accessor(ctx, f, %s, %s, &ga_%d, fr, %d);\n"
                "      ip_ = ga_r_ > 0 ? code_ + %d : ga_r_ < 0 ? NULL : qjs_aot_step(code_ + %d, fr, f, ctx); }\n",
-            in->pc, in->pc, g_e_acc_recv, g_e_acc_atom, in->pc, dest_off(fn, in), in->next, in->pc);
+            in->pc, g_e_acc_recv, g_e_acc_atom, in->pc, dest_off(fn, in), in->next, in->pc);
   } else if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) {
     /* the rest array is not made here (see e_vrs_compute): its register holds UNINITIALIZED until something outside this body needs it */
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_ = code_ + %d;\n"
@@ -16871,6 +16871,7 @@ static int emit_typed_field_read(
       fprintf(f, "        } else {\n");
     }
     /* a name the receiver's shape and chain do not have: undefined (see Q2Abs) */
+    if (!g_e_fl && !g_e_inl && in->own == 0 && getenv("QJS_AOT_NOGETPOLY") == NULL) fprintf(f, "        static QJSAotGetPoly ga_%d;\n", in->pc);
     fprintf(
         f,
         "        static Q2Abs ab_%d;\n"
@@ -16887,8 +16888,12 @@ static int emit_typed_field_read(
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     /* A plain object whose chain the caches do not serve: the name read through the shapes,
        an absent one (`config.key` with no key) as undefined, with no op call. */
-    fprintf(f, "        } else if (qjs_aot_get_atom_plain(v%u, qjs_aot_ld_u32(%s + %d), &_f)) {\n",
-            (unsigned)rv, cx_, in->arg[2].off);
+    if (!g_e_fl && !g_e_inl && in->own == 0 && getenv("QJS_AOT_NOGETPOLY") == NULL)
+      fprintf(f, "        } else if (!q2_ga_hit(&ga_%d, v%u, q2_rt) && qjs_aot_get_atom_plain(v%u, qjs_aot_ld_u32(%s + %d), &_f)) {\n",
+              in->pc, (unsigned)rv, (unsigned)rv, cx_, in->arg[2].off);
+    else
+      fprintf(f, "        } else if (qjs_aot_get_atom_plain(v%u, qjs_aot_ld_u32(%s + %d), &_f)) {\n",
+              (unsigned)rv, cx_, in->arg[2].off);
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) {
       fprintf(f, "        } else if (gt_%d.slot >= 0 && qjs_aot_get_getter_fill(ctx, v%u, qjs_aot_ld_u32(%s + %d), &gt_%d, &_f)) {\n",
