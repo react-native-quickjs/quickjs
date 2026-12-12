@@ -5,7 +5,8 @@
  * from 1 to 80 on both sides, odd and even, operands whose top limb has its high bit set or clear, all-ones and power of
  * two patterns, divisors longer than the dividend, negative operands, and the quotient digits that need a correction
  * step (a divisor whose low words are all ones), operands longer than the word buffers and divisions whose work area is
- * longer than the stack block. Each result is checked by its identity and printed as a digest.
+ * longer than the stack block, a long operand with a short one and the errors of a division by zero. Each result is
+ * checked by its identity and printed as a digest.
  */
 var seed = 0x2545F4914F6CDD1Dn;
 function next() {
@@ -61,6 +62,16 @@ for (la = 0; la < big.length; la++)
     check(rnd(big[la]) * rnd(big[lb]) + rnd(big[lb] >> 1), rnd(big[lb]));
     check(-rnd(big[la]), rnd(big[lb] - 3));
   }
+/* a long bigint with a short one, both ways, and the errors of a division by zero and of a negative exponent */
+var lg = rnd(9), sh = [0n, 1n, -1n, 7n, -2147483648n, 2147483647n], errs = [];
+for (k = 0; k < sh.length; k++) {
+  var x = sh[k];
+  mix(lg - x); mix(x - lg); mix(lg * x); mix(x * lg); mix(x / lg); mix(x % lg); mix(lg ** 3n); mix(x ** 5n);
+  try { mix(lg / x); } catch (e) { errs.push(e.name); }
+  try { mix(lg % x); } catch (e) { errs.push(e.name); }
+  try { mix(x ** -lg); } catch (e) { errs.push(e.name); }
+}
+print(errs.join(","));
 print("ops " + ops + " bad " + bad + " hash " + hsh);
 print(String((rnd(40) * rnd(37)) % rnd(19)));
 print(String(((1n << 2048n) - 159n) / ((1n << 1024n) - 105n)));
