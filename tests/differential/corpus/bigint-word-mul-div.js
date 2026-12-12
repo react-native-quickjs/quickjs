@@ -4,7 +4,8 @@
  * divisor of an odd limb count is moved up one limb so its top word is normalized. The cases cover every limb count
  * from 1 to 80 on both sides, odd and even, operands whose top limb has its high bit set or clear, all-ones and power of
  * two patterns, divisors longer than the dividend, negative operands, and the quotient digits that need a correction
- * step (a divisor whose second word is all ones). Each result is checked by its identity and printed as a digest.
+ * step (a divisor whose low words are all ones), operands longer than the word buffers and divisions whose work area is
+ * longer than the stack block. Each result is checked by its identity and printed as a digest.
  */
 var seed = 0x2545F4914F6CDD1Dn;
 function next() {
@@ -53,6 +54,13 @@ for (k = 64; k <= 2600; k += 61) {
   check(ones * (ones >> 5n) + (d >> 1n), d);
   check((d << 64n) - 1n, d);
 }
+/* operands past the word buffers (more than 256 limbs) and divisions whose work area passes the stack block */
+var big = [200, 257, 300, 513, 700];
+for (la = 0; la < big.length; la++)
+  for (lb = 0; lb <= la; lb++) {
+    check(rnd(big[la]) * rnd(big[lb]) + rnd(big[lb] >> 1), rnd(big[lb]));
+    check(-rnd(big[la]), rnd(big[lb] - 3));
+  }
 print("ops " + ops + " bad " + bad + " hash " + hsh);
 print(String((rnd(40) * rnd(37)) % rnd(19)));
 print(String(((1n << 2048n) - 159n) / ((1n << 1024n) - 105n)));
