@@ -19710,25 +19710,53 @@ run_done:
       if (ok2 && adv != Q2_NO_VALUE) aoff = dr * 16;
       else adv = Q2_NO_VALUE;
     }
+    /* Up to four compiled callees: the one the callee value enters is called (a callback parameter given several closures). */
+    int dn = 0, dk[4];
     if (getenv("QJS_AOT_NOSPREADDIRECT") == NULL && aoff >= 0 && aoff / 16 < fn->nregs && adv < (Q2ValueId)t->nvalues &&
         (t->lb[adv] == E_LB_TAG || t->lb[adv] == E_LB_I32 || t->lb[adv] == E_LB_F64 || t->lb[adv] == E_LB_BOOL) &&
-        qjs_aot_prof_callees(fn->g->digest, ap->next, &xn, xh, xk, xhits) && xn == 1 && xk[0] == 1 && qjs_aot_unit_has(xh[0]) &&
-        qjs_aot_native_capable(xh[0]) && qjs_aot_prof_call_argc(fn->g->digest, ap->next, &amin, &amax) && amin == amax && amin >= np &&
-        amin <= 16 && amin >= qjs_aot_unit_argc(xh[0])) {
+        qjs_aot_prof_callees(fn->g->digest, ap->next, &xn, xh, xk, xhits) && xn >= 1 &&
+        qjs_aot_prof_call_argc(fn->g->digest, ap->next, &amin, &amax) && amin == amax && amin >= np && amin <= 16) {
+      int q;
+      for (q = 0; q < xn && q < 4; q++)
+        if (xk[q] == 1 && qjs_aot_unit_has(xh[q]) && qjs_aot_native_capable(xh[q]) && amin >= qjs_aot_unit_argc(xh[q]) &&
+            (q == 0 || getenv("QJS_AOT_NOSPREADPOLY") == NULL))
+          dk[dn++] = q;
+    }
+    if (dn > 0) {
+      int q;
       if (t->lb[adv] != E_LB_TAG && !e_def_dead(ap, adv)) e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, ap->next, cur, ap);
+      fprintf(f, "    { JSValue _o, sa_[%d]; int w_ = 0;\n", amin > 0 ? amin : 1);
+      for (q = 0; q < dn; q++)
+        fprintf(f,
+                "#ifdef Q2_NATIVE_%s\n"
+                "      if (!w_ && q2_call_entry_u(ctx, spa_%d[0], (const void *)aot_f_%s, 0u)) w_ = %d;\n"
+                "#endif\n",
+                xh[dk[q]], i2, xh[dk[q]], q + 1);
+      /* a rest array not made: its values are the frame's arguments from the rest's first on */
+      if (fwd)
+        fprintf(f, "      if (w_ && qjs_aot_spread_fill_rest(ctx, spa_%d, %d, f, %d, sa_, %d)) {\n", i2, np, g_e_vrs_first, amin);
+      else
+        fprintf(f, "      if (w_ && qjs_aot_spread_fill(ctx, spa_%d, %d, %d, sa_, %d)) {\n", i2, np, ns, amin);
       fprintf(f,
-              "#ifdef Q2_NATIVE_%s\n"
-              "    { JSValue _o, sa_[%d];\n"
-              "      if (q2_call_entry_u(ctx, spa_%d[0], (const void *)aot_f_%s, 0u) && qjs_aot_spread_fill(ctx, spa_%d, %d, %d, sa_, %d)) {\n"
               "        int k_;\n"
               "        E_CAP(f, %d);\n"
-              "        _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(spa_%d[0]), spa_%d[1], sa_, %d);\n"
+              "        switch (w_) {\n",
+              ap->next - 1);
+      for (q = 0; q < dn; q++)
+        fprintf(f,
+                "#ifdef Q2_NATIVE_%s\n"
+                "        case %d: _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(spa_%d[0]), spa_%d[1], sa_, %d); break;\n"
+                "#endif\n",
+                xh[dk[q]], q + 1, xh[dk[q]], i2, i2, amin);
+      fprintf(f,
+              "        default: __builtin_unreachable();\n"
+              "        }\n"
               "        for (k_ = 0; k_ < %d; k_++) JS_FreeValue(ctx, sa_[k_]);\n"
               "        if (__builtin_expect(JS_IsException(_o), 0)) return qjs_aot_throw_here(ctx, f, %d);\n",
-              xh[0], amin > 0 ? amin : 1, i2, xh[0], i2, np, ns, amin, ap->next - 1, xh[0], i2, i2, amin, amin, ap->pc);
+              amin, ap->pc);
       fputs(keep, f);
       e_builtin_call_tail(f, fn, ap, t, cur, adv, aoff);
-      fprintf(f, "      }\n    }\n#endif\n");
+      fprintf(f, "      }\n    }\n");
     }
   }
   {
