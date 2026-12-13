@@ -16803,23 +16803,23 @@ static int e_fl_trivial_getter(FILE *f, const Q2Func *fn, const Q2Insn *in, cons
    at every such read. The facts already treat the read as a safepoint (it is no miss-exit), so the call is made like the engine call of
    a nested call site: the live values rooted, the window published, a record for the backtrace. Emits `if (the getter ran) { result }
    else {` and returns 1 (the caller closes the brace after its miss), or 0 with nothing emitted. QJS_AOT_NOFLGETTER=1 turns it off. */
-static int e_fl_getter_arm(
-    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
-  const int pub = !g_e_inl || g_e_inl_r;
-  const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
-  const char *popr = g_e_inl ? "          if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
+/* The safepoint a frameless or inline body makes for an engine call it makes itself at instruction `in` (one that may run JavaScript or
+   allocate): every TAG value live there rooted in the body's root array (and `xroot`, when it is a value of its own), the range
+   published, and in an inline body a record for the backtrace, as at the engine call of a nested call site. `dv` is the result,
+   parked in *resslot when it is a TAG value something reads (-1 otherwise). Emits the roots, `JSValue _o; int _r;` and the record, and
+   returns 1; 0 with nothing emitted when the values do not fit the root array. The caller pops the record with e_fl_sp_pop. */
+static int e_fl_sp_begin(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, Q2ValueId xroot, Q2ValueId dv,
+                         int *resslot_out) {
   Q2ValueId spv[E_SPILL_MAX + 1];
   int nsp = 0, r, resslot = -1, dead, site_e;
   uint64_t *lb;
   char spl[1024], nrxe[64], rrset[96] = "";
   size_t sl = 0;
 
-  if (!pub || e_must_exit(fn, in) || !e_fl_getter_site(fn, in, site) || getenv("QJS_AOT_NOFLGETTER") != NULL) return 0;
-  if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
+  if (g_e_inl && !g_e_inl_r) return 0;
   dead = e_def_dead(in, dv);
   if (t->lb[dv] == E_LB_BOT && !dead) return 0;
   if (t->lb[dv] == E_LB_TAG && !dead && (resslot = e_spill_slot(dv)) < 0) return 0;
-  /* rooted: every TAG value live at the read (the receiver among them: the getter's `this` is borrowed from it) */
   lb = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
   if (lb == NULL) return 0;
   q2_live_before(fn, (int)(in - fn->insns), lb);
@@ -16833,13 +16833,14 @@ static int e_fl_getter_arm(
     spv[nsp++] = v;
   }
   free(lb);
-  /* the receiver, when it is not a register's current value (a value the read itself made live is not in the liveness set) */
-  {
+  /* a value the instruction itself reads is not in the liveness set when nothing reads it after */
+  if (xroot != Q2_NO_VALUE) {
     int q, have = 0;
-    for (q = 0; q < nsp; q++) if (spv[q] == rv) have = 1;
-    if (!have && rv < (Q2ValueId)t->nvalues && t->lb[rv] == E_LB_TAG && !(g_e_rooted != NULL && g_e_rooted[rv]) && !e_kimmortal((unsigned)rv)) {
-      if (e_spill_slot(rv) < 0) return 0;
-      spv[nsp++] = rv;
+    for (q = 0; q < nsp; q++) if (spv[q] == xroot) have = 1;
+    if (!have && xroot < (Q2ValueId)t->nvalues && t->lb[xroot] == E_LB_TAG && !(g_e_rooted != NULL && g_e_rooted[xroot]) &&
+        !e_kimmortal((unsigned)xroot)) {
+      if (e_spill_slot(xroot) < 0) return 0;
+      spv[nsp++] = xroot;
     }
   }
   /* ---- output ---- */
@@ -16867,7 +16868,7 @@ static int e_fl_getter_arm(
   }
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_BOT && !dead)
     e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
-  fprintf(f, "        static QJSAotGetPoly gp_%d;\n%s", in->pc, spl);
+  fprintf(f, "%s", spl);
   fprintf(f, "        JSValue _o; int _r;\n");
   if (g_e_inl)
     fprintf(f,
@@ -16878,6 +16879,26 @@ static int e_fl_getter_arm(
             "            E_FL_PUSH(ctx_in, ir_);\n"
             "        }\n",
             in->next - 1, rrset, in->next - 1, nrxe, g_e_inl_r ? "ra_x_ ? NULL : ra_" : "NULL");
+  *resslot_out = resslot;
+  return 1;
+}
+static const char *e_fl_sp_pop(void) { return g_e_inl ? "          if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : ""; }
+
+static int e_fl_getter_arm(
+    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
+  const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
+  const char *popr = e_fl_sp_pop();
+  int resslot = -1, dead;
+
+  if (e_must_exit(fn, in) || !e_fl_getter_site(fn, in, site) || getenv("QJS_AOT_NOFLGETTER") != NULL) return 0;
+  if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
+  dead = e_def_dead(in, dv);
+  /* rooted: every TAG value live at the read, the receiver among them (the getter's `this` is borrowed from it) */
+  fprintf(f, "        static QJSAotGetPoly gp_%d;\n", in->pc);
+  if (!e_fl_sp_begin(f, fn, in, t, cur, rv, dv, &resslot)) {
+    fprintf(f, "        (void)gp_%d;\n", in->pc);
+    return 0;
+  }
   /* The getter: a compiled function some `get` of the name runs is called directly (its inline body when it is a leaf), any other through
      the engine. QJS_AOT_NOGETTERDIRECT=1 calls every one through the engine. */
   fprintf(f,
@@ -16920,6 +16941,85 @@ static int e_fl_getter_arm(
   if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
   e_emit_group_recheck(f, fn, in, cur);
   fprintf(f, "        } else {\n");
+  return 1;
+}
+
+/* A closure a frameless or inline body makes with no frame (qjs_aot_closure_argv): each variable it captures is an argument of the
+   function or a closure variable of it; the function writes no captured argument (no put_arg of it, no arguments object, no eval);
+   and no closure the function makes writes a closure variable or makes a closure of its own, so no code writes a captured argument
+   once the closure exists and taking it by value is exact. QJS_AOT_NOFLCLOSURE=1 turns it off. */
+const JSAotGenFunc *qjs_aot_unit_func(const char hex[33]);
+int e_fl_closure_ok(const Q2Func *fn, const Q2Insn *in) {
+  static const uint8_t zero[16];
+  int j;
+  if (in->own != 0 || in->rop != ROP_make_closure || in->narg < 2 || in->ndef != 1 || fn->g == NULL || getenv("QJS_AOT_NOFLCLOSURE") != NULL)
+    return 0;
+  for (j = 0; j < fn->ninsns; j++) {
+    const Q2Insn *x = &fn->insns[j];
+    if (x->own != 0) continue;
+    if (x->rop == ROP_special_object || x->rop == ROP_eval || x->rop == ROP_apply_eval) return 0;
+    if (x->rop == ROP_make_closure) {
+      /* every closure of the function: its captures and its own code */
+      int cidx = x->narg >= 2 ? (int)x->arg[1].val : -1, s2, k;
+      char hx[33];
+      const JSAotGenFunc *cg;
+      Q2Func cf;
+      if (cidx < 0 || cidx >= fn->g->cpool_count || fn->g->cpool_fn == NULL || memcmp(fn->g->cpool_fn[cidx], zero, 16) == 0) return 0;
+      for (k = 0; k < 16; k++) snprintf(hx + 2 * k, 3, "%02x", fn->g->cpool_fn[cidx][k]);
+      cg = qjs_aot_unit_func(hx);
+      if (cg == NULL || (cg->closure_count > 0 && (cg->closure_type == NULL || cg->closure_idx == NULL))) return 0;
+      for (s2 = 0; s2 < cg->closure_count; s2++) {
+        int q;
+        if (cg->closure_type[s2] == 2) continue;
+        if (cg->closure_type[s2] != 1) return 0;
+        for (q = 0; q < fn->ninsns; q++)
+          if (fn->insns[q].own == 0 && (fn->insns[q].rop == ROP_put_arg || fn->insns[q].rop == ROP_put_arg_xfer) && fn->insns[q].narg >= 1 &&
+              (int)fn->insns[q].arg[0].val == (int)cg->closure_idx[s2])
+            return 0;
+      }
+      if (q2_build(cg, &cf) < 0) { q2_free(&cf); return 0; }
+      for (k = 0; k < cf.ninsns; k++)
+        if (cf.insns[k].op == Q2_OP_PUT_VAR_REF || cf.insns[k].rop == ROP_make_closure || cf.insns[k].rop == ROP_eval ||
+            cf.insns[k].rop == ROP_apply_eval)
+          break;
+      q2_free(&cf);
+      if (k < cf.ninsns) return 0;
+    }
+  }
+  return 1;
+}
+
+static int emit_fl_make_closure(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
+  const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
+  Q2ValueId dv;
+  int dreg, off = dest_off(fn, in), resslot = -1, dead;
+
+  if (!e_fl_closure_ok(fn, in) || t == NULL || cur == NULL || off < 0) {
+    e_fl_block("a closure that captures by reference", in);
+    return 0;
+  }
+  dv = in->def[0];
+  dreg = off / 16;
+  if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
+  dead = e_def_dead(in, dv);
+  e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+  fprintf(f, "    {\n");
+  if (!e_fl_sp_begin(f, fn, in, t, cur, Q2_NO_VALUE, dv, &resslot)) {
+    e_fl_block("too many values live across a closure", in);
+    return 0;
+  }
+  fprintf(f,
+          "        _r = qjs_aot_closure_argv(ctx, co, %u, q2_arg_buf(f), argc, &_o);\n%s"
+          "        if (__builtin_expect(_r < 0, 0)) %s\n"
+          "        if (__builtin_expect(_r > 0, 0)) E_GOTO(vx, %d);\n"
+          "        _r = 1;\n",
+          (unsigned)in->arg[1].val, e_fl_sp_pop(), excret, in->pc);
+  g_e_inl_dirty = 1;
+  e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
+  if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
+  e_emit_group_recheck(f, fn, in, cur);
+  fprintf(f, "    }\n");
+  cur[dreg] = dv;
   return 1;
 }
 
@@ -20230,6 +20330,7 @@ static int e_dispatch_rop(
     case ROP_make_closure:
     case ROP_object_fill:
     case ROP_apply_arguments:
+      if ((g_e_inl || g_e_fl) && in->rop == ROP_make_closure) return emit_fl_make_closure(f, fn, in, t, cur);
       if ((g_e_inl || g_e_fl) && e_vargs_slot(fn) >= 0) return emit_inl_nested_call(f, fn, in, t, cur, hex);
       return emit_alloc_op(f, fn, in, t, cur, have_types, hex, fi, b);
     case ROP_apply:
@@ -23200,7 +23301,7 @@ static const char *e_fl_prefilter(const Q2Func *fn) {
   for (i = 0; i < fn->ninsns && !has_calls; i++) {
     uint16_t rp = fn->insns[i].rop;
     if (rp == ROP_new_object || rp == ROP_object_template || rp == ROP_array_from ||
-        rp == ROP_object_fill)
+        rp == ROP_object_fill || rp == ROP_make_closure)
       has_calls = 1;
   }
   if (has_calls) {
@@ -23215,6 +23316,7 @@ static const char *e_fl_prefilter(const Q2Func *fn) {
     size_t k;
     e_rop_name(fn->insns[i].rop, nm, sizeof(nm));
     if (fn->insns[i].rop == ROP_special_object && fn->insns[i].narg >= 2 && fn->insns[i].arg[1].val == 8) continue;
+    if (fn->insns[i].rop == ROP_make_closure && e_fl_closure_ok(fn, &fn->insns[i])) continue;
     for (k = 0; k < sizeof(names) / sizeof(names[0]); k++)
       if (strcmp(nm, names[k]) == 0) {
         static char buf[96];
@@ -23461,6 +23563,10 @@ static int e_emit_inline_body_v(
     }
     if (in->rop == ROP_apply_arguments && e_vargs_slot(fn) >= 0 && getenv("QJS_AOT_NOAPPLYARGS") == NULL) {
       ncalls++; /* the call it forwards to runs through the engine */
+      continue;
+    }
+    if (in->rop == ROP_make_closure && e_fl_closure_ok(fn, in)) {
+      ncalls++; /* it allocates: a safepoint, with the roots published as at a call */
       continue;
     }
     if (e_is_call_family(in->rop) && in->rop != ROP_call &&
