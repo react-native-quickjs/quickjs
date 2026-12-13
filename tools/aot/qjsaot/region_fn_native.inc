@@ -95,6 +95,22 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
   if (rd < 0 || rd >= at) return rg_fail(c, "pc %d: .%s: the method read is not before the call", call->pc, method);
   for (k = rd + 1; k < at; k++)
     if (rg_nat_between(c, I, k)) return rg_fail(c, "pc %d: .%s: code that can run sits between the method read and the call (pc %d)", call->pc, method, I->q.insns[k].pc);
+  if (fast != NULL && call->win_n == 1 && rg_prof_on() && getenv("QJS_AOT_REGION_NOSTRINTR") == NULL) {
+    /* `s.charCodeAt(i)` / `s.charAt(i)`: the engine's builtin, bound once at init (String.prototype's own property, with the facts of the chain from a string),
+       read in place from a flat string; any other receiver or index leaves before anything ran. No code runs, nothing is owned */
+    c->strintr |= strcmp(method, "charCodeAt") == 0 ? 1u : 2u;
+    rg_noeff_add(c, I->id, call->pc);
+    if (c->emit) {
+      char xr_[32], rv_[48];
+      snprintf(rv_, sizeof(rv_), "%sv%d", I->pfx, recv_val);
+      rg_xlabel(c, rg_xit_x(c, ii, exit_pc), call->pc, "str-intr", xr_, sizeof(xr_));
+      fprintf(o, "    { /* .%s() at pc %d: the builtin, in place */\n", method, call->pc);
+      fprintf(o, "      JSValue o_; if (__builtin_expect(!q2_intr_str(ctx, %s, %s, q2_numv(%sv%u), &o_), 0)) goto %s;\n      %s = o_; }\n", fast, rv_, I->pfx, (unsigned)call->win_val[0], xr_, resvar);
+      reg = I->q.values[call->def[0]].reg;
+      if (I->cur != NULL && reg >= 0 && reg < 256) snprintf(I->cur[reg], 40, "%s", resvar);
+    }
+    return 1;
+  }
   held_ = (I->ploop || I->curloop) && rg_carried_up(c, ii, (int)call->def[0]);
   ki = rg_cons(c, I->id, call->pc);
   if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", call->pc);

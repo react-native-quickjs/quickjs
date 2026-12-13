@@ -108,6 +108,7 @@
                     rg_hexof(ptg_[0], ih_);
                     fprintf(o, "#ifdef Q2_NATIVE_%s\n        if (__builtin_expect(!q2_call_entry(%sv%d, (const void *)aot_f_%s), 0)) goto %s;\n#else\n        goto %s;\n#endif\n", ih_, I->pfx, u0, ih_, xl, xl);
                   }
+                  rg_noeff_add(c, I->id, in->pc);   /* the call itself runs nothing the region does not see */
                   if (c->emit) fprintf(o, "    { /* %s() inlined at pc %d */\n", pg_[0], in->pc);
                   if (!rg_walk_inst(c, ci_, rootcur, root)) return 0;
                   if (c->emit) { rg_res_get(o, I, dv, NULL, J_); fprintf(o, "    }\n"); }

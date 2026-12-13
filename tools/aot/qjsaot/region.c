@@ -240,7 +240,15 @@ typedef struct RCtx {
   /* T13, the per-site profile-set dispatch: the shapes (class table index, ordered field list) the dispatches test against, built at init (rk_dx_); the shape-test CSE: the variable (rgd_N) that
      holds the matched shape of a value, valid while dsx_ep is the epoch it was made in (an op that may add or delete a field, and every block start, moves the epoch on) */
   struct RDsh { int k, nn; char names[QJS_AOT_SITE_MAXF][40]; char dg[33]; } dsh[48]; int ndsh;
-  unsigned dsx_ep; struct { int inst, base; unsigned ep; int var; } dsx[96]; int ndsx; int ndx; int npbl;
+  unsigned dsx_ep; struct { int inst, base; unsigned ep; int var, blk; } dsx[96]; int ndsx; int ndx; int npbl;
+  unsigned strintr;   /* the string builtins read in place (1 charCodeAt, 2 charAt): bound at init */
+  /* the run-time memo of region-stable receivers: rggen_ moves at every op that may change a shape or run code the region cannot see; a receiver's matched
+     dispatch shape (rgdt_, by class), a field of the root's `this` the region never stores (rgmf_) and a method arm (rgpg_) are reused while it has not moved
+     and the object is the one they were made for */
+  struct { char nm[40]; int cls; } ral[256]; int nral; int nrcls;
+  struct { char name[40]; } rfm[64]; int nrfm;
+  struct { int inst, pc; } nef[256]; int nnef;
+  int npmm;
   unsigned lent;   /* the parameters of the root that it only reads, so a caller may lend its stack objects to them (rg_lent_mask) */
   /* F21: the root arguments whose value a trusted fixed-slot access depends on, tested once at the entry (an object of one of the classes the accesses assume), and the accesses
      refused trust because their receiver is neither made by the region nor tied to such an argument (the dominance check, QJS_AOT_REGION_DOMCHECK) */
@@ -2009,14 +2017,121 @@ static int rg_shape_neutral_(int rop) {
   }
   return rop == ROP_get_field_chain || rop == ROP_get_field_chain_own || rop == ROP_get_field_own || rop == ROP_get_field2_own || rop == ROP_get_this_field || rop == ROP_get_this_field2;
 }
+/* Whether an op the region emits runs no JavaScript and changes no object's property set, whatever its frame state rules: the region's arithmetic works on numbers
+   (or concatenates strings) and leaves on any other operand, a var-ref read leaves on an uninitialised binding. The memo of region-stable receivers stays valid */
+static int rg_gen_neutral(int rop) {
+  if (rg_shape_neutral_(rop)) return 1;
+  switch (rop) {
+    case ROP_move_s: case ROP_load_i8_s: case ROP_get_var_ref:
+    case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_neg: case ROP_inc: case ROP_dec: case ROP_not:
+    case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_strict_eq: case ROP_strict_neq:
+      return 1;
+    default:
+      return 0;
+  }
+}
+static int rg_rmemo_on(void) {
+  static int off = -1;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NORMEMO") != NULL;
+  return !off && rg_trust_on() && rg_prof_on();
+}
+/* the memo class of a receiver's C text: 0 for the root's `this` and its copies, 1 + k for the value of field memo k; -1 for any other value */
+static int rg_ral_cls(const RCtx *c, const char *val) {
+  int i;
+  if (strcmp(val, "f_this") == 0) return 0;
+  for (i = 0; i < c->nral; i++) if (strcmp(c->ral[i].nm, val) == 0) return c->ral[i].cls;
+  return -1;
+}
+static void rg_ral_add(RCtx *c, const char *val, int cls) {
+  if (cls < 0 || rg_ral_cls(c, val) >= 0 || c->nral >= 256 || strlen(val) >= 40) return;
+  snprintf(c->ral[c->nral].nm, 40, "%s", val);
+  c->ral[c->nral++].cls = cls;
+  if (cls + 1 > c->nrcls) c->nrcls = cls + 1;
+}
+/* a call that runs no code the region cannot see (expanded in place, or a builtin read in place): not an effect itself */
+static void rg_noeff_add(RCtx *c, int inst, int pc) {
+  int i;
+  for (i = 0; i < c->nnef; i++) if (c->nef[i].inst == inst && c->nef[i].pc == pc) return;
+  if (c->nnef < 256) { c->nef[c->nnef].inst = inst; c->nef[c->nnef].pc = pc; c->nnef++; }
+}
+static int rg_noeff_has(const RCtx *c, int inst, int pc) {
+  int i;
+  for (i = 0; i < c->nnef; i++) if (c->nef[i].inst == inst && c->nef[i].pc == pc) return 1;
+  return 0;
+}
+/* a copy of `self` is the same receiver as `self` */
+static void rg_self_alias(RCtx *c, RInst *I, int dv) {
+  char al_[40];
+  if (!c->emit || dv < 0) return;
+  snprintf(al_, sizeof(al_), "%sv%d", I->pfx, dv);
+  rg_ral_add(c, al_, rg_ral_cls(c, I->self));
+}
+static int rg_dominates(RInst *I, int a, int b);
+static int rg_blkcse_on(const RInst *I) {
+  static int off = -1;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NOBLKCSE") != NULL;
+  return !off && I->g != NULL && I->g->ctl_count == 0;
+}
+/* Whether a shape test made in block a of I still names the object's shape in block b, when no effect was emitted between the two: a dominates b, and every path
+   from a to b that does not pass a again goes forward in block order. The blocks of such paths are emitted between a and b (blocks are emitted in index order),
+   so an effect on any of them moved the stretch epoch. */
+static int rg_cse_ok(RInst *I, int a, int b) {
+  const Q2Func *fn = &I->q;
+  uint8_t in_s[128];
+  int st[128], ns = 0, u, k, v;
+  if (a == b) return 1;
+  if (a < 0 || b < 0 || a >= 128 || b >= 128 || a >= fn->nblocks || b >= fn->nblocks || !rg_dominates(I, a, b)) return 0;
+  memset(in_s, 0, sizeof(in_s));
+  /* the blocks that reach b without passing a */
+  in_s[b] = 1; st[ns++] = b;
+  while (ns > 0) {
+    u = st[--ns];
+    for (k = 0; k < fn->blocks[u].npreds; k++) {
+      v = fn->blocks[u].preds[k];
+      if (v < 0 || v >= 128 || v >= fn->nblocks || v == a || in_s[v]) continue;
+      in_s[v] = 1; st[ns++] = v;
+    }
+  }
+  /* no edge among them (or out of a into them) goes back */
+  for (u = 0; u < fn->nblocks && u < 128; u++) {
+    if (!in_s[u] && u != a) continue;
+    for (k = 0; k < fn->blocks[u].nsucc && k < 2; k++) {
+      v = fn->blocks[u].succ_block[k];
+      if (v < 0 || v >= 128 || !in_s[v]) continue;
+      if (v <= u) return 0;
+    }
+  }
+  return 1;
+}
 /* Emit statements (in a block of the caller's) that leave the slot offset of the accessed field in `off_` for the object `val`: from the matched shape of an earlier test of the same object
    when the stretch is the same, else by comparing the shape with the site's shapes. Any other object leaves through `xl`. */
 static void rg_disp_off(RCtx *c, RInst *I, const char *val, int base, const RDisp *d, const char *xl) {
   FILE *o = c->o;
-  int j, e = -1, var;
+  int j, e = -1, var, rc_ = rg_rmemo_on() ? rg_ral_cls(c, val) : -1;
+  if (rc_ >= 0) {
+    /* a region-stable receiver: its shape is tested once per generation (and object), the match kept in rgdt_ */
+    int pb_ = 0, lb_ = c->npbl++;
+    if (rc_ + 1 > c->nrcls) c->nrcls = rc_ + 1;
+    for (j = 0; j < d->n; j++) if (c->dsh[d->sh[j]].k == RG_KPROF) pb_ = 1;
+    fprintf(o, "        uint32_t off_;\n        if (__builtin_expect(rgdtg_%d != rggen_ || rgdto_%d != JS_VALUE_GET_PTR(%s) || JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) {\n", rc_, rc_, val, val);
+    fprintf(o, "          const void *sh_;\n          if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n", val, xl);
+    fprintf(o, "          sh_ = *(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n", val);
+    if (pb_) fprintf(o, "          rgpb_%d:;\n", lb_);
+    fprintf(o, "          ");
+    for (j = 0; j < d->n; j++) fprintf(o, "if (sh_ == rk_dx_%s[%d]) rgdt_%d = %d; else ", c->hex, d->sh[j], rc_, d->sh[j]);
+    if (pb_) {
+      fprintf(o, "{ if (__builtin_expect(rk_pb_%s(ctx, sh_, (const int8_t[4]){", c->hex);
+      for (j = 0; j < 4; j++) fprintf(o, "%s%d", j ? ", " : "", j < d->n && c->dsh[d->sh[j]].k == RG_KPROF ? d->sh[j] : -1);
+      fprintf(o, "}), 0)) goto rgpb_%d; goto %s; }\n", lb_, xl);
+    } else fprintf(o, "goto %s;\n", xl);
+    fprintf(o, "          rgdtg_%d = rggen_; rgdto_%d = JS_VALUE_GET_PTR(%s);\n        }\n        ", rc_, rc_, val);
+    for (j = 0; j < d->n; j++) fprintf(o, d->slot[j] < 0 ? "if (rgdt_%d == %d) off_ = 0xffffffffu; else " : "if (rgdt_%d == %d) off_ = %du * QJS_AOT_SIZEOF_JSPROPERTY; else ", rc_, d->sh[j], d->slot[j] < 0 ? 0 : d->slot[j]);
+    fprintf(o, "goto %s;\n", xl);
+    return;
+  }
   for (j = 0; j < c->ndsx; j++) if (c->dsx[j].inst == I->id && c->dsx[j].base == base) { e = j; break; }
   fprintf(o, "        uint32_t off_;\n");
-  if (e >= 0 && c->dsx[e].ep == c->dsx_ep) {
+  if (e >= 0 && c->dsx[e].ep == c->dsx_ep && (c->dsx[e].blk == I->curb || (rg_blkcse_on(I) && rg_cse_ok(I, c->dsx[e].blk, I->curb)))) {
     var = c->dsx[e].var;
     fprintf(o, "        ");
     for (j = 0; j < d->n; j++) fprintf(o, d->slot[j] < 0 ? "if (rgd_%d == %d) off_ = 0xffffffffu; else " : "if (rgd_%d == %d) off_ = %du * QJS_AOT_SIZEOF_JSPROPERTY; else ", var, d->sh[j], d->slot[j] < 0 ? 0 : d->slot[j]);
@@ -2028,7 +2143,7 @@ static void rg_disp_off(RCtx *c, RInst *I, const char *val, int base, const RDis
     var = c->ndx++;
     if (c->ndsx < 96) { e = c->ndsx++; c->dsx[e].inst = I->id; c->dsx[e].base = base; c->dsx[e].var = var; }
   }
-  if (e >= 0) c->dsx[e].ep = c->dsx_ep;
+  if (e >= 0) { c->dsx[e].ep = c->dsx_ep; c->dsx[e].blk = I->curb; }
   fprintf(o, "        const void *sh_;\n        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n", val, xl);
   fprintf(o, "        sh_ = *(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n", val);
   {
@@ -2049,12 +2164,25 @@ static void rg_disp_off(RCtx *c, RInst *I, const char *val, int base, const RDis
   }
 }
 /* a read of the field at the dispatched slot */
-static void rg_disp_read(RCtx *c, RInst *I, const Q2Insn *in, int ii, int xpc, const char *val, int base, const char *dst, const RDisp *d) {
+static void rg_disp_read(RCtx *c, RInst *I, const Q2Insn *in, int ii, int xpc, const char *val, int base, const char *dst, const RDisp *d, const char *name) {
   char xd[32];
   int xi;
   if (!c->emit) return;
   xi = rg_xit(c, ii, xpc);
   rg_xlabel(c, xi, in->pc, "disp-miss", xd, sizeof(xd));
+  if (rg_rmemo_on() && name != NULL && d->dcp == -1 && rg_ral_cls(c, val) == 0 && !rg_mut(c, name) && strlen(name) < 40) {
+    /* a field of the root's `this` the region never stores: read once per generation */
+    int k_;
+    for (k_ = 0; k_ < c->nrfm && strcmp(c->rfm[k_].name, name) != 0; k_++) {}
+    if (k_ == c->nrfm && c->nrfm < 64) snprintf(c->rfm[c->nrfm++].name, 40, "%s", name);
+    if (k_ < c->nrfm) {
+      fprintf(c->o, "        if (__builtin_expect(rgmfg_%d != rggen_ || rgmfo_%d != JS_VALUE_GET_PTR(%s), 0)) {\n", k_, k_, val);
+      rg_disp_off(c, I, val, base, d, xd);
+      fprintf(c->o, "        rgmf_%d = *q2_slotp(%s, off_); rgmfg_%d = rggen_; rgmfo_%d = JS_VALUE_GET_PTR(%s);\n        }\n        %s = rgmf_%d;\n", k_, val, k_, k_, val, dst, k_);
+      rg_ral_add(c, dst, 1 + k_);
+      return;
+    }
+  }
   fprintf(c->o, "        {\n");
   rg_disp_off(c, I, val, base, d, xd);
   if (d->dcp == -2) { fprintf(c->o, "        %s = off_ == 0xffffffffu ? JS_UNDEFINED : *q2_slotp(%s, off_);\n        }\n", dst, val); return; }
@@ -3630,6 +3758,12 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     J->ploop = I->ploop || I->curloop;
     if (!J->ool && J->depth > 14) return rg_fail(c, "inlining deeper than 14 (the exit chain holds 16 frames)");
   }
+  if (!c->emit) {
+    /* every arm expanded in place: the call op is no effect of its own (the arms' ops are judged one by one) */
+    int ab_ = c->nin - nt, all_ = 1;
+    for (t = 0; t < nt; t++) if (c->in[ab_ + t]->ool) all_ = 0;
+    if (all_ && nt > 0) rg_noeff_add(c, I->id, call->pc);
+  }
   /* In the second pass the instances created above are the ones the first pass made, in the same order, so index them from the first of this call. */
   if (c->emit) {
     int base = c->nin - nt;
@@ -3689,6 +3823,12 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
           char eq_[900], sx_[160];
           snprintf(sx_, sizeof(sx_), "*(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE)", val);
           rg_arm_eq(c, gi, 0, sx_, eq_, sizeof(eq_));
+          if (G->pmeth && rg_rmemo_on() && rg_ral_cls(c, val) >= 0) {
+            /* a region-stable receiver: the arm is found once per generation (and object) */
+            int m_ = c->npmm++;
+            fprintf(o, "      if (__builtin_expect(rgpg_%d != rggen_ || rgpo_%d != JS_VALUE_GET_PTR(%s) || JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) { if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || !(%s), 0)) goto %s; rgpg_%d = rggen_; rgpo_%d = JS_VALUE_GET_PTR(%s); }\n",
+                    m_, m_, val, val, val, eq_, xl2, m_, m_, val);
+          } else
           fprintf(o, "      if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || !(%s), 0)) goto %s;\n", val, eq_, xl2);
         }
         fprintf(o, "      switch (0) {\n");
@@ -3929,7 +4069,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
     /* a loop inside an inlined function is a loop of the region like the root's: the blocks are labelled per instance, the values are locals of the function, and
        its back edges poll (below) with the instance's frame state, the chain of frames materialised at the poll exit */
     if (c->emit) fprintf(o, "        %sB%d: (void)0;\n", I->pfx, b);
-    c->dsx_ep++;   /* a block start ends the stretch of a shape test (T13) */
+    if (!rg_blkcse_on(I)) c->dsx_ep++;   /* a block start ends the stretch of a shape test (T13), unless the test's block dominates (rg_cse_ok) */
     I->curb = b;
     if (b >= 128) return rg_fail(c, "too many blocks");
     I->curloop = rg_in_loop(fn, b);
@@ -3999,8 +4139,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       if (in->rop == ROP_put_field || in->rop == ROP_put_field_xfer) {
         RDisp wd_; char wn_[40]; int keep_ = 0;
         if (!I->fresh && rg_atom(in, wn_, sizeof(wn_))) { g_disp_quiet = 1; keep_ = rg_disp_plan(c, I, in, wn_, 0, 1, &wd_); g_disp_quiet = 0; }
-        if (!keep_) c->dsx_ep++;
-      } else if (!rg_neutral_in(is_root, in->rop)) c->dsx_ep++;
+        if (!keep_) { c->dsx_ep++; if (c->emit && rg_rmemo_on()) fprintf(o, "        rggen_++;   /* put_field */\n"); }
+      } else if (!rg_neutral_in(is_root, in->rop)) {
+        c->dsx_ep++;
+        if (c->emit && rg_rmemo_on() && !rg_gen_neutral(in->rop) && !((in->rop == ROP_call_method || in->rop == ROP_call) && rg_noeff_has(c, I->id, in->pc))) { char rn_[48]; e_rop_name((uint16_t)in->rop, rn_, sizeof(rn_)); fprintf(o, "        rggen_++;   /* %s */\n", rn_); }
+      }
       if (c->emit && !rg_neutral_in(is_root, in->rop)) {
         const char *ce_ = getenv("QJS_AOT_REGION_EPCENSUS");
         int eff_ = 1;
@@ -4270,6 +4413,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         case ROP_load_this:
           if (dv < 0) return rg_fail(c, "pc %d: load_this", in->pc);
           if (c->emit) fprintf(o, "        %sv%d = %s;\n", I->pfx, dv, I->self);
+          rg_self_alias(c, I, dv);
           if (c->emit && (is_root || rg_inv_has(c, I->self))) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv); rg_inv_add(c, tmp_); rg_orig_set(c, tmp_, rg_orig(c, I->self)); }
           break;
         case ROP_get_arg: case ROP_get_arg2: {
@@ -4322,7 +4466,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               I->mpc[dv] = in->pc;
               I->pend_end = call_idx + 1; I->pend_pc = I->mpc[dv];
               if (!rg_pend_push(I, fn, idx, dv, call_idx, nm, in->pc, dv2, I->self)) return rg_fail(c, "pc %d: too many pending method reads", in->pc);
-              if (c->emit) fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self);
+              if (c->emit) fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self); rg_self_alias(c, I, dv2);
               pair_read = 1;
               if (I->cur != NULL) {
                 int tr = fn->values[dv2].reg;
@@ -4343,9 +4487,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (rg_disp_plan(c, I, in, nm, 0, 0, &td_)) {
               if (c->emit) {
                 char dst_[40];
-                fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self);
+                fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self); rg_self_alias(c, I, dv2);
                 snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv);
-                rg_disp_read(c, I, in, ii, xpc, I->self, RG_BASE_THIS, dst_, &td_);
+                rg_disp_read(c, I, in, ii, xpc, I->self, RG_BASE_THIS, dst_, &td_, nm);
               }
               break;
             }
@@ -4361,7 +4505,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               char to_[64];
               int tr_ = rg_trust_field(I, in, 0, to_, sizeof(to_));
               if (I->owner_g < 0) { fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self); if (!tr_) rg_lookup(c, gq, I->self, xl, "        "); }
-              else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self);
+              else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self); rg_self_alias(c, I, dv2);
               if (tr_) { rg_verify(c, I, in, 0, I->self, nm, to_, xl); rg_inv_read(c, I, o, dv, I->self, to_, nm); }
               else fprintf(o, "        %sv%d = *q2_slotp(%s, rg_off_%s_%d[gix_%d][%d]);\n", I->pfx, dv, I->self, c->hex, gq, gq, qq);
               if (rg_inv_has(c, I->self)) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv2); rg_inv_add(c, tmp_); rg_orig_set(c, tmp_, rg_orig(c, I->self)); }
@@ -4416,7 +4560,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             char val_[40], dst_[40];
             snprintf(val_, sizeof(val_), "%sv%d", I->pfx, u0);
             snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv);
-            rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)u0), dst_, &d1_);
+            rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)u0), dst_, &d1_, n1);
           } else if (!c->emit) {
             if (!rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, n1, 0, 0, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, n1);
           } else {
@@ -4455,7 +4599,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               char val_[40], dst_[40];
               snprintf(val_, sizeof(val_), "%sv%d", I->pfx, dv);
               snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv2);
-              rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)dv), dst_, &d2_);
+              rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)dv), dst_, &d2_, n2);
             } else if (!c->emit) {
               if (!rg_trust_field_n(I, in, 0, n2, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, dv, n2, 0, 0, 0)) return rg_fail(c, "pc %d: .%s requirements", in->pc, n2);
             } else {
@@ -4570,7 +4714,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               char val_[40], dst_[40];
               snprintf(val_, sizeof(val_), "%sv%d", I->pfx, u0);
               snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv);
-              rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)u0), dst_, &dd_);
+              rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)u0), dst_, &dd_, nm);
               break;
             }
           }
@@ -6008,6 +6152,15 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "    if (ok_) rg_p%c_%s = fv; JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, ar_);\n    if (!ok_)", w ? 'p' : 'f', h); RG_FAIL_("array builtin");
       fprintf(o, "  }\n");
     }
+  }
+  /* the string builtins read in place: own data properties of String.prototype, the engine's, with the facts on the chain from a string */
+  for (q = 0; q < 2; q++) {
+    const char *sn_ = q == 0 ? "charCodeAt" : "charAt", *si_ = q == 0 ? "QJS_AOT_INTR_STR_CHARCODEAT" : "QJS_AOT_INTR_STR_CHARAT";
+    if (!(c->strintr & (1u << q))) continue;
+    fprintf(o, "  { JSValue s_ = JS_NewString(ctx, \"a\"), pr_ = JS_IsException(s_) ? JS_UNDEFINED : JS_GetPrototype(ctx, s_); fv = JS_UNDEFINED;\n");
+    fprintf(o, "    int ok_ = JS_IsObject(pr_) && rg_dat_%s(ctx, pr_, \"%s\", &fv) && q2_is_intr(fv, %s, 0) && rg_fx_%s(ctx, s_, \"%s\", fv);\n", h, sn_, si_, h, sn_);
+    fprintf(o, "    JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, s_);\n    if (!ok_)"); RG_FAIL_("string builtin");
+    fprintf(o, "  }\n");
   }
   /* the array builtins whose loop the region runs: each is an own data property of the array prototype, the engine's, with the facts on the chain from a fresh array */
   for (q = 0; q < RG_NCBMETH; q++) {
@@ -8524,6 +8677,10 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       fwrite(buf, 1, pre_, f);
       for (k_ = 0; k_ < c->ncp; k_++) if (!c->cpk[k_] && rg_f64_on() && getenv("QJS_AOT_REGION_NOCPLOCAL") == NULL) fprintf(f, "    JSValue rgq_%d = rgp_%s[%d]; (void)rgq_%d;\n", k_, hex, k_, k_);
       fprintf(f, "    uint32_t rgag_ = 1; (void)rgag_;\n");
+      fprintf(f, "    uint32_t rggen_ = 1; (void)rggen_;\n");
+      for (k_ = 0; k_ < c->nrcls; k_++) fprintf(f, "    int rgdt_%d = -1; uint32_t rgdtg_%d = 0; const void *rgdto_%d = NULL; (void)rgdt_%d; (void)rgdtg_%d; (void)rgdto_%d;\n", k_, k_, k_, k_, k_, k_);
+      for (k_ = 0; k_ < c->nrfm; k_++) fprintf(f, "    JSValue rgmf_%d = JS_UNDEFINED; uint32_t rgmfg_%d = 0; const void *rgmfo_%d = NULL; (void)rgmf_%d; (void)rgmfg_%d; (void)rgmfo_%d;\n", k_, k_, k_, k_, k_, k_);
+      for (k_ = 0; k_ < c->npmm; k_++) fprintf(f, "    uint32_t rgpg_%d = 0; const void *rgpo_%d = NULL; (void)rgpg_%d; (void)rgpo_%d;\n", k_, k_, k_, k_);
       for (k_ = 0; k_ < c->nmemo; k_++)
         fprintf(f, "    JSValue rgm_%d; JSValue *rgma_%d; uint32_t rgmc_%d; uint8_t rgmv_%d = 0; uint32_t rgmg_%d = 0; (void)rgm_%d; (void)rgma_%d; (void)rgmc_%d; (void)rgmg_%d;\n", k_, k_, k_, k_, k_, k_, k_, k_, k_);
       for (k_ = 0; k_ < c->ndx; k_++) fprintf(f, "    int rgd_%d = -1; (void)rgd_%d;\n", k_, k_);
