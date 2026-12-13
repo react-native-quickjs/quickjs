@@ -3282,15 +3282,27 @@ static int e_lmt_site(const Q2Insn *in, int fvlb) {
 }
 int qjs_aot_prof_store_uncached(const uint8_t dg[16], int site, int pc);
 int qjs_aot_prof_site(const uint8_t dg[16], int site, int *nshapes, uint64_t shapes[4]);
+/* A frameless or inline read at a site whose receivers have many shapes that all keep the field at one index: the slot, for a read by
+   position (qjs_aot_slot_atom_hit) before the site's cells. 0 when the site is not one. QJS_AOT_NOFLATOMSLOT=1 turns it off. */
+static int e_fl_atom_slot(const Q2Func *fn, const Q2Insn *in, int site, int *slot) {
+  int osite;
+  const uint8_t *dg;
+  if (!(g_e_fl || g_e_inl) || in->own != 0 || in->narg < 3 || in->arg[2].kind != 'a' || in->arg[2].off < 0 ||
+      getenv("QJS_AOT_NOFLATOMSLOT") != NULL)
+    return 0;
+  dg = e_site_dg(fn, site, &osite);
+  return dg != NULL && qjs_aot_prof_site_atom_slot(dg, osite, slot);
+}
 static int e_fl_site_ok(const Q2Func *fn, const Q2Insn *in, int site) {
   if (!g_e_fl) return 1;
   {
-    int osite;
+    int osite, aslot;
     const uint8_t *dg = e_site_dg(fn, site, &osite);
     int nsh = 0;
     uint64_t sh4[4];
-    /* A site that saw more shapes than the profile keeps would miss on most executions, and a frameless body leaves at a miss. */
-    if (qjs_aot_prof_site(dg, osite, &nsh, sh4) && nsh > 4) {
+    /* A site that saw more shapes than the profile keeps would miss on most executions, and a frameless body leaves at a miss; one
+       read by position does not miss. */
+    if (qjs_aot_prof_site(dg, osite, &nsh, sh4) && nsh > 4 && !e_fl_atom_slot(fn, in, site, &aslot)) {
       e_fl_block("a read site that saw more shapes than the profile keeps", in);
       return 0;
     }
@@ -14689,7 +14701,16 @@ static int emit_typed_this_field(
         "      v%u = _t;\n"
         "      AOT_SET_B(ctx, fr, %d, _t);\n",
         in->pc, (unsigned)rv, rreg * 16);
-    e_fprint_hit(f, fn, "      ", "_t", site, "&_v", NULL);
+    {
+      int aslot;
+      if (e_fl_atom_slot(fn, in, site, &aslot))
+        fprintf(f,
+                "      if (__builtin_expect(!Q2_FORCE_MISS && (qjs_aot_slot_atom_hit(_t, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_v) ||\n"
+                "          q2_own_read_hit(pic, holders, _t, %d, (int)q2_ns, &_v)), 1)) {\n",
+                aslot, in->arg[2].off, site);
+      else
+        e_fprint_hit(f, fn, "      ", "_t", site, "&_v", NULL);
+    }
     if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) {
       fprintf(stderr, "qjsaot: this read at pc %d: no guard for its def\n", in->pc);
       e_fatal("internal inconsistency (see the message above)", NULL);
@@ -17066,7 +17087,13 @@ static int emit_typed_field_read(
          (the shape names the atom at that index) before the interpreter. */
       int osite_a, slot_a = 0;
       const uint8_t *dg_a = e_site_dg(fn, site, &osite_a);
-      if (!g_e_fl && !g_e_inl && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && dg_a != NULL &&
+      if (e_fl_atom_slot(fn, in, site, &slot_a))
+        fprintf(
+            f,
+            "      if (__builtin_expect(!Q2_FORCE_MISS && (qjs_aot_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_f) ||\n"
+            "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
+            (unsigned)rv, slot_a, in->arg[2].off, (unsigned)rv, site);
+      else if (!g_e_fl && !g_e_inl && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && dg_a != NULL &&
           qjs_aot_prof_site_atom_slot(dg_a, osite_a, &slot_a))
         fprintf(
             f,
