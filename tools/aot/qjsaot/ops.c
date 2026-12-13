@@ -14681,7 +14681,7 @@ static int emit_typed_this_field(
     int have_types, char hex[33], int fi, int b) {
   const ERole *role = e_roles[in->rop];
   Q2ValueId fv, rv;
-  int site, freg, rreg, tl_lmt = 0, tl_pme = 0, plain_open = 0;
+  int site, freg, rreg, tl_lmt = 0, tl_pme = 0, tl_first = 0, plain_open = 0;
   char tlbuf[32];
 
   if (!have_types || t == NULL) return 0;
@@ -14740,7 +14740,16 @@ static int emit_typed_this_field(
                 "      if (__builtin_expect(!Q2_FORCE_MISS && (qjs_aot_slot_atom_hit(_t, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_v) ||\n"
                 "          q2_own_read_hit(pic, holders, _t, %d, (int)q2_ns, &_v)), 1)) {\n",
                 aslot, in->arg[2].off, site);
-      else
+      else if (tl_lmt && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOLMTFIRST") == NULL) {
+        /* the learned table first, as for a register receiver's method read (see emit_typed_field_read) */
+        fprintf(f,
+                "      static Q2Lmt lmt_%d;\n"
+                "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_lmt_hit(ctx, &lmt_%d, _t, qjs_aot_ld_u32(ecb + %d), &_v%s) ||\n"
+                "          q2_own_read_hit(pic, holders, _t, %d, (int)q2_ns, &_v)), 1)) {\n",
+                in->pc, in->pc, in->arg[2].off,
+                tl_pme ? (snprintf(tlbuf, sizeof(tlbuf), ", &pme%u", (unsigned)fv), tlbuf) : ", &(const void *){NULL}", site);
+        tl_first = 1;
+      } else
         e_fprint_hit(f, fn, "      ", "_t", site, "&_v", NULL);
     }
     if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) {
@@ -14748,7 +14757,9 @@ static int emit_typed_this_field(
       e_fatal("internal inconsistency (see the message above)", NULL);
     }
     fprintf(f, "      } else {\n");
-    if (tl_lmt) {
+    if (tl_lmt && tl_first) {
+      fprintf(f, "        E_GOTO(vx, %d);\n      }\n    }\n", in->pc);
+    } else if (tl_lmt) {
       /* a frameless body leaves when neither the site's cells nor the learned table serve the read */
       fprintf(
           f,
@@ -17087,7 +17098,7 @@ static int emit_typed_field_read(
     int have_types, char hex[33], int fi, int b) {
   const ERole *role = e_roles[in->rop];
   Q2ValueId dv, rv;
-  int site, dreg, rreg, pmj, lmt_on = 0, lmt_pme = 0;
+  int site, dreg, rreg, pmj, lmt_on = 0, lmt_pme = 0, lmt_first = 0;
 
   if (!have_types || t == NULL) return 0;
   if (in->op != Q2_OP_GET_FIELD) return 0;
@@ -17293,7 +17304,27 @@ static int emit_typed_field_read(
             "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f) ||\n"
             "          qjs_aot_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(q2_code(f) + %d), &_f)), 1)) {\n",
             (unsigned)rv, site, (unsigned)rv, slot_a, in->arg[2].off);
-      else
+      else if (lmt_on && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && !g_e_facts->pmexit[e_insn_idx(fn, in)] &&
+               (g_e_fl || !g_e_quiet) && getenv("QJS_AOT_NOLMTFIRST") == NULL) {
+        /* A method read the learned table serves tests the table first: the site's cache cells are filled only by the interpreter and
+           the generic body, so in a compiled body they stay empty and every read would walk all their ways before reaching the table.
+           A shape the table refused (an own field) is kept as refused, so such a receiver goes on to the cells at once. */
+        char cb_[24], pms_[48];
+        if (in->own > 0) snprintf(cb_, sizeof(cb_), "icode_%d", in->own - 1);
+        else snprintf(cb_, sizeof(cb_), "%s", g_e_fl ? "ecb" : "q2_code(f)");
+        if (lmt_pme) snprintf(pms_, sizeof(pms_), "&pme%u", (unsigned)dv);
+        else {
+          fprintf(f, "      static const void *lme_%d;\n", in->pc);
+          snprintf(pms_, sizeof(pms_), "&lme_%d", in->pc);
+        }
+        fprintf(
+            f,
+            "      static Q2Lmt lmt_%d;\n"
+            "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f, %s) ||\n"
+            "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
+            in->pc, in->pc, (unsigned)rv, cb_, in->arg[2].off, pms_, (unsigned)rv, site);
+        lmt_first = 1;
+      } else
         fprintf(
             f,
             "      if (__builtin_expect(!Q2_FORCE_MISS && q2_own_read_hit(pic, holders, "
@@ -17322,15 +17353,19 @@ static int emit_typed_field_read(
     if (lmt_pme || pmj >= 0) snprintf(pmset, sizeof(pmset), ", &pme%u", (unsigned)dv);
     else snprintf(pmset, sizeof(pmset), ", &(const void *){NULL}");
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
-    fprintf(
-        f,
-        "        static Q2Lmt lmt_%d;\n"
-        "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f%s)) {\n",
-        in->pc, in->pc, (unsigned)rv, cx_, in->arg[2].off, pmset);
-    if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
-    fprintf(f, "        } else E_GOTO(vx, %d);\n", in->pc);
+    if (lmt_first) {
+      fprintf(f, "        E_GOTO(vx, %d);\n", in->pc);
+    } else {
+      fprintf(
+          f,
+          "        static Q2Lmt lmt_%d;\n"
+          "        if (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f%s)) {\n",
+          in->pc, in->pc, (unsigned)rv, cx_, in->arg[2].off, pmset);
+      if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+      fprintf(f, "        } else E_GOTO(vx, %d);\n", in->pc);
+    }
   } else if (!g_e_fl && !g_e_quiet && in->arg[2].kind == 'a' && in->arg[2].off >= 0) {
-    int lmt = lmt_on, gm_on = 0;
+    int lmt = lmt_on && !lmt_first, gm_on = 0;
     static char g_e_gm_ga[24];
     if (lmt) {
       /* a method no cache cell serves: the receiver's shapes learned for the site (see Q2Lmt) */
