@@ -17298,7 +17298,8 @@ static int emit_typed_field_read(
     if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     fprintf(f, "        } else E_GOTO(vx, %d);\n", in->pc);
   } else if (!g_e_fl && !g_e_quiet && in->arg[2].kind == 'a' && in->arg[2].off >= 0) {
-    int lmt = lmt_on;
+    int lmt = lmt_on, gm_on = 0;
+    static char g_e_gm_ga[24];
     if (lmt) {
       /* a method no cache cell serves: the receiver's shapes learned for the site (see Q2Lmt) */
       char pmset[48] = "";
@@ -17317,6 +17318,20 @@ static int emit_typed_field_read(
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
       fprintf(f, "        } else {\n");
     }
+    /* the caches that run no JavaScript, out of line (q2_get_miss): a trivial getter, an absent name, a String.prototype method, the
+       chain's plain data. QJS_AOT_NOGETMISS=1 emits them inline as before. */
+    if (getenv("QJS_AOT_NOGETMISS") == NULL) {
+      int gp_ = !g_e_fl && !g_e_inl && in->own == 0 && getenv("QJS_AOT_NOGETPOLY") == NULL;
+      int fl_ = (getenv("QJS_AOT_NOGETTERFAST") == NULL ? 1 : 0) | (gp_ ? 2 : 0);
+      if (gp_) fprintf(f, "        static QJSAotGetPoly ga_%d;\n", in->pc);
+      fprintf(f,
+              "        static Q2GetMiss gm_%d;\n"
+              "        if (q2_get_miss(ctx, &gm_%d, %s, v%u, qjs_aot_ld_u32(%s + %d), %d, &_f)) {\n",
+              in->pc, in->pc, gp_ ? (snprintf(g_e_gm_ga, sizeof(g_e_gm_ga), "&ga_%d", in->pc), g_e_gm_ga) : "NULL", (unsigned)rv, cx_,
+              in->arg[2].off, fl_);
+      if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+      gm_on = 1;
+    } else {
     /* a read through a prototype's trivial getter: the receiver's shape learned for the site, and the field's slot (see
        qjs_aot_get_getter_fill) */
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) {
@@ -17362,6 +17377,7 @@ static int emit_typed_field_read(
               in->pc, (unsigned)rv, cx_, in->arg[2].off, in->pc);
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
     }
+    }
     fprintf(f, "        } else {\n");
     if (!g_e_fl && !g_e_inl && in->own == 0 && getenv("QJS_AOT_NOGETPOLY") == NULL) {
       snprintf(g_e_acc_recv, sizeof(g_e_acc_recv), "v%u", (unsigned)rv);
@@ -17373,8 +17389,10 @@ static int emit_typed_field_read(
       if (!ok_) return 0;
     }
     fprintf(f, "        }\n");
-    fprintf(f, "        }\n");
-    if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
+    if (!gm_on) {
+      fprintf(f, "        }\n");
+      if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
+    }
     if (lmt) fprintf(f, "        } }\n");
   } else {
     int ok, absn = 0, sltn = 0, getn, tgn;

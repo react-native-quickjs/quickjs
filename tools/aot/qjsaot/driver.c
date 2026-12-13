@@ -9163,6 +9163,33 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (t->fails >= 16) return 0;\n"
         "  return q2_abs_fill(t, sh, atom);\n"
         "}\n");
+    /* The caches a framed named read tries when its cells miss, none of which runs JavaScript or allocates: a prototype's trivial
+       getter (the receiver's shape learned for the site, with the field's slot), a name the shape and chain do not have, a
+       String.prototype method, the plain-data walk of the chain (skipped when the site's getter cache knows the shape), and the
+       trivial getter's fill. One out-of-line function for every site, so a read's inline code is its cell probe and one call; 0 means
+       the read needs the op (a getter that runs JavaScript, a proxy, ...). flags: 1 the trivial getter cache, 2 the getter cache test. */
+    fprintf(
+        f,
+        "typedef struct { const void *sh; uint32_t iep, oep; int32_t slot; } Q2Gt;\n"
+        "typedef struct { Q2Gt gt; Q2Abs ab; Q2StrCell sc; } Q2GetMiss;\n"
+        "static __attribute__((noinline)) int q2_get_miss(JSContext *ctx, Q2GetMiss *m, QJSAotGetPoly *ga, JSValue v, uint32_t atom, int flags,\n"
+        "                                                 JSValue *out)\n"
+        "{\n"
+        "  const uint8_t *rt = *(const uint8_t *const *)((const uint8_t *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  if ((flags & 1) && JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT &&\n"
+        "      *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(v) + QJS_AOT_OFF_JSOBJECT_SHAPE) == m->gt.sh &&\n"
+        "      *(const uint32_t *)(rt + QJS_AOT_OFF_RT_PIC_EPOCH + 4) == m->gt.iep &&\n"
+        "      *(const uint32_t *)(rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4) == m->gt.oep) {\n"
+        "    *out = *(const JSValue *)(*(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(v) + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+        "                              (size_t)m->gt.slot * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "    return 1;\n"
+        "  }\n"
+        "  if (q2_abs_hit(ctx, &m->ab, v, atom)) { *out = JS_UNDEFINED; return 1; }\n"
+        "  if (q2_strproto_hit(ctx, v, &m->sc, atom, out)) return 1;\n"
+        "  if (!((flags & 2) && q2_ga_hit(ga, v, rt)) && qjs_aot_get_atom_plain(v, atom, out)) return 1;\n"
+        "  if ((flags & 1) && m->gt.slot >= 0 && qjs_aot_get_getter_fill(ctx, v, atom, &m->gt, out)) return 1;\n"
+        "  return 0;\n"
+        "}\n");
     /* The same for a field a copy reads off receivers of several shapes: shape -> slot offset of an own data property (a function of the shape
        alone, so only a shape freed or edited retires an entry: shape_obs_epoch). */
     fprintf(
