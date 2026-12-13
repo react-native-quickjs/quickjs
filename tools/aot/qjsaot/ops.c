@@ -14389,7 +14389,9 @@ static int emit_typed_strict_eq(
 
 /* A comparison as a VALUE (`lt`, `lte`, `gt`, `gte`, `eq`, `neq`, `strict_eq`, `strict_neq`)
    of two tagged operands: two numbers compare inline, two flat strings by their
-   characters; anything else is the engine's (it can run a valueOf). */
+   characters; anything else is the engine's (it can run a valueOf). The tests read
+   the values only, so a frameless or inline body makes them too, and leaves where
+   they do not decide. */
 static int emit_tag_cmp_value(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
@@ -14401,7 +14403,8 @@ static int emit_tag_cmp_value(
       {ROP_eq, "==", 0}, {ROP_neq, "!=", 0}, {ROP_strict_eq, "==", 0},
       {ROP_strict_neq, "!=", 0}};
 
-  if (!have_types || t == NULL || g_e_fl || cur == NULL) return 0;
+  if (!have_types || t == NULL || cur == NULL) return 0;
+  if (g_e_fl && getenv("QJS_AOT_NOFLTAGCMP") != NULL) return 0;
   cop = NULL;
   rel = 0;
   for (k = 0; k < (int)(sizeof(tab) / sizeof(tab[0])); k++)
