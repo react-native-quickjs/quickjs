@@ -14620,6 +14620,10 @@ static void e_fprint_hit(FILE *f, const Q2Func *fn, const char *ind, const char 
             ind, recv, site, out);
 }
 
+static int e_fl_trivial_getter(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, int site, const char *recv, Q2ValueId dv,
+                               int dreg);
+static int e_fl_getter_arm(
+    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg);
 /* A read site that saw more shapes than the profile keeps cells for: the cells miss on most executions. */
 static int e_site_mega(const Q2Func *fn, int site) {
   int osite = 0, nsh = 0;
@@ -14708,7 +14712,14 @@ static int emit_typed_this_field(
         if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
         fprintf(f, "        } else {\n");
       }
-      if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+      {
+        int tgn = e_fl_trivial_getter(f, fn, in, t, site, "_t", fv, freg), getn;
+        if (tgn < 0) return 0;
+        getn = e_fl_getter_arm(f, fn, in, t, cur, site, rv, fv, freg);
+        if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+        if (getn) fprintf(f, "        }\n");
+        while (tgn-- > 0) fprintf(f, "        }\n");
+      }
       if (pl) fprintf(f, "        }\n");
       fprintf(f, "      }\n    }\n");
     }
@@ -16727,29 +16738,61 @@ static int emit_typed_local_field(
    The receiver must already be a TAG local (never AOT_REG in the spec body); a
    typed receiver declines, because a number receiver misses the PIC anyway. */
 int qjs_aot_layout_site(const uint8_t dg[16], int site, int *layout, int *slot);
-/* A frameless or inline read whose miss may be a prototype getter (the profile ran the site and it never filled a cache cell: the read
-   found no data property) calls the getter through the engine (qjs_aot_get_accessor's cache), as the framed body does, instead of leaving
+/* Whether a frameless or inline read may run a prototype getter: the profile ran the site and it never filled a cache cell, and some
+   function of the unit defines a getter of the name. */
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
+int qjs_aot_bundle_getter_atom(uint32_t atom);
+static int e_fl_getter_site(const Q2Func *fn, const Q2Insn *in, int site) {
+  int osite;
+  const uint8_t *dg;
+  if (!(g_e_fl || g_e_inl) || in->own != 0 || in->arg[2].kind != 'a' || in->arg[2].off < 0) return 0;
+  dg = e_site_dg(fn, site, &osite);
+  return dg != NULL && qjs_aot_prof_site_absent(dg, osite, in->pc) && qjs_aot_bundle_getter_atom((uint32_t)in->arg[2].val);
+}
+
+/* The trivial-getter read of a frameless or inline body (`get x() { return this._x; }` on a prototype): the receiver's shape and the
+   field's slot learned for the site, as the framed body reads them (see qjs_aot_get_getter_fill). Runs no JavaScript. Emits
+   `if (served) { result } else {` twice over and returns 2, the braces the caller closes after its miss, or 0 with nothing emitted.
+   QJS_AOT_NOGETTERFAST=1 turns it off with the framed one. */
+static int e_fl_trivial_getter(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, int site, const char *recv, Q2ValueId dv,
+                               int dreg) {
+  if (!e_fl_getter_site(fn, in, site) || getenv("QJS_AOT_NOGETTERFAST") != NULL) return 0;
+  fprintf(f,
+          "        static struct { const void *sh; uint32_t iep, oep; int32_t slot; } gt_%d;\n"
+          "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT &&\n"
+          "            *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE) == gt_%d.sh &&\n"
+          "            *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + 4) == gt_%d.iep &&\n"
+          "            *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4) == gt_%d.oep) {\n"
+          "        JSValue _g = *(const JSValue *)(*(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+          "             (size_t)gt_%d.slot * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n",
+          in->pc, recv, recv, in->pc, in->pc, in->pc, recv, in->pc);
+  if (!emit_hit_result(f, fn, in, t, dv, dreg, "_g")) return -1;
+  fprintf(f,
+          "        } else {\n"
+          "        JSValue _g;\n"
+          "        if (gt_%d.slot >= 0 && qjs_aot_get_getter_fill(ctx, %s, qjs_aot_ld_u32(ecb + %d), &gt_%d, &_g)) {\n",
+          in->pc, recv, in->arg[2].off, in->pc);
+  if (!emit_hit_result(f, fn, in, t, dv, dreg, "_g")) return -1;
+  fprintf(f, "        } else {\n");
+  return 2;
+}
+
+/* A frameless or inline read whose miss may be a prototype getter (e_fl_getter_site) calls the getter through the engine (qjs_aot_get_accessor's cache), as the framed body does, instead of leaving
    at every such read. The facts already treat the read as a safepoint (it is no miss-exit), so the call is made like the engine call of
    a nested call site: the live values rooted, the window published, a record for the backtrace. Emits `if (the getter ran) { result }
    else {` and returns 1 (the caller closes the brace after its miss), or 0 with nothing emitted. QJS_AOT_NOFLGETTER=1 turns it off. */
-int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
 static int e_fl_getter_arm(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
   const int pub = !g_e_inl || g_e_inl_r;
   const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
   const char *popr = g_e_inl ? "          if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
   Q2ValueId spv[E_SPILL_MAX + 1];
-  int nsp = 0, r, resslot = -1, dead, osite, site_e;
+  int nsp = 0, r, resslot = -1, dead, site_e;
   uint64_t *lb;
-  const uint8_t *dg;
   char spl[1024], nrxe[64], rrset[96] = "";
   size_t sl = 0;
 
-  if (!(g_e_fl || g_e_inl) || !pub || in->own != 0 || in->arg[2].kind != 'a' || in->arg[2].off < 0 || e_must_exit(fn, in) ||
-      getenv("QJS_AOT_NOFLGETTER") != NULL)
-    return 0;
-  dg = e_site_dg(fn, site, &osite);
-  if (dg == NULL || !qjs_aot_prof_site_absent(dg, osite, in->pc)) return 0;
+  if (!pub || e_must_exit(fn, in) || !e_fl_getter_site(fn, in, site) || getenv("QJS_AOT_NOFLGETTER") != NULL) return 0;
   if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
   dead = e_def_dead(in, dv);
   if (t->lb[dv] == E_LB_BOT && !dead) return 0;
@@ -17146,7 +17189,7 @@ static int emit_typed_field_read(
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
     if (lmt) fprintf(f, "        } }\n");
   } else {
-    int ok, absn = 0, sltn = 0, getn;
+    int ok, absn = 0, sltn = 0, getn, tgn;
     /* a frameless or inline body that leaves at a miss first reads an own data field through the slot the receiver's shape gives it
        (kept per site, shape -> offset): the site's cells are filled by the interpreter and the generic body, which a call served by
        this body and by the framed body never reaches, so without it a receiver the cells never saw leaves at every call */
@@ -17174,12 +17217,19 @@ static int emit_typed_field_read(
       fprintf(f, "        } else {\n");
       absn = 1;
     }
+    {
+      char rx_[24];
+      snprintf(rx_, sizeof(rx_), "v%u", (unsigned)rv);
+      tgn = e_fl_trivial_getter(f, fn, in, t, site, rx_, dv, dreg);
+      if (tgn < 0) return 0;
+    }
     getn = e_fl_getter_arm(f, fn, in, t, cur, site, rv, dv, dreg);
     g_e_fl_miss_ok = e_site_vouched(fn, site);
     ok = emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b);
     g_e_fl_miss_ok = 0;
     if (!ok) return 0;
     if (getn) fprintf(f, "        }\n");
+    while (tgn-- > 0) fprintf(f, "        }\n");
     if (absn) fprintf(f, "        }\n");
     if (sltn) fprintf(f, "        }\n");
   }
