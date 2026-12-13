@@ -9028,7 +9028,8 @@ int qjsaot_driver_main(int argc, char **argv) {
        shape the cell was filled with is left out (its key stays NULL, which no object's shape
        equals), so a receiver of that shape takes the ordinary read. */
     /* A learned method table: for a method read no cache cell serves (the function is more than one prototype up), the shapes receivers
-       of the site have had and the method each reaches, found by qjs_aot_shape_method. An entry is a function of the shape and of what the
+       of the site have had and the method each reaches, found by qjs_aot_shape_method. A shape the lookup refused is kept too (value
+       UNINITIALIZED), so the site does not repeat the walk for it. An entry is a function of the shape and of what the
        prototypes hold, so it is kept while neither aot_pic_epoch (every write that can change a prototype) nor shape_free_epoch (a freed shape's
        address can be reused) has moved; both are read on every lookup, and a lookup that finds either moved starts the table again. */
     fprintf(
@@ -9041,6 +9042,10 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (!qjs_aot_shape_method(sh, atom, &v)) {\n"
         "#ifdef Q2_MXDEBUG\n"
         "    static int n_; if (n_++ < 5) fprintf(stderr, \"lmt fill failed: atom=%%u shape=%%p\\n\", atom, sh);\n"
+        "#endif\n"
+        "#ifndef Q2_NOLMTNEG\n"
+        "    s = t->n++ & 3;\n"
+        "    t->k[s] = sh; t->v[s] = JS_UNINITIALIZED; t->e[s] = NULL;\n"
         "#endif\n"
         "    return 0;\n"
         "  }\n"
@@ -9061,7 +9066,10 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    for (k = 0; k < 4; k++) t->k[k] = NULL;\n"
         "  }\n"
         "  for (k = 0; k < 4; k++)\n"
-        "    if (sh == t->k[k]) { *out = t->v[k]; *ent = t->e[k]; return 1; }\n"
+        "    if (sh == t->k[k]) {\n"
+        "      if (JS_VALUE_GET_TAG(t->v[k]) == JS_TAG_UNINITIALIZED) return 0;\n"
+        "      *out = t->v[k]; *ent = t->e[k]; return 1;\n"
+        "    }\n"
         "  return q2_lmt_fill(t, sh, atom, out, ent);\n"
         "}\n");
     /* A named read of a name plain objects of the site's shapes do not have (`config.key` on a config without one, `v.length ===
