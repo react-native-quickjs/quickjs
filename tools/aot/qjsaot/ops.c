@@ -16573,9 +16573,21 @@ static int emit_inl_field_write(
   fprintf(f, "      } else if (__builtin_expect(!Q2_FORCE_MISS && q2_put_add(ctx, pic, "
              "holders, q2_ns, %s, %d, _nv), 0)) {\n",
           recv, site);
-  fprintf(f, "      } else {\n");
-  fprintf(f, "        E_GOTO(vx, %d);\n", in->pc);
-  fprintf(f, "      }\n");
+  /* then the site's own learned transitions and own-slot stores (qjs_aot_put_add_cb): the cells are filled by the interpreter and the
+     generic body, which a call this body serves never reaches. Nothing it does can collect; an exception (out of memory) is returned. */
+  if (in->narg > 1 && in->arg[1].kind == 'a' && in->arg[1].off >= 0 && getenv("QJS_AOT_NOINLADDC") == NULL) {
+    fprintf(f, "      } else {\n"
+               "        static uint64_t _pa[%d];\n"
+               "        int _ar = Q2_FORCE_MISS ? 0 : qjs_aot_put_add_cb(ctx, cb, %s, _nv, %d, qjs_aot_ld_u32(ecb + %d), _pa);\n"
+               "        if (__builtin_expect(_ar < 0, 0)) %s\n"
+               "        if (_ar == 0) E_GOTO(vx, %d);\n"
+               "      }\n",
+            8 * 3 + 2, recv, site, in->arg[1].off, g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;", in->pc);
+  } else {
+    fprintf(f, "      } else {\n");
+    fprintf(f, "        E_GOTO(vx, %d);\n", in->pc);
+    fprintf(f, "      }\n");
+  }
   fprintf(f, "    }\n");
   e_inl_store_mark(f);
   g_e_miss_exit_seen = 1;
