@@ -9583,7 +9583,9 @@ static int emit_inl_nested_call(
     if (g_e_inl && !qjs_aot_inline_has(callee[k]) && qjs_aot_inline_pending(callee[k]))
       g_e_inl_pending = 1;
   }
-  if (nb == 0 && !aa) {
+  /* A site whose callees are all builtins or functions the unit does not compile is a call through the engine (the record and the
+     published window below), not a reason to keep the whole function framed. QJS_AOT_NOFLNATIVE=1 keeps the old refusal. */
+  if (nb == 0 && !aa && getenv("QJS_AOT_NOFLNATIVE") != NULL) {
     e_fl_block("a call to no compiled callee", in);
     return 0;
   }
@@ -9971,7 +9973,7 @@ static int emit_inl_nested_call(
     if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
     e_emit_group_recheck(f, fn, in, cur);
     fprintf(f, "        goto cd_%d;\n    }\n", in->pc);
-  } else if ((nb > 0 || aa) && getenv("QJS_AOT_NOINLGENERIC") == NULL) {
+  } else if ((nb > 0 || aa || getenv("QJS_AOT_NOFLNATIVE") == NULL) && getenv("QJS_AOT_NOINLGENERIC") == NULL) {
     /* An inlined body calls any other function through the engine as well, with the record and the published window its candidates use: a callee that
        is gated, or a twin the unit does not bind, costs the call and not the exit of the whole body. (Not for a `.call` site: it has a different receiver.) */
     int any_thru = 0;
