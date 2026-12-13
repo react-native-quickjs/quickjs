@@ -16993,9 +16993,23 @@ static int emit_typed_field_read(
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
     if (lmt) fprintf(f, "        } }\n");
   } else {
-    int ok, absn = 0;
-    /* a frameless or inline body that leaves at a miss first asks whether the name is absent from the receiver's shape and chain
-       (undefined, no JavaScript run): a receiver without the field is one more shape, not an exit */
+    int ok, absn = 0, sltn = 0;
+    /* a frameless or inline body that leaves at a miss first reads an own data field through the slot the receiver's shape gives it
+       (kept per site, shape -> offset): the site's cells are filled by the interpreter and the generic body, which a call served by
+       this body and by the framed body never reaches, so without it a receiver the cells never saw leaves at every call */
+    if ((g_e_fl || g_e_inl) && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOFLSLT") == NULL) {
+      fprintf(
+          f,
+          "        static Q2Slt fslt_%d; uint32_t so_;\n"
+          "        if (q2_slt_off(ctx, &fslt_%d, v%u, qjs_aot_ld_u32(ecb + %d), &so_)) {\n"
+          "        _f = *q2_slotp(v%u, so_);\n",
+          in->pc, in->pc, (unsigned)rv, in->arg[2].off, (unsigned)rv);
+      if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+      fprintf(f, "        } else {\n");
+      sltn = 1;
+    }
+    /* then whether the name is absent from the receiver's shape and chain (undefined, no JavaScript run): a receiver without the field
+       is one more shape, not an exit */
     if ((g_e_fl || g_e_inl) && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOABSENT") == NULL) {
       fprintf(
           f,
@@ -17012,6 +17026,7 @@ static int emit_typed_field_read(
     g_e_fl_miss_ok = 0;
     if (!ok) return 0;
     if (absn) fprintf(f, "        }\n");
+    if (sltn) fprintf(f, "        }\n");
   }
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
