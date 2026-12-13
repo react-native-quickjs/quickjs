@@ -4132,33 +4132,72 @@ void qjs_aot_bundle_init(JSContext *ctx, const JSAotGenFunc *funcs, int n) {
   g_bnfuncs = n;
 }
 
-/* Whether some function of the unit defines a getter named `atom` (`get name() {...}` in a class or an object literal), from the
-   define_method instructions of every function, collected on the first call. */
-int qjs_aot_bundle_getter_atom(uint32_t atom) {
-  static uint32_t *ga;
-  static int nga = -1, cap;
-  int i, k;
-  if (nga < 0) {
-    nga = 0;
-    for (i = 0; i < g_bnfuncs; i++) {
-      Q2Func cf;
-      if (q2_build(&g_bfuncs[i], &cf) < 0) { q2_free(&cf); continue; }
-      for (k = 0; k < cf.ninsns; k++) {
-        const Q2Insn *in = &cf.insns[k];
-        int a;
-        if ((in->rop != ROP_define_method && in->rop != ROP_define_method_computed) || in->narg <= 3 || (in->arg[3].val & 3) != 1) continue;
-        for (a = 0; a < in->narg; a++)
-          if (in->arg[a].kind == 'a') {
-            if (nga == cap) { cap = cap ? cap * 2 : 64; ga = realloc(ga, sizeof(*ga) * (size_t)cap); }
-            if (ga != NULL) ga[nga++] = (uint32_t)in->arg[a].val;
-            break;
-          }
+/* The getters of the unit, from the define_method instructions of every function (`get name() {...}` in a class or an object literal),
+   collected on the first use: each one's name and, when the method value is a closure the same function makes, the digest of the
+   function the closure runs (zero otherwise). */
+typedef struct { uint32_t atom; uint8_t dg[16]; } BGetter;
+static BGetter *g_bget;
+static int g_nbget = -1;
+static void bundle_getters_collect(void) {
+  int i, k, cap = 0;
+  g_nbget = 0;
+  for (i = 0; i < g_bnfuncs; i++) {
+    Q2Func cf;
+    const JSAotGenFunc *g = &g_bfuncs[i];
+    if (q2_build(g, &cf) < 0) { q2_free(&cf); continue; }
+    for (k = 0; k < cf.ninsns; k++) {
+      const Q2Insn *in = &cf.insns[k];
+      BGetter e;
+      int a;
+      if ((in->rop != ROP_define_method && in->rop != ROP_define_method_computed) || in->narg <= 3 || (in->arg[3].val & 3) != 1) continue;
+      memset(&e, 0, sizeof(e));
+      for (a = 0; a < in->narg && in->arg[a].kind != 'a'; a++) {}
+      if (a >= in->narg) continue;
+      e.atom = (uint32_t)in->arg[a].val;
+      if (in->arg[2].kind == 'r' && in->argval[2] != Q2_NO_VALUE && (int)in->argval[2] < cf.nvalues) {
+        int di = cf.values[in->argval[2]].insn;
+        const Q2Insn *m = di >= 0 && di < cf.ninsns ? &cf.insns[di] : NULL;
+        if (m != NULL && m->rop == ROP_make_closure && m->narg >= 2 && (int)m->arg[1].val >= 0 && (int)m->arg[1].val < g->cpool_count &&
+            g->cpool_fn != NULL)
+          memcpy(e.dg, g->cpool_fn[(int)m->arg[1].val], 16);
       }
-      q2_free(&cf);
+      if (g_nbget == cap) {
+        BGetter *nb = realloc(g_bget, sizeof(*nb) * (size_t)(cap ? cap * 2 : 64));
+        if (nb == NULL) break;
+        g_bget = nb;
+        cap = cap ? cap * 2 : 64;
+      }
+      g_bget[g_nbget++] = e;
     }
+    q2_free(&cf);
   }
-  for (i = 0; i < nga; i++) if (ga[i] == atom) return 1;
+}
+
+/* Whether some function of the unit defines a getter named `atom`. */
+int qjs_aot_bundle_getter_atom(uint32_t atom) {
+  int i;
+  if (g_nbget < 0) bundle_getters_collect();
+  for (i = 0; i < g_nbget; i++) if (g_bget[i].atom == atom) return 1;
   return 0;
+}
+
+/* The functions the getters named `atom` run, as hex digests, at most `max`: the count, or -1 when there are more, or when some getter of
+   the name is not a closure of a known function (a read of the name may then run a function this list does not hold). */
+int qjs_aot_bundle_getter_fns(uint32_t atom, char (*hex)[33], int max) {
+  static const uint8_t zero[16];
+  int i, n = 0, q, j;
+  if (g_nbget < 0) bundle_getters_collect();
+  for (i = 0; i < g_nbget; i++) {
+    char h[33];
+    if (g_bget[i].atom != atom) continue;
+    if (memcmp(g_bget[i].dg, zero, 16) == 0) return -1;
+    for (q = 0; q < 16; q++) snprintf(h + 2 * q, 3, "%02x", g_bget[i].dg[q]);
+    for (j = 0; j < n && strcmp(hex[j], h) != 0; j++) {}
+    if (j < n) continue;
+    if (n >= max) return -1;
+    memcpy(hex[n++], h, 33);
+  }
+  return n;
 }
 
 static void cls_str_fwd(unsigned c, char *out, size_t n) { cls_str(c, out, n); }

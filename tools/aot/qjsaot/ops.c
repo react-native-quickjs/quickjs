@@ -16763,6 +16763,7 @@ int qjs_aot_layout_site(const uint8_t dg[16], int site, int *layout, int *slot);
    function of the unit defines a getter of the name. */
 int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
 int qjs_aot_bundle_getter_atom(uint32_t atom);
+int qjs_aot_bundle_getter_fns(uint32_t atom, char (*hex)[33], int max);
 static int e_fl_getter_site(const Q2Func *fn, const Q2Insn *in, int site) {
   int osite;
   const uint8_t *dg;
@@ -16877,8 +16878,41 @@ static int e_fl_getter_arm(
             "            E_FL_PUSH(ctx_in, ir_);\n"
             "        }\n",
             in->next - 1, rrset, in->next - 1, nrxe, g_e_inl_r ? "ra_x_ ? NULL : ra_" : "NULL");
-  fprintf(f, "        _r = qjs_aot_getter_call(ctx, caller_f, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d, &_o);\n%s",
-          (unsigned)rv, in->arg[2].off, in->pc, popr);
+  /* The getter: a compiled function some `get` of the name runs is called directly (its inline body when it is a leaf), any other through
+     the engine. QJS_AOT_NOGETTERDIRECT=1 calls every one through the engine. */
+  fprintf(f,
+          "        { JSObject *g_ = qjs_aot_getter_of(ctx, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d);\n"
+          "          _r = 0;\n"
+          "          if (g_ != NULL) {\n"
+          "            JSValue na_[1] = { JS_UNDEFINED }; (void)na_;\n",
+          (unsigned)rv, in->arg[2].off, in->pc);
+  {
+    char gh[4][33];
+    int ng = getenv("QJS_AOT_NOGETTERDIRECT") != NULL ? 0 : qjs_aot_bundle_getter_fns((uint32_t)in->arg[2].val, gh, 4), q;
+    for (q = 0; q < ng; q++) {
+      if (!qjs_aot_unit_has(gh[q]) || !qjs_aot_native_capable(gh[q])) continue;
+      fprintf(f,
+              "#ifdef Q2_NATIVE_%s\n"
+              "            if (!_r && q2_call_entry_u(ctx, JS_MKPTR(JS_TAG_OBJECT, g_), (const void *)aot_f_%s, 0u)) {\n",
+              gh[q], gh[q]);
+      if (qjs_aot_inline_has(gh[q]) && qjs_aot_inline_leaf(gh[q]))
+        fprintf(f,
+                "#ifdef Q2_INLINE_%s\n"
+                "              if (!(_r = ei_%s%s(ctx, caller_f, g_, v%u, na_, 0, &_o, NULL, 0, NULL)))\n"
+                "#endif\n",
+                gh[q], gh[q], g_e_nolazy ? "_n" : "", (unsigned)rv);
+      fprintf(f,
+              "              { _r = 1; _o = aot_n_%s(ctx, caller_f, g_, v%u, na_, 0); }\n"
+              "              if (_r != 2 && JS_IsException(_o)) _r = -1;\n"
+              "            }\n"
+              "#endif\n",
+              gh[q], (unsigned)rv);
+    }
+  }
+  fprintf(f,
+          "            if (!_r) _r = qjs_aot_getter_invoke(ctx, caller_f, g_, v%u, &_o);\n"
+          "          } }\n%s",
+          (unsigned)rv, popr);
   fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
   fprintf(f, "        if (_r > 0) {\n");
   g_e_inl_dirty = 1;
