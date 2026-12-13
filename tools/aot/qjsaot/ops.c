@@ -19052,6 +19052,68 @@ static int emit_streq_const(FILE *f, const Q2Func *fn, const Q2Insn *in, const E
   return 1;
 }
 
+/* `!v` (ROP_unary REG_UN_LNOT): ToBoolean, which runs nothing. A typed operand is tested as it is held; a TAG one by its tag: int, bool,
+   null and undefined carry their truth in the payload, a double is false for zero and NaN, a flat string for the empty string, an object
+   or a symbol is true (no HTMLDDA object exists while a body runs: its entry refuses otherwise). A rope or a big integer takes the op call,
+   which a frameless or inline body makes an exit. QJS_AOT_NOLNOT=1 turns it off. */
+static int emit_typed_lnot(
+    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
+    int have_types, char hex[33], int fi, int b) {
+  Q2ValueId d, a;
+  int ld;
+  char dn[32], an[32];
+
+  if (!have_types || t == NULL || cur == NULL || in->rop != ROP_unary || in->narg < 3) return 0;
+  if ((int)in->arg[1].val != (int)REG_UN_LNOT || in->ndef < 1 || in->nuse < 1) return 0;
+  if (getenv("QJS_AOT_NOLNOT") != NULL) return 0;
+  d = in->def[0];
+  a = in->use[0];
+  if (d >= (Q2ValueId)t->nvalues || a >= (Q2ValueId)t->nvalues) return 0;
+  if (t->lb[d] != E_LB_BOOL && t->lb[d] != E_LB_TAG) return 0;
+  ld = fn->values[d].reg;
+  if (ld < 0 || ld >= fn->nregs) return 0;
+  e_local_name(dn, sizeof(dn), d);
+  e_local_name(an, sizeof(an), a);
+#define LNOT_SET(expr_) (t->lb[d] == E_LB_BOOL ? fprintf(f, "    %s = %s;\n", dn, expr_) : fprintf(f, "    %s = JS_MKVAL(JS_TAG_BOOL, %s);\n", dn, expr_))
+  if (t->lb[a] == E_LB_BOOL) {
+    char e_[48];
+    snprintf(e_, sizeof(e_), "!%s", an);
+    LNOT_SET(e_);
+  } else if (t->lb[a] == E_LB_I32) {
+    char e_[48];
+    snprintf(e_, sizeof(e_), "%s == 0", an);
+    LNOT_SET(e_);
+  } else if (t->lb[a] == E_LB_F64) {
+    char e_[64];
+    snprintf(e_, sizeof(e_), "(%s == 0.0 || %s != %s)", an, an, an);   /* zero and NaN are false */
+    LNOT_SET(e_);
+  } else if (t->lb[a] == E_LB_TAG) {
+    fprintf(f,
+            "    { int t_ = JS_VALUE_GET_TAG(%s), z_;\n"
+            "      if ((uint32_t)t_ <= JS_TAG_UNDEFINED) z_ = JS_VALUE_GET_INT(%s) == 0;\n"
+            "      else if (t_ == JS_TAG_FLOAT64) { double x_ = JS_VALUE_GET_FLOAT64(%s); z_ = x_ == 0.0 || x_ != x_; }\n"
+            "      else if (t_ == JS_TAG_OBJECT || t_ == JS_TAG_SYMBOL) z_ = 0;\n"
+            "      else if (t_ == JS_TAG_STRING && !(((const uint32_t *)JS_VALUE_GET_PTR(%s))[1] & QJS_AOT_STRING_KIND_MASK))\n"
+            "        z_ = (*(const uint32_t *)JS_VALUE_GET_PTR(%s) & QJS_AOT_STRING_LEN_MASK) == 0;\n"
+            "      else z_ = -1;\n"
+            "      if (__builtin_expect(z_ >= 0, 1)) {\n",
+            an, an, an, an, an);
+    if (t->lb[d] == E_LB_BOOL) fprintf(f, "        %s = z_;\n", dn);
+    else fprintf(f, "        %s = JS_MKVAL(JS_TAG_BOOL, z_);\n", dn);
+    fprintf(f, "      } else {\n");
+    if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
+      fprintf(stderr, "qjsaot: logical not at pc %d: the wrapper declined after output\n", in->pc);
+      e_fatal("internal inconsistency (see the message above)", NULL);
+    }
+    fprintf(f, "      }\n    }\n");
+  } else {
+    return 0;
+  }
+#undef LNOT_SET
+  cur[ld] = d;
+  return 1;
+}
+
 static int emit_typed_tag_test(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types) {
@@ -19693,6 +19755,7 @@ static int e_dispatch_rop(
         if (ci_ >= 0 && emit_typeof_cmp_viable(fn, &fn->insns[ci_], t)) return 1;
       }
       return emit_typed_tag_test(f, fn, in, t, cur, have_types) ||
+             emit_typed_lnot(f, fn, in, t, cur, have_types, hex, fi, b) ||
              emit_tag_numeric(f, fn, in, t, cur, have_types, hex, fi, b) ||
              emit_typeof_inline(f, fn, in, t, cur, have_types) ||
              emit_alloc_op(f, fn, in, t, cur, have_types, hex, fi, b);
