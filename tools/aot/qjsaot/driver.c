@@ -2435,6 +2435,26 @@ static int e_layouts_collect_all(ELayoutInfo *out, int cap) {
         }
       }
     }
+    /* The same for any shape the profile saw, candidate or not: one that extends a candidate's field list under the same prototype
+       is an object that left the candidate's shape when it gained a field after it was built (a parser's node that later gets its
+       comments), and the first object to do so in the run breaks the contract, refusing every body that depends on it from then on. */
+    if (getenv("QJS_AOT_LAYOUT_KEEPEXT") == NULL)
+      for (i = 0; i < n; i++) {
+        const ProfShape *a = prof_shape_by_id(out[i].shape_id);
+        if (drop[i] || a == NULL) continue;
+        for (j = 0; j < g_nshapes && !drop[i]; j++) {
+          const ProfShape *b = &g_shapes[j];
+          int f, same = 1;
+          if (b == a || b->proto != a->proto || b->nfields <= a->nfields) continue;
+          if (a->proto == 1 && strcmp(a->digest, b->digest) != 0) continue;
+          for (f = 0; f < a->nfields; f++)
+            if (a->field[f] == NULL || b->field[f] == NULL || strcmp(a->field[f], b->field[f]) != 0) {
+              same = 0;
+              break;
+            }
+          if (same) drop[i] = 1;
+        }
+      }
     for (i = 0; i < n; i++) {
       if (drop[i]) {
         nprefix++;
