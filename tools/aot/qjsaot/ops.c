@@ -16727,6 +16727,104 @@ static int emit_typed_local_field(
    The receiver must already be a TAG local (never AOT_REG in the spec body); a
    typed receiver declines, because a number receiver misses the PIC anyway. */
 int qjs_aot_layout_site(const uint8_t dg[16], int site, int *layout, int *slot);
+/* A frameless or inline read whose miss may be a prototype getter (the profile ran the site and it never filled a cache cell: the read
+   found no data property) calls the getter through the engine (qjs_aot_get_accessor's cache), as the framed body does, instead of leaving
+   at every such read. The facts already treat the read as a safepoint (it is no miss-exit), so the call is made like the engine call of
+   a nested call site: the live values rooted, the window published, a record for the backtrace. Emits `if (the getter ran) { result }
+   else {` and returns 1 (the caller closes the brace after its miss), or 0 with nothing emitted. QJS_AOT_NOFLGETTER=1 turns it off. */
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
+static int e_fl_getter_arm(
+    FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
+  const int pub = !g_e_inl || g_e_inl_r;
+  const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
+  const char *popr = g_e_inl ? "          if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
+  Q2ValueId spv[E_SPILL_MAX + 1];
+  int nsp = 0, r, resslot = -1, dead, osite, site_e;
+  uint64_t *lb;
+  const uint8_t *dg;
+  char spl[1024], nrxe[64], rrset[96] = "";
+  size_t sl = 0;
+
+  if (!(g_e_fl || g_e_inl) || !pub || in->own != 0 || in->arg[2].kind != 'a' || in->arg[2].off < 0 || e_must_exit(fn, in) ||
+      getenv("QJS_AOT_NOFLGETTER") != NULL)
+    return 0;
+  dg = e_site_dg(fn, site, &osite);
+  if (dg == NULL || !qjs_aot_prof_site_absent(dg, osite, in->pc)) return 0;
+  if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
+  dead = e_def_dead(in, dv);
+  if (t->lb[dv] == E_LB_BOT && !dead) return 0;
+  if (t->lb[dv] == E_LB_TAG && !dead && (resslot = e_spill_slot(dv)) < 0) return 0;
+  /* rooted: every TAG value live at the read (the receiver among them: the getter's `this` is borrowed from it) */
+  lb = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
+  if (lb == NULL) return 0;
+  q2_live_before(fn, (int)(in - fn->insns), lb);
+  for (r = 0; r < fn->norig; r++) {
+    Q2ValueId v;
+    if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
+    v = cur[r];
+    if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
+    if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
+    if (e_spill_slot(v) < 0) { free(lb); return 0; }
+    spv[nsp++] = v;
+  }
+  free(lb);
+  /* the receiver, when it is not a register's current value (a value the read itself made live is not in the liveness set) */
+  {
+    int q, have = 0;
+    for (q = 0; q < nsp; q++) if (spv[q] == rv) have = 1;
+    if (!have && rv < (Q2ValueId)t->nvalues && t->lb[rv] == E_LB_TAG && !(g_e_rooted != NULL && g_e_rooted[rv]) && !e_kimmortal((unsigned)rv)) {
+      if (e_spill_slot(rv) < 0) return 0;
+      spv[nsp++] = rv;
+    }
+  }
+  /* ---- output ---- */
+  site_e = nsp + 1;
+  snprintf(nrxe, sizeof(nrxe), "0");
+  if (g_e_inl_r && !e_scan()) snprintf(nrxe, sizeof(nrxe), "ra_x_ ? 0 : (SB_ + 0)");
+  if (g_e_compact) {
+    g_e_site_k = nsp;
+    snprintf(nrxe, sizeof(nrxe), "ra_x_ ? 0 : %d", site_e);
+    if (e_scan()) snprintf(nrxe, sizeof(nrxe), "0");
+    snprintf(rrset, sizeof(rrset), " E_RNG(rr_, (int)(ra_ - rr_->roots) + %d);", site_e);
+    if (resslot >= 0) resslot = nsp;
+  }
+  spl[0] = 0;
+  if (!g_e_inl) {
+    g_e_fl_calls = 1;
+    e_pub_text(spl, sizeof(spl), spv, nsp, 0, in->next - 1, t->lb[dv] == E_LB_TAG && !dead, "        ");
+  } else {
+    int k;
+    e_rt_note(site_e);
+    g_e_inl_safepoint = 1;
+    for (k = 0; k < nsp && !e_scan(); k++)
+      sl += (size_t)snprintf(spl + sl, sizeof(spl) - sl, "        ra_[%d] = v%u;\n", g_e_compact ? k : e_spill_slot(spv[k]), (unsigned)spv[k]);
+    if (g_e_compact && !e_scan()) snprintf(spl + sl, sizeof(spl) - sl, "        ra_[%d] = JS_UNDEFINED;\n", nsp);
+  }
+  if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_BOT && !dead)
+    e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+  fprintf(f, "        static QJSAotGetPoly gp_%d;\n%s", in->pc, spl);
+  fprintf(f, "        JSValue _o; int _r;\n");
+  if (g_e_inl)
+    fprintf(f,
+            "        JSAotFlRec ir_;\n"
+            "        if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
+            "        else {\n"
+            "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s };\n"
+            "            E_FL_PUSH(ctx_in, ir_);\n"
+            "        }\n",
+            in->next - 1, rrset, in->next - 1, nrxe, g_e_inl_r ? "ra_x_ ? NULL : ra_" : "NULL");
+  fprintf(f, "        _r = qjs_aot_getter_call(ctx, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d, &_o);\n%s",
+          (unsigned)rv, in->arg[2].off, in->pc, popr);
+  fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
+  fprintf(f, "        if (_r > 0) {\n");
+  g_e_inl_dirty = 1;
+  e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "          ");
+  if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
+  e_emit_group_recheck(f, fn, in, cur);
+  fprintf(f, "        } else {\n");
+  return 1;
+}
+
 static int emit_typed_field_read(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
@@ -17048,7 +17146,7 @@ static int emit_typed_field_read(
     if (getenv("QJS_AOT_NOGETTERFAST") == NULL) fprintf(f, "        }\n");
     if (lmt) fprintf(f, "        } }\n");
   } else {
-    int ok, absn = 0, sltn = 0;
+    int ok, absn = 0, sltn = 0, getn;
     /* a frameless or inline body that leaves at a miss first reads an own data field through the slot the receiver's shape gives it
        (kept per site, shape -> offset): the site's cells are filled by the interpreter and the generic body, which a call served by
        this body and by the framed body never reaches, so without it a receiver the cells never saw leaves at every call */
@@ -17076,10 +17174,12 @@ static int emit_typed_field_read(
       fprintf(f, "        } else {\n");
       absn = 1;
     }
+    getn = e_fl_getter_arm(f, fn, in, t, cur, site, rv, dv, dreg);
     g_e_fl_miss_ok = e_site_vouched(fn, site);
     ok = emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b);
     g_e_fl_miss_ok = 0;
     if (!ok) return 0;
+    if (getn) fprintf(f, "        }\n");
     if (absn) fprintf(f, "        }\n");
     if (sltn) fprintf(f, "        }\n");
   }
