@@ -10819,6 +10819,13 @@ static int emit_fl_construct(
   return 1;
 }
 
+/* Whether a direct construct of `callee` may pass a padded copy of a window shorter than the constructor's declared parameters (at
+   most eight of them). QJS_AOT_NOCTORPAD=1 keeps such a construct on the step. */
+static int e_ctor_pad_ok(const Q2Insn *in, const char *callee) {
+  int ac = qjs_aot_unit_argc(callee);
+  return ac > in->win_n && ac <= 8 && getenv("QJS_AOT_NOCTORPAD") == NULL;
+}
+
 static int emit_typed_construct(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
@@ -10838,7 +10845,7 @@ static int emit_typed_construct(
   for (k = 0; k < n && k < 4; k++) {
     if (kind[k] != 1 || !qjs_aot_unit_has(callee[k])) continue;
     if (qjs_aot_light_need(callee[k]) <= 0) continue;
-    if (in->win_n < qjs_aot_unit_argc(callee[k])) continue;
+    if (in->win_n < qjs_aot_unit_argc(callee[k]) && !e_ctor_pad_ok(in, callee[k])) continue;
     nb++;
   }
   if (nb == 0) return 0;
@@ -10906,8 +10913,24 @@ static int emit_typed_construct(
   for (k = 0; k < n && k < 4; k++) {
     if (kind[k] != 1 || !qjs_aot_unit_has(callee[k])) continue;
     if (qjs_aot_light_need(callee[k]) <= 0) continue;
-    if (in->win_n < qjs_aot_unit_argc(callee[k])) continue;
+    if (in->win_n < qjs_aot_unit_argc(callee[k]) && !e_ctor_pad_ok(in, callee[k])) continue;
+    /* A call with fewer arguments than the constructor declares passes a copy of the window padded with undefined, as the engine's
+       own call does (the count stays the call's): the texts below name the window, and are rewritten to the copy. */
+    FILE *f0_ = f, *pf_ = NULL;
+    char *pb_ = NULL;
+    size_t pn_ = 0;
+    const int pad_ = in->win_n < qjs_aot_unit_argc(callee[k]) ? qjs_aot_unit_argc(callee[k]) : 0;
+    if (pad_ > 0) {
+      pf_ = open_memstream(&pb_, &pn_);
+      if (pf_ == NULL) abort();
+      f = pf_;
+    }
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
+    if (pad_ > 0)
+      fprintf(f,
+              "    { JSValue pa_[%d]; int q_;\n"
+              "    for (q_ = 0; q_ < %d; q_++) pa_[q_] = q_ < %d ? (&AOT_REG(fr, %d))[q_] : JS_MKVAL(JS_TAG_UNDEFINED, 0);\n",
+              pad_, pad_, na, w);
     e_ctor_call_text(ctext, sizeof(ctext), callee[k], "f", cexp, w, na, in->pc);
     int lrow_ = 0, lcap_ = 0;
     lrow_ = e_ctor_layout_row(fn, in, callee[k], &lcap_);
@@ -11035,7 +11058,27 @@ static int emit_typed_construct(
     if (t->lb[dv] == E_LB_TAG) fprintf(f, "            v%u = _r;\n", (unsigned)dv);
     fprintf(f, "            goto cd_%d;\n        }\n", in->pc);
     if (ctorinl) fprintf(f, "    ctfb_%d_%d: ;\n", in->pc, k);
-    fprintf(f, "    }\n#endif\n");
+    fprintf(f, "    }\n");
+    if (pad_ > 0) {
+      char win_[40];
+      const char *q;
+      size_t wl_;
+      fprintf(f, "    }\n");
+      fclose(pf_);
+      f = f0_;
+      snprintf(win_, sizeof(win_), "&AOT_REG(fr, %d)", w);
+      wl_ = strlen(win_);
+      /* the copy's own initialiser keeps the window */
+      q = strstr(pb_, "pa_[q_] = q_ <");
+      if (q != NULL) q = strchr(q, '\n');
+      fwrite(pb_, 1, q != NULL ? (size_t)(q - pb_) : 0, f);
+      for (q = q != NULL ? q : pb_; *q; ) {
+        if (strncmp(q, win_, wl_) == 0) { fputs("pa_", f); q += wl_; }
+        else fputc(*q++, f);
+      }
+      free(pb_);
+    }
+    fprintf(f, "#endif\n");
   }
   if (pj >= 0 && !steal_used) e_fatal("steal plan: the construct has no fill to take the reference (internal)", NULL);
   /* the guard missed or the fill declined: the reference is adopted before the construct goes on */
