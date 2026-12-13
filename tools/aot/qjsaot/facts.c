@@ -2563,6 +2563,8 @@ static double inl_site_freq(const uint8_t dg[16], int site_next_pc, int unused) 
 static int inl_ncalls;
 
 int e_vargs_copy_ok(const JSAotGenFunc *g);
+int qjs_aot_bundle_getter_atom(uint32_t atom);
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
 static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) {
   Q2Func cf;
   int i, ok = 1, has_back_edge = 0;
@@ -2659,6 +2661,20 @@ static int inl_callee_ok(const JSAotGenFunc *cg, int has_recv, int allow_calls) 
         if (!has_recv) ok = 0;
         break;
       case Q2_OP_GET_FIELD:
+        /* A read that runs a getter: a site the profile ran that never filled a cache cell, of a name some function defines as a getter. A
+           copy has no call there and leaves at every such read, so the callee is called, and its own body calls the getter.
+           QJS_AOT_COPYGETTER=1 copies it anyway. */
+        {
+          SiteRef gr[2];
+          int ng = site_refs(in, gr), q;
+          for (q = 0; q < ng && ok; q++)
+            if (gr[q].site >= 0 && !gr[q].is_store && qjs_aot_bundle_getter_atom((uint32_t)gr[q].atom) &&
+                qjs_aot_prof_site_absent(cg->digest, gr[q].site, in->pc) && getenv("QJS_AOT_COPYGETTER") == NULL) {
+              ok = 0;
+              e_inl_why = "a read that runs a getter";
+            }
+          if (!ok) break;
+        }
         /* a read of a field of a register, or of `this` when the call has a receiver */
         if (in->rop == ROP_get_this_field || in->rop == ROP_get_this_field2) {
           if (!has_recv) ok = 0;

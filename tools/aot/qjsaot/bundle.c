@@ -4132,6 +4132,35 @@ void qjs_aot_bundle_init(JSContext *ctx, const JSAotGenFunc *funcs, int n) {
   g_bnfuncs = n;
 }
 
+/* Whether some function of the unit defines a getter named `atom` (`get name() {...}` in a class or an object literal), from the
+   define_method instructions of every function, collected on the first call. */
+int qjs_aot_bundle_getter_atom(uint32_t atom) {
+  static uint32_t *ga;
+  static int nga = -1, cap;
+  int i, k;
+  if (nga < 0) {
+    nga = 0;
+    for (i = 0; i < g_bnfuncs; i++) {
+      Q2Func cf;
+      if (q2_build(&g_bfuncs[i], &cf) < 0) { q2_free(&cf); continue; }
+      for (k = 0; k < cf.ninsns; k++) {
+        const Q2Insn *in = &cf.insns[k];
+        int a;
+        if ((in->rop != ROP_define_method && in->rop != ROP_define_method_computed) || in->narg <= 3 || (in->arg[3].val & 3) != 1) continue;
+        for (a = 0; a < in->narg; a++)
+          if (in->arg[a].kind == 'a') {
+            if (nga == cap) { cap = cap ? cap * 2 : 64; ga = realloc(ga, sizeof(*ga) * (size_t)cap); }
+            if (ga != NULL) ga[nga++] = (uint32_t)in->arg[a].val;
+            break;
+          }
+      }
+      q2_free(&cf);
+    }
+  }
+  for (i = 0; i < nga; i++) if (ga[i] == atom) return 1;
+  return 0;
+}
+
 static void cls_str_fwd(unsigned c, char *out, size_t n) { cls_str(c, out, n); }
 static void set_str_fwd(const BRun *r, const BSet *set, char *out, size_t n, int maxn) { set_str(r, set, out, n, maxn); }
 
