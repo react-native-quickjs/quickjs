@@ -16105,6 +16105,11 @@ static int e_claim_kept(int c, int lb) {
   if (lb == E_LB_F64 || lb == E_LB_BOOL) return c == 0x80;
   return 0;
 }
+/* A store of a promise-refused group whose slot only the site's cell knows tests the promise of the receiver's layout itself and
+   leaves the body when the value would break it, so the entry need not refuse the layouts for it. */
+static int e_store_checks_claim(int g, int site) {
+  return getenv("QJS_AOT_NOSTORECLAIM") == NULL && e_site_const_slot_at(g, site, 0) < 0;
+}
 static uint64_t e_group_claim_mask(const Q2Func *fn, int g) {
   const EGroup *gr = &g_e_facts->groups[g];
   uint64_t m = 0;
@@ -16121,6 +16126,7 @@ static uint64_t e_group_claim_mask(const Q2Func *fn, int g) {
           fn->insns[si].nuse >= 2 && fn->insns[si].use[1] < (Q2ValueId)g_e_types->nvalues && getenv("QJS_AOT_NOCLAIMTYPE") == NULL)
         lb = g_e_types->lb[fn->insns[si].use[1]];
       if (ks >= 32) continue;   /* no promise covers a slot past the first 32 (the engine checks none there) */
+      if (e_store_checks_claim(g, gr->sites[q])) continue;
       for (l = 1; l <= 63; l++) {
         if (ks >= 0) { if (!e_claim_kept(qjs_aot_layout_claim_of(l, ks), lb)) m |= 1ull << (l - 1); continue; }
         for (k = 0; k < 32; k++) if (!e_claim_kept(qjs_aot_layout_claim_of(l, k), lb)) { m |= 1ull << (l - 1); break; }
@@ -16211,7 +16217,7 @@ static int e_claim_store_check(
     } else {
       return 0;
     }
-  } else if (e_group_claim_refused(g)) {
+  } else if (e_group_claim_refused(g) && !e_store_checks_claim(g, site)) {
     return 0;
   }
   fprintf(f, "      if (__builtin_expect(Q2_CLAIM_BAD(%s, %s, _nv), 0)) E_GOTO(vx, %d);\n", recv, off, pc);
