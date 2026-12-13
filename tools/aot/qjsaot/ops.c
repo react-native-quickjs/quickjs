@@ -14767,8 +14767,10 @@ static int emit_typed_field_chain(
   /* The first link's result is the second link's receiver, and the second read is an own-slot read of an object: a first link the profile saw
      hold a string (or any other non-object) would miss on every execution. */
   /* A first link the profile saw hold only strings, then a method read on it (`this.src.charCodeAt`): the second link is served by the string
-     prototype's cell, in the plain body (a grouped or frameless body keeps the old refusal). */
-  str_mid = fn->values[d0v].has_prof && fn->values[d0v].ptypes == Q2_T_STR && !g_e_fl && !g_e_quiet && in->arg[6].kind == 'a' && in->arg[6].off >= 0 &&
+     prototype's cell. A frameless or inline body leaves where the cell does not serve it, as at any other miss; a grouped chain keeps the
+     refusal. */
+  str_mid = fn->values[d0v].has_prof && fn->values[d0v].ptypes == Q2_T_STR && (g_e_fl || !g_e_quiet) && in->arg[6].kind == 'a' && in->arg[6].off >= 0 &&
+            (!g_e_fl || getenv("QJS_AOT_NOFLCHAINSTR") == NULL) &&
             !(e_exit_group(fn, in, s1) >= 0 && e_exit_group(fn, in, s2) >= 0) && getenv("QJS_AOT_NO_CHAINSTR") == NULL;
   if (!str_mid && fn->values[d0v].has_prof && (fn->values[d0v].ptypes & ~Q2_T_OBJ) != 0 && getenv("QJS_AOT_CHAIN_OLD") == NULL) {
     if (g_e_fl) e_fl_block("a chain whose first link is not an object", in);
@@ -14860,7 +14862,7 @@ static int emit_typed_field_chain(
   if (str_mid)
     fprintf(f,
             "          static Q2StrCell sc_%d;\n"
-            "          if (q2_strproto_hit(ctx, _c0, &sc_%d, qjs_aot_ld_u32(q2_code(f) + %d), &_c1)) {\n"
+            "          if (q2_strproto_hit(ctx, _c0, &sc_%d, qjs_aot_ld_u32(ecb + %d), &_c1)) {\n"
             "            v%u = _c1;\n"
             "          } else {\n",
             in->pc, in->pc, in->arg[6].off, (unsigned)d1v);
