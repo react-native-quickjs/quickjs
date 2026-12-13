@@ -20830,9 +20830,17 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         /* QJS_AOT_NOHOIST=1: the runtime pointer is read from the context at each use again */
         getenv("QJS_AOT_NOHOIST") == NULL ? "#undef E_RTOF\n#define E_RTOF(c_) ((void)(c_), rt_)\n" : "");
     if (g_e_inl) {
+      /* A body of a few instructions is copied into each call site. A larger one names its attribute through Q2_IA_<name>, which the
+         unit defines once every caller is emitted (e_inline_attrs): copied into the sites of a body called from a few places, one
+         function its callers call when called from many, where a copy at every site multiplies the unit's hot code and its
+         instruction-cache misses cost more than the call. QJS_AOT_INLAI=N sets the size limit, in bytecode instructions. */
+      int small_ = fn->ninsns <= (getenv("QJS_AOT_INLAI") ? atoi(getenv("QJS_AOT_INLAI")) : 4);
+      char ia_[64];
+      snprintf(ia_, sizeof(ia_), "Q2_IA_%s%s", g_e_ctorinl ? "eic_" : "ei_", hex);
+      if (!small_) fprintf(f, "#ifndef %s\n#define %s inline __attribute__((always_inline))\n#endif\n", ia_, ia_);
       fprintf(
           f,
-          "static inline __attribute__((always_inline)) int %s%s%s(JSContext "
+          "static %s int %s%s%s(JSContext "
           "*ctx_in, JSRegRun *caller_f,\n"
           "                               JSObject *co, JSValue this_obj,\n"
           "                               JSValue *argv, int argc, JSValue *out, JSValue *ra_x_, int this_ok_,\n"
@@ -20846,7 +20854,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           "    JSAotFlRec *const rec_ = NULL;\n"
           "    JSValue fr[%d];\n"
           "%s",
-          g_e_ctorinl ? "eic_" : "ei_", hex, g_e_nolazy ? "_n" : "", fn->nregs > 0 ? fn->nregs : 1, e_fr_fill(fn->nregs));
+          small_ ? "inline __attribute__((always_inline))" : ia_, g_e_ctorinl ? "eic_" : "ei_", hex,
+          g_e_nolazy ? "_n" : "", fn->nregs > 0 ? fn->nregs : 1, e_fr_fill(fn->nregs));
     if (g_e_inl && g_e_inl_r && g_e_compact) {
       fprintf(
           f,

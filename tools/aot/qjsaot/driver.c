@@ -3410,6 +3410,46 @@ static void e_nursery_decide(const EmitBuf *eb, const EmitBuf *inl, const char *
   const char *e = getenv("QJS_AOT_NURSERY");
   g_nursery_decided = e == NULL || *e != '0';
 }
+
+/* The attribute of each inline form a body names (Q2_IA_ei_<hex>, Q2_IA_eic_<hex>), from the call sites the unit's bodies and
+   inline forms make to it (`= ei_<hex>(`, its `_n` twin included): always inlined when there are at most QJS_AOT_INLSITES of
+   them (default 3), else one function that its sites call. A form of a few instructions is always inlined and names no macro;
+   a form no counted site names keeps the copy at every site (its own #ifndef). */
+static void e_inline_attrs(FILE *f, const EmitBuf *eb, const EmitBuf *inl, const EmitBuf *inlc, int n) {
+  enum { CAP = 4096 };
+  static char nm[CAP][40];
+  static uint32_t cnt[CAP];
+  int nn = 0, i, k, maxs = getenv("QJS_AOT_INLSITES") ? atoi(getenv("QJS_AOT_INLSITES")) : 3;
+  const EmitBuf *sets[3] = {eb, inl, inlc};
+
+  for (int s = 0; s < 3; s++)
+    for (i = 0; sets[s] != NULL && i < n; i++) {
+      const char *b = sets[s][i].buf, *e = b + sets[s][i].len, *p = b;
+      while (b != NULL && (p = memmem(p, (size_t)(e - p), "= ei", 4)) != NULL) {
+        const char *q = p + 4;
+        int pre = 0, ok = 1;
+        p += 4;
+        if (q < e && *q == 'c') { q++; pre = 1; }
+        if (q >= e || *q != '_' || e - q < 34) continue;
+        q++;
+        for (k = 0; k < 32 && ok; k++) ok = (q[k] >= '0' && q[k] <= '9') || (q[k] >= 'a' && q[k] <= 'f');
+        if (!ok || (q[32] != '(' && q[32] != '_')) continue;
+        {
+          char key[40];
+          snprintf(key, sizeof(key), "%s%.32s", pre ? "eic_" : "ei_", q);
+          for (k = 0; k < nn && strcmp(nm[k], key) != 0; k++) {}
+          if (k == nn) {
+            if (nn == CAP) continue;
+            memcpy(nm[nn], key, sizeof(key));
+            cnt[nn++] = 0;
+          }
+          cnt[k]++;
+        }
+      }
+    }
+  for (k = 0; k < nn; k++)
+    fprintf(f, "#define Q2_IA_%s %s\n", nm[k], cnt[k] <= (uint32_t)maxs ? "inline __attribute__((always_inline))" : "__attribute__((noinline))");
+}
 static int e_nursery(void) { return g_nursery_decided > 0; }
 static uint8_t *g_inl_nx; /* the inline body exits through aot_nx_ */
 static uint8_t *g_inl_leaf; /* the inline body makes no call and no construct */
@@ -9641,6 +9681,8 @@ int qjsaot_driver_main(int argc, char **argv) {
               e_split_on() ? "__attribute__((visibility(\"hidden\"))) " : "static ", hex);
     }
     fprintf(f, "\n");
+    /* The attribute of each inline form, from the number of call sites the unit's bodies make to it. */
+    e_inline_attrs(f, eb, g_inl_eb, g_inl_c_eb, nfuncs);
     /* The inline forms of the selected functions that have a native entry, before
        any caller. */
     for (int sweep = 0; g_inl_eb && sweep < 5; sweep++)
