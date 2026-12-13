@@ -16949,6 +16949,40 @@ static int e_fl_getter_arm(
    and no closure the function makes writes a closure variable or makes a closure of its own, so no code writes a captured argument
    once the closure exists and taking it by value is exact. QJS_AOT_NOFLCLOSURE=1 turns it off. */
 const JSAotGenFunc *qjs_aot_unit_func(const char hex[33]);
+/* Whether a closure's code writes no closure variable and makes no closure or eval of its own, once per function. */
+static int e_closure_code_plain(const JSAotGenFunc *cg) {
+  static struct { const JSAotGenFunc *g; int ok; } *tab;
+  static unsigned cap, n;
+  unsigned h, k;
+  Q2Func cf;
+  int ok = 1, i;
+  if (n * 2 >= cap) {
+    unsigned nc = cap ? cap * 2 : 1024, j;
+    void *nt = calloc(nc, sizeof(*tab));
+    if (nt == NULL) return 0;
+    for (j = 0; j < cap; j++)
+      if (tab[j].g != NULL) {
+        for (h = (unsigned)(((uintptr_t)tab[j].g >> 4) * 2654435761u) & (nc - 1); ((__typeof__(tab))nt)[h].g != NULL; h = (h + 1) & (nc - 1)) {}
+        ((__typeof__(tab))nt)[h] = tab[j];
+      }
+    free(tab);
+    tab = nt;
+    cap = nc;
+  }
+  for (h = (unsigned)(((uintptr_t)cg >> 4) * 2654435761u) & (cap - 1); tab[h].g != NULL; h = (h + 1) & (cap - 1))
+    if (tab[h].g == cg) return tab[h].ok;
+  if (q2_build(cg, &cf) < 0) ok = 0;
+  for (i = 0; ok && i < cf.ninsns; i++)
+    if (cf.insns[i].op == Q2_OP_PUT_VAR_REF || cf.insns[i].rop == ROP_make_closure || cf.insns[i].rop == ROP_eval ||
+        cf.insns[i].rop == ROP_apply_eval)
+      ok = 0;
+  q2_free(&cf);
+  k = h;
+  tab[k].g = cg;
+  tab[k].ok = ok;
+  n++;
+  return ok;
+}
 int e_fl_closure_ok(const Q2Func *fn, const Q2Insn *in) {
   static const uint8_t zero[16];
   int j;
@@ -16963,7 +16997,6 @@ int e_fl_closure_ok(const Q2Func *fn, const Q2Insn *in) {
       int cidx = x->narg >= 2 ? (int)x->arg[1].val : -1, s2, k;
       char hx[33];
       const JSAotGenFunc *cg;
-      Q2Func cf;
       if (cidx < 0 || cidx >= fn->g->cpool_count || fn->g->cpool_fn == NULL || memcmp(fn->g->cpool_fn[cidx], zero, 16) == 0) return 0;
       for (k = 0; k < 16; k++) snprintf(hx + 2 * k, 3, "%02x", fn->g->cpool_fn[cidx][k]);
       cg = qjs_aot_unit_func(hx);
@@ -16977,13 +17010,7 @@ int e_fl_closure_ok(const Q2Func *fn, const Q2Insn *in) {
               (int)fn->insns[q].arg[0].val == (int)cg->closure_idx[s2])
             return 0;
       }
-      if (q2_build(cg, &cf) < 0) { q2_free(&cf); return 0; }
-      for (k = 0; k < cf.ninsns; k++)
-        if (cf.insns[k].op == Q2_OP_PUT_VAR_REF || cf.insns[k].rop == ROP_make_closure || cf.insns[k].rop == ROP_eval ||
-            cf.insns[k].rop == ROP_apply_eval)
-          break;
-      q2_free(&cf);
-      if (k < cf.ninsns) return 0;
+      if (!e_closure_code_plain(cg)) return 0;
     }
   }
   return 1;
