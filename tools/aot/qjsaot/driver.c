@@ -354,6 +354,9 @@ typedef struct {
   int nprops;             /* the shape's property count, deleted slots included */
   char *field[PROF_MAX_FIELDS];  /* the atom, by name */
   unsigned flags[PROF_MAX_FIELDS];
+  int nall;               /* every property the record lists, beyond PROF_MAX_FIELDS too (the per-site shapes of qjs_aot_prof_access_shapes) */
+  char **all;
+  unsigned *allf;
 } ProfShape;
 
 /* The shape table: the `Q` records describe shapes, which belong to no one
@@ -944,15 +947,31 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
           char *pf = strstr(line + 2, " props=");
           if (pf != NULL) {
             char *q = pf + 7;
-            while (*q != '\0' && *q != '\n' && sh->nfields < PROF_MAX_FIELDS) {
+            while (*q != '\0' && *q != '\n') {
               char *colon = strchr(q, ':');
               char *comma;
+              char *nm;
+              unsigned fl;
               if (colon == NULL) break;
               comma = strchr(colon, ',');
               *colon = '\0';
-              sh->field[sh->nfields] = strdup(q);
-              sh->flags[sh->nfields] = (unsigned)strtoul(colon + 1, NULL, 10);
-              sh->nfields++;
+              nm = strdup(q);
+              fl = (unsigned)strtoul(colon + 1, NULL, 10);
+              if (nm == NULL) abort();
+              if ((sh->nall & (sh->nall - 1)) == 0) {
+                int cap_ = sh->nall ? 2 * sh->nall : 8;
+                sh->all = realloc(sh->all, (size_t)cap_ * sizeof(*sh->all));
+                sh->allf = realloc(sh->allf, (size_t)cap_ * sizeof(*sh->allf));
+                if (sh->all == NULL || sh->allf == NULL) abort();
+              }
+              sh->all[sh->nall] = nm;
+              sh->allf[sh->nall] = fl;
+              sh->nall++;
+              if (sh->nfields < PROF_MAX_FIELDS) {
+                sh->field[sh->nfields] = nm;
+                sh->flags[sh->nfields] = fl;
+                sh->nfields++;
+              }
               if (comma == NULL) break;
               q = comma + 1;
             }
@@ -2122,25 +2141,25 @@ int qjs_aot_prof_access_shapes(const uint8_t dg[16], int pc, int which, const ch
   for (k = 0; k < ps->nshapes; k++) {
     const ProfShape *sh = prof_shape_by_id((int)ps->shape[k]);
     int idx = -1, d = out->n, t;
-    if (sh == NULL || (sh->proto != 1 && sh->proto != 2) || sh->isproto || sh->nprops != sh->nfields || sh->nfields > 32 || sh->nfields < 1) { if (why) fprintf(stderr, "why: site pc %d .%s: shape %d unusable (proto %d isproto %d nprops %d nfields %d)\n", pc, name, (int)ps->shape[k], sh ? sh->proto : -1, sh ? sh->isproto : -1, sh ? sh->nprops : -1, sh ? sh->nfields : -1); return 0; }
-    for (f = 0; f < sh->nfields; f++) {
-      if (sh->field[f] == NULL || strlen(sh->field[f]) >= 40 || sh->flags[f] != 7) { if (why) fprintf(stderr, "why: site pc %d .%s: shape %d has a non-plain field\n", pc, name, (int)ps->shape[k]); return 0; }
-      if (idx < 0 && strcmp(sh->field[f], name) == 0) idx = f;
+    if (sh == NULL || (sh->proto != 1 && sh->proto != 2) || sh->isproto || sh->nprops != sh->nall || sh->nall > QJS_AOT_SITE_MAXF || sh->nall < 1) { if (why) fprintf(stderr, "why: site pc %d .%s: shape %d unusable (proto %d isproto %d nprops %d nfields %d)\n", pc, name, (int)ps->shape[k], sh ? sh->proto : -1, sh ? sh->isproto : -1, sh ? sh->nprops : -1, sh ? sh->nall : -1); return 0; }
+    for (f = 0; f < sh->nall; f++) {
+      if (sh->all[f] == NULL || strlen(sh->all[f]) >= 40 || sh->allf[f] != 7) { if (why) fprintf(stderr, "why: site pc %d .%s: shape %d has a non-plain field\n", pc, name, (int)ps->shape[k]); return 0; }
+      if (idx < 0 && strcmp(sh->all[f], name) == 0) idx = f;
     }
     if (idx < 0 && (write || sh->proto != 1)) { if (why) fprintf(stderr, "why: site pc %d .%s: shape %d lacks the field\n", pc, name, (int)ps->shape[k]); return 0; }
     /* a read the object's prototype answers (the field is a default there): slot -1 */
     if (!write && ps->slot[k] >= 0 && ps->slot[k] != idx) { if (why) fprintf(stderr, "why: site pc %d .%s: profile slot %d != field index %d (site mapping)\n", pc, name, ps->slot[k], idx); return 0; }
     for (t = 0; t < d; t++) {
-      if (out->nf[t] != sh->nfields) continue;
-      for (f = 0; f < sh->nfields && strcmp(out->f[t][f], sh->field[f]) == 0; f++) {}
-      if (f == sh->nfields && out->pk[t] == sh->pk && out->proto[t] == sh->proto) break;
+      if (out->nf[t] != sh->nall) continue;
+      for (f = 0; f < sh->nall && strcmp(out->f[t][f], sh->all[f]) == 0; f++) {}
+      if (f == sh->nall && out->pk[t] == sh->pk && out->proto[t] == sh->proto) break;
     }
     if (t < d) { out->hits[t] += ps->hits[k]; continue; }
     out->pk[d] = sh->pk;
     out->proto[d] = sh->proto;
     snprintf(out->digest[d], 33, "%s", sh->proto == 1 ? sh->digest : "");
-    out->nf[d] = sh->nfields;
-    for (f = 0; f < sh->nfields; f++) snprintf(out->f[d][f], 40, "%s", sh->field[f]);
+    out->nf[d] = sh->nall;
+    for (f = 0; f < sh->nall; f++) snprintf(out->f[d][f], 40, "%s", sh->all[f]);
     out->slot[d] = idx;
     out->hits[d] = ps->hits[k];
     out->n++;
@@ -2173,12 +2192,60 @@ int qjs_aot_prof_access_shapes(const uint8_t dg[16], int pc, int which, const ch
       int ab_ = out->absent[j];
       out->absent[j] = out->absent[j - 1]; out->absent[j - 1] = ab_;
       unsigned long long pk_ = out->pk[j]; unsigned h_ = out->hits[j]; int nf_ = out->nf[j], sl_ = out->slot[j], pr_ = out->proto[j];
-      char dg_[33], f_[32][40];
+      static char f_[QJS_AOT_SITE_MAXF][40];
+      char dg_[33];
       memcpy(dg_, out->digest[j], 33); memcpy(f_, out->f[j], sizeof(f_));
       out->proto[j] = out->proto[j - 1]; out->proto[j - 1] = pr_; out->pk[j] = out->pk[j - 1]; out->hits[j] = out->hits[j - 1]; out->nf[j] = out->nf[j - 1]; out->slot[j] = out->slot[j - 1];
       memcpy(out->digest[j], out->digest[j - 1], 33); memcpy(out->f[j], out->f[j - 1], sizeof(f_));
       out->pk[j - 1] = pk_; out->hits[j - 1] = h_; out->nf[j - 1] = nf_; out->slot[j - 1] = sl_;
       memcpy(out->digest[j - 1], dg_, 33); memcpy(out->f[j - 1], f_, sizeof(f_));
+    }
+  }
+  return out->n > 0;
+}
+
+/* The shapes the profile saw for the field `name` at any access of function `dg` (each record whose recorded slot is the name's index in the shape): for an access
+   with no record of its own, whose test against these shapes is still a real shape test. 0 when none, more than four, or a saturated record is among them. */
+int qjs_aot_prof_name_shapes(const uint8_t dg[16], const char *name, QjsAotSiteShapes *out) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i, k, f, t;
+  memset(out, 0, sizeof(*out));
+  if (!e || g_shapes == NULL || name == NULL) return 0;
+  for (i = 0; i < e->nsites; i++) {
+    const ProfSite *ps = &e->sites[i];
+    unsigned sum = 0;
+    int mine = 0;
+    for (k = 0; k < ps->nshapes; k++) {
+      const ProfShape *sh = prof_shape_by_id((int)ps->shape[k]);
+      sum += ps->hits[k];
+      if (sh != NULL && ps->slot[k] >= 0 && ps->slot[k] < sh->nall && sh->all[ps->slot[k]] != NULL && strcmp(sh->all[ps->slot[k]], name) == 0) mine = 1;
+    }
+    if (!mine) continue;
+    if (ps->count != sum) return 0;
+    for (k = 0; k < ps->nshapes; k++) {
+      const ProfShape *sh = prof_shape_by_id((int)ps->shape[k]);
+      int idx = -1;
+      if (sh == NULL || (sh->proto != 1 && sh->proto != 2) || sh->isproto || sh->nprops != sh->nall || sh->nall > QJS_AOT_SITE_MAXF || sh->nall < 1) return 0;
+      for (f = 0; f < sh->nall; f++) {
+        if (sh->all[f] == NULL || strlen(sh->all[f]) >= 40 || sh->allf[f] != 7) return 0;
+        if (idx < 0 && strcmp(sh->all[f], name) == 0) idx = f;
+      }
+      if (idx < 0) return 0;
+      for (t = 0; t < out->n; t++) {
+        if (out->nf[t] != sh->nall || out->pk[t] != sh->pk || out->proto[t] != sh->proto) continue;
+        for (f = 0; f < sh->nall && strcmp(out->f[t][f], sh->all[f]) == 0; f++) {}
+        if (f == sh->nall) break;
+      }
+      if (t < out->n) { out->hits[t] += ps->hits[k]; continue; }
+      if (out->n >= 4) return 0;
+      out->pk[t] = sh->pk;
+      out->proto[t] = sh->proto;
+      snprintf(out->digest[t], 33, "%s", sh->proto == 1 ? sh->digest : "");
+      out->nf[t] = sh->nall;
+      for (f = 0; f < sh->nall; f++) snprintf(out->f[t][f], 40, "%s", sh->all[f]);
+      out->slot[t] = idx;
+      out->hits[t] = ps->hits[k];
+      out->n++;
     }
   }
   return out->n > 0;

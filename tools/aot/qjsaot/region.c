@@ -62,6 +62,9 @@ typedef struct RGuard {
   int getter;             /* the arms are the getters of an accessor read (`o.x`), found as accessor properties */
   int cid;                /* TRUST: the dispatch is on the callee value (the method the receiver's read produced) against the function each arm's global holds (cidq: its constant path) */
   int cidq[RG_MAXT];
+  int pmeth;              /* TRUST: the arms are the compiled callees the profile saw (no bundle target): a receiver shape is bound to an arm on first sight (rk_pmb_), from the
+                             dispatch shapes the profile names for the method read (npq, pq: hashed by construction), with the method chain held by facts of the word */
+  int npq, pq[4];
 } RGuard;
 static int g_rg_getter;   /* rg_call is expanding an accessor read */
 
@@ -236,8 +239,8 @@ typedef struct RCtx {
   char (*invn)[24]; int ninv, invcap; int nmemo;   /* TRUST: a path whose value the bundle shows is one int constant (the code uses it, the init checks it) */
   /* T13, the per-site profile-set dispatch: the shapes (class table index, ordered field list) the dispatches test against, built at init (rk_dx_); the shape-test CSE: the variable (rgd_N) that
      holds the matched shape of a value, valid while dsx_ep is the epoch it was made in (an op that may add or delete a field, and every block start, moves the epoch on) */
-  struct RDsh { int k, nn; char names[32][40]; } dsh[48]; int ndsh;
-  unsigned dsx_ep; struct { int inst, base; unsigned ep; int var; } dsx[96]; int ndsx; int ndx;
+  struct RDsh { int k, nn; char names[QJS_AOT_SITE_MAXF][40]; char dg[33]; } dsh[48]; int ndsh;
+  unsigned dsx_ep; struct { int inst, base; unsigned ep; int var; } dsx[96]; int ndsx; int ndx; int npbl;
   unsigned lent;   /* the parameters of the root that it only reads, so a caller may lend its stack objects to them (rg_lent_mask) */
   /* F21: the root arguments whose value a trusted fixed-slot access depends on, tested once at the entry (an object of one of the classes the accesses assume), and the accesses
      refused trust because their receiver is neither made by the region nor tied to such an argument (the dominance check, QJS_AOT_REGION_DOMCHECK) */
@@ -1420,6 +1423,7 @@ static const char *rg_xlabel(RCtx *c, int xi, int pc, const char *what, char *bu
 static void rg_arm_eq(RCtx *c, int gi, int t, const char *sh, char *buf, size_t cap) {
   const RGuard *G = &c->gd[gi];
   int kk = G->kcls[t];
+  if (G->pmeth) { snprintf(buf, cap, "rg_pmq_%s_%d(ctx, %s) == %d", c->hex, gi, sh, t); return; }
   if (!G->crecv && kk >= 0 && kk < c->ncls && c->cls[kk].nsh > 1)
     snprintf(buf, cap, "(%s == rk_sa_%s_%d[%d] || (rk_sa_%s_%d[%d] != NULL && rg_inx_%s(rk_sx_%s[%d], %d, %s)))", sh, c->hex, gi, t, c->hex, gi, t, c->hex, c->hex, kk, c->cls[kk].nsh, sh);
   else
@@ -1806,16 +1810,23 @@ static int rg_poly_field(RCtx *c, RInst *I, const Q2Insn *in, const char *name, 
 typedef struct RDisp { int n, sh[4], slot[4]; unsigned cls; int dcp; } RDisp;
 static int g_disp_quiet;
 static int rg_disp_on(void) { static int off = -1; if (off < 0) off = getenv("QJS_AOT_REGION_NODISP") != NULL; return !off; }
+/* A dispatch shape of a class no constant path reaches (k == RG_KPROF): the profile names its constructor's digest and its ordered fields, and the shape is bound from the
+   first receiver that has it (rk_pb_), as the hashed shape the prototype of that receiver reaches by adding those fields; init builds none. */
+#define RG_KPROF (-2)
+#define RG_BASE_THIS (-7)   /* the shape-test CSE key of an instance's `this` (no value id) */
+static int rg_prof_on(void) { static int off = -1; if (off < 0) off = getenv("QJS_AOT_REGION_NOPROF") != NULL; return !off; }
 static int rg_dsh_idx(RCtx *c, int k, const QjsAotSiteShapes *S, int j) {
   int q, f;
   for (q = 0; q < c->ndsh; q++) {
     if (c->dsh[q].k != k || c->dsh[q].nn != S->nf[j]) continue;
+    if (k == RG_KPROF && strcmp(c->dsh[q].dg, S->digest[j]) != 0) continue;
     for (f = 0; f < S->nf[j] && strcmp(c->dsh[q].names[f], S->f[j][f]) == 0; f++) {}
     if (f == S->nf[j]) return q;
   }
   if (c->emit || c->ndsh >= 48) return -1;
   c->dsh[c->ndsh].k = k;
   c->dsh[c->ndsh].nn = S->nf[j];
+  snprintf(c->dsh[c->ndsh].dg, sizeof(c->dsh[0].dg), "%s", k == RG_KPROF ? S->digest[j] : "");
   for (f = 0; f < S->nf[j]; f++) snprintf(c->dsh[c->ndsh].names[f], 40, "%s", S->f[j][f]);
   return c->ndsh++;
 }
@@ -1885,6 +1896,24 @@ static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, i
   int any_multi = 0, has_lit = 0;
   if (!rg_trust_on() || !rg_disp_on() || I->g == NULL || name == NULL || qjsaot_region_mode() != 2) return 0;
   nr = qjs_aot_bundle_receivers_named(I->g, in->pc, write ? 1 : 0, name, cl, 32);
+  if (nr < 1 && rg_prof_on()) {
+    /* no receiver the analysis names: the shapes the profile saw at the site, each bound from a receiver that has it (a constructor-made shape: its prototype's
+       constructor has the profiled digest) or, for an object literal, built on Object.prototype at init. A read is of an own data slot of a held shape, so the shape
+       test alone proves it; an absent field or a saturated site is not served */
+    if (!qjs_aot_prof_access_shapes(I->g->digest, in->pc, which, name, write, &S) && !qjs_aot_prof_name_shapes(I->g->digest, name, &S)) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: the profile has no shapes for the access or the name\n", I->g->name, in->pc, name); return 0; }
+    if (S.saturated || S.n < 1 || S.n > 4) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: %d shapes, saturated %d\n", I->g->name, in->pc, name, S.n, S.saturated); return 0; }
+    for (j = 0; j < S.n; j++) {
+      if (S.slot[j] < 0 || (S.proto[j] != 1 && S.proto[j] != 2) || (S.proto[j] == 1 && strlen(S.digest[j]) != 32)) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: shape %d slot %d proto %d\n", I->g->name, in->pc, name, j, S.slot[j], S.proto[j]); return 0; }
+      d->sh[j] = rg_dsh_idx(c, S.proto[j] == 2 ? -1 : RG_KPROF, &S, j);
+      if (d->sh[j] < 0) return 0;
+      d->slot[j] = S.slot[j];
+    }
+    d->n = S.n;
+    d->dcp = -1;
+    d->cls = ~0u;   /* the field may hold any kind: no store narrows */
+    if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch on %d shape(s)\n", I->g->name, in->pc, name, d->n);
+    return 1;
+  }
   if (nr < 1) { if (why) fprintf(stderr, "why: %s pc %d .%s: dispatch: no receivers named (%d)\n", I->g->name, in->pc, name, nr); return 0; }
   /* the receiver classes, one per constructor (several allocation sites of one constructor and one construction field list are one class) */
   for (r = 0; r < nr; r++) {
@@ -2001,12 +2030,23 @@ static void rg_disp_off(RCtx *c, RInst *I, const char *val, int base, const RDis
   }
   if (e >= 0) c->dsx[e].ep = c->dsx_ep;
   fprintf(o, "        const void *sh_;\n        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n", val, xl);
-  fprintf(o, "        sh_ = *(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n        ", val);
-  for (j = 0; j < d->n; j++) {
-    if (d->slot[j] < 0) fprintf(o, "if (sh_ == rk_dx_%s[%d]) { off_ = 0xffffffffu; rgd_%d = %d; } else ", c->hex, d->sh[j], var, d->sh[j]);
-    else fprintf(o, "if (sh_ == rk_dx_%s[%d]) { off_ = %du * QJS_AOT_SIZEOF_JSPROPERTY; rgd_%d = %d; } else ", c->hex, d->sh[j], d->slot[j], var, d->sh[j]);
+  fprintf(o, "        sh_ = *(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n", val);
+  {
+    /* a shape bound from a receiver (RG_KPROF) is unbound until a receiver that has it reaches a test: the miss binds what it can and tests again */
+    int pb_ = 0, lb_ = c->npbl++;
+    for (j = 0; j < d->n; j++) if (c->dsh[d->sh[j]].k == RG_KPROF) pb_ = 1;
+    if (pb_) fprintf(o, "        rgpb_%d:;\n", lb_);
+    fprintf(o, "        ");
+    for (j = 0; j < d->n; j++) {
+      if (d->slot[j] < 0) fprintf(o, "if (sh_ == rk_dx_%s[%d]) { off_ = 0xffffffffu; rgd_%d = %d; } else ", c->hex, d->sh[j], var, d->sh[j]);
+      else fprintf(o, "if (sh_ == rk_dx_%s[%d]) { off_ = %du * QJS_AOT_SIZEOF_JSPROPERTY; rgd_%d = %d; } else ", c->hex, d->sh[j], d->slot[j], var, d->sh[j]);
+    }
+    if (pb_) {
+      fprintf(o, "{ if (__builtin_expect(rk_pb_%s(ctx, sh_, (const int8_t[4]){", c->hex);
+      for (j = 0; j < 4; j++) fprintf(o, "%s%d", j ? ", " : "", j < d->n && c->dsh[d->sh[j]].k == RG_KPROF ? d->sh[j] : -1);
+      fprintf(o, "}), 0)) goto rgpb_%d; goto %s; }\n", lb_, xl);
+    } else fprintf(o, "goto %s;\n", xl);
   }
-  fprintf(o, "goto %s;\n", xl);
 }
 /* a read of the field at the dispatched slot */
 static void rg_disp_read(RCtx *c, RInst *I, const Q2Insn *in, int ii, int xpc, const char *val, int base, const char *dst, const RDisp *d) {
@@ -3231,7 +3271,7 @@ static int rg_cid_site(RCtx *c, RInst *I, int call_idx, const char *method) {
 static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, char (*rootcur)[40], const Q2Func *root, int exit_pc, const char *resvar) {
   RInst *I = c->in[ii];
   const JSAotGenFunc *tg[RG_MAXT];
-  int nt, t, gi, recv_val, k, clsmode = 0, clsite[RG_MAXT], thru = 0, kc[RG_MAXT], known = 0, tcp = -1, crecv = 0, sup = 0, supid = -1, cid = 0, cidq[RG_MAXT];
+  int nt, t, gi, recv_val, k, clsmode = 0, clsite[RG_MAXT], thru = 0, kc[RG_MAXT], known = 0, tcp = -1, crecv = 0, sup = 0, supid = -1, cid = 0, cidq[RG_MAXT], pmeth = 0, pmq[4] = {-1, -1, -1, -1}, pmq_n = 0;
   char clctor[RG_MAXT][48];
   char method[40];
   FILE *o = c->o;
@@ -3297,6 +3337,37 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     RCbPlan cp_;
     if (rg_cb_plan(c, I, ii, (int)call->win_val[0], &cp_) && cp_.callidx == (int)(call - I->q.insns)) return rg_arrcb(c, ii, call, exit_pc, rootcur, root);
   }
+  if (nt <= 0 && rg_trust_on() && rg_prof_on() && !thru && !sup && call->rop == ROP_call_method && call->nuse >= 2) {
+    /* A site the bundle cannot resolve whose profile saw only compiled functions of the unit called there: one arm per callee, a receiver bound to its arm at its
+       first sight among the shapes the profile saw at the method read */
+    char pcal[4][33];
+    int pkind[4], pn = 0, pk, ok_ = 1;
+    unsigned long long phits[4];
+    QjsAotSiteShapes S;
+    if (qjs_aot_prof_callees(I->g->digest, call->next, &pn, pcal, pkind, phits) && pn >= 1 && pn <= 4) {
+      for (pk = 0; pk < pn && ok_; pk++) {
+        const JSAotGenFunc *g_ = pkind[pk] == 1 && qjs_aot_unit_has(pcal[pk]) ? qjs_aot_unit_func(pcal[pk]) : NULL;
+        if (g_ == NULL || rg_noinl(g_)) ok_ = 0; else tg[pk] = g_;
+      }
+      if (ok_ && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 0, method, 0, &S) && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 1, method, 0, &S)) {
+        /* a method read the caches answer from the prototype has no record of its own: the receiver is one of the region's profile-bound dispatch shapes */
+        S.n = 0;
+        pmq_n = -1;
+      }
+      if (ok_ && (S.saturated || S.n > 4)) ok_ = 0;
+      if (ok_ && pmq_n >= 0) {
+        int j_;
+        pmq_n = S.n;
+        for (j_ = 0; j_ < S.n && ok_; j_++) {
+          if (S.proto[j_] != 1 || strlen(S.digest[j_]) != 32) { ok_ = 0; break; }
+          pmq[j_] = rg_dsh_idx(c, RG_KPROF, &S, j_);
+          if (pmq[j_] < 0) ok_ = 0;
+        }
+      }
+      if (ok_) { nt = pn; pmeth = 1; }
+      else if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: %s pc %d .%s: profile arms refused (callees %d, receiver shapes)\n", I->g->name, call->pc, method, pn);
+    }
+  }
   if (nt <= 0 && getenv("QJS_AOT_REGION_KEEPNATIVE") == NULL) {
     /* A site the bundle cannot resolve whose profile saw compiled functions called there: out of line it costs a property lookup and a generic
        call each time, which the ordinary body's per-site cache and direct entries avoid. The region is not built. */
@@ -3333,6 +3404,12 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       char pn0[4][40];
       int pnn0 = 0;
       if (rg_cpath(&I->q, recv_val, pn0, &pnn0)) nr = 0;
+    }
+    if (pmeth) {
+      int u_;
+      for (u_ = 0; u_ < nt; u_++) { kc[u_] = -1; clsite[u_] = -1; clctor[u_][0] = 0; }
+      known = 0; clsmode = 0; crecv = 0;
+      goto recv_done;
     }
     if (nr <= 0) {
       char pn[4][40];
@@ -3451,6 +3528,8 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     G->cid = cid;
     for (t = 0; cid && t < nt; t++) G->cidq[t] = cidq[t];
     G->fwd = g_rg_fwd;
+    G->pmeth = pmeth;
+    if (pmeth) { int q_; G->npq = pmq_n; for (q_ = 0; q_ < pmq_n; q_++) G->pq[q_] = pmq[q_]; }   /* npq -1: any profile-bound dispatch shape of the region */
     if (G->ntg == 0) { G->ntg = nt; for (t = 0; t < nt; t++) G->tg[t] = tg[t]; G->cls_mode = clsmode; for (t = 0; clsmode && t < nt; t++) { G->cls_site[t] = clsite[t]; snprintf(G->cls_ctor[t], sizeof(G->cls_ctor[0]), "%s", clctor[t]); G->kcls[t] = kc[t]; } G->known = known; G->tcp = tcp; G->sup = supid + 1; G->crecv = crecv; G->getter = g_rg_getter; if (crecv) G->kcls[0] = -1; }
     else if (G->ntg != nt) return rg_fail(c, "pc %d: .%s dispatches differently at two sites", call->pc, method);
     else for (t = 0; t < nt; t++) if (G->tg[t] != tg[t]) return rg_fail(c, "pc %d: .%s dispatches differently at two sites", call->pc, method);
@@ -3515,6 +3594,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     J->par_cons = 0;
     if (sup) snprintf(J->co, sizeof(J->co), "rg_su_%s_%d", c->hex, supid);
     else if (thru || cid) snprintf(J->co, sizeof(J->co), "rg_tf_%s_%d[%d]", c->hex, gi, t);
+    else if (rg_trust_on() && pmeth) snprintf(J->co, sizeof(J->co), "(rg_fv_%s_%d[%d])", c->hex, gi, t);   /* bound and held by the arm's binder, not at init (no fixed cells) */
     else if (rg_trust_on()) snprintf(J->co, sizeof(J->co), "rg_fv_%s_%d[%d]", c->hex, gi, t);   /* bound and held at init */
     else snprintf(J->co, sizeof(J->co), "rg_fo_%s_%d(ctx, %s, %d)", c->hex, gi, J->self, t);
     J->kcls = rg_trust_on() && !thru && !crecv && !cid ? kc[t] + 1 : 0;
@@ -4040,6 +4120,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       /* F64: a typed producer, or a numeric consumer of typed operands, is emitted by region_fn_var.inc; a typed load goes through the old case into a scratch JSValue */
       c->ck_pend = 0; c->ck_conf = 0;
       if (rg_field_rop(in->rop)) c->ck_pend = 1; else if (!rg_shape_stable(in->rop)) c->ck_epoch++;
+      if (rg_trust_on() && rg_prof_on() && rg_field_rop(in->rop) && in->rop != ROP_put_field && in->rop != ROP_put_field_xfer && rg_cold(I, in)) {
+        /* a field read the profile never executed: an exit (the profile has no shape for it, and the fast body is built for the profiled paths only) */
+        if (c->emit) fprintf(o, "        goto %s; /* field read: never executed in the profile */\n", xl);
+        goto rg_op_done;
+      }
       if (rg_ty_op(c, I, in, dv, dv2, u0, u1, xl)) goto rg_op_done;
       ldmask_ = c->emit ? rg_ty_wrap_begin(c, I, in, o) : 0;
       switch (in->rop) {
@@ -4251,6 +4336,19 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!rg_trust_field(I, in, 0, to_, sizeof(to_))) return rg_fail(c, "pc %d: .%s has no verified position", in->pc, nm);
             if (c->emit) { rg_verify(c, I, in, 0, I->self, nm, to_, xl); rg_inv_read(c, I, o, dv, I->self, to_, nm); }
             break;
+          }
+          if (rg_trust_on() && rg_prof_on() && !rg_trust_field(I, in, 0, tmp_, sizeof(tmp_))) {
+            /* `this.name` with no class position: a compare with the shapes the profile saw at this site */
+            RDisp td_;
+            if (rg_disp_plan(c, I, in, nm, 0, 0, &td_)) {
+              if (c->emit) {
+                char dst_[40];
+                fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self);
+                snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv);
+                rg_disp_read(c, I, in, ii, xpc, I->self, RG_BASE_THIS, dst_, &td_);
+              }
+              break;
+            }
           }
           if (!c->emit) {
             if (!rg_trust_field(I, in, 0, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, dv2, nm, 0, 0, 1)) return rg_fail(c, "pc %d: .%s requirements", in->pc, nm);
@@ -4660,8 +4758,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               int k_;
               snprintf(key, sizeof(key), "L|%s", ob);
               if (rg_hk_unsafe(c, key, &k_, c->arr_mut) == 0)
-                rs_add(&c->hoist, "    if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) return aot_g_%s(ctx, f, fr, entry_pc);\n"
-                                   "    rgm_%d = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(rgm_%d) != JS_TAG_INT, 0)) return aot_g_%s(ctx, f, fr, entry_pc);\n    rgmv_%d = 1;\n", ob, ob, c->hex, k_, ob, k_, c->hex, k_);
+                rs_add(&c->hoist, "    if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING) rgm_%d = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%s) & QJS_AOT_STRING_LEN_MASK));\n"
+                                   "    else if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%s) <= 0x7fffffffu) rgm_%d = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%s));\n    else {\n"
+                                   "    if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) return aot_g_%s(ctx, f, fr, entry_pc);\n"
+                                   "    rgm_%d = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(rgm_%d) != JS_TAG_INT, 0)) return aot_g_%s(ctx, f, fr, entry_pc); }\n    rgmv_%d = 1;\n",
+                       ob, k_, ob, ob, ob, k_, ob, ob, ob, c->hex, k_, ob, k_, c->hex, k_);
               fprintf(o, "        %sv%d = rgm_%d;\n", I->pfx, dv, k_);
               snprintf(b_, sizeof(b_), "%sv%d", I->pfx, dv);
               rg_inv_add(c, b_);
@@ -4673,9 +4774,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               /* the length of an array the region never changes, of the same array on every pass: read once */
               int k_ = c->nmemo++;
               fprintf(o, "        if (__builtin_expect(!rgmv_%d, 0)) { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%s);\n"
+                         "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING) rgm_%d = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)ap_ & QJS_AOT_STRING_LEN_MASK));\n"
+                         "          else if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING_ROPE && *(const uint32_t *)ap_ <= 0x7fffffffu) rgm_%d = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)ap_);\n          else {\n"
                          "          if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
-                         "          rgm_%d = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(rgm_%d) != JS_TAG_INT, 0)) goto %s; rgmv_%d = 1; }\n        %sv%d = rgm_%d;\n",
-                      k_, b_, b_, xl, k_, b_, k_, xl, k_, I->pfx, dv, k_);
+                         "          rgm_%d = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(rgm_%d) != JS_TAG_INT, 0)) goto %s; }\n          rgmv_%d = 1; }\n        %sv%d = rgm_%d;\n",
+                      k_, b_, b_, k_, b_, k_, b_, xl, k_, b_, k_, xl, k_, I->pfx, dv, k_);
               snprintf(b_, sizeof(b_), "%sv%d", I->pfx, dv);
               rg_inv_add(c, b_);
               break;
@@ -4684,6 +4787,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (c->emit && getenv("QJS_AOT_REGION_LENCOUNT") == NULL) {   /* also without TRUST: the element count is not the length of `new Array(n)` */
             /* TRUST: an array's `length` is its first property, whatever its storage (a fast array's element count is not its length when it ends
                in holes): an int there, anything else leaves */
+            /* a string's length is its header's (a rope's its first word): strings never change */
+            fprintf(o, "        if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_STRING) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%sv%d) & QJS_AOT_STRING_LEN_MASK));\n"
+                       "        else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%sv%d) <= 0x7fffffffu) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%sv%d));\n        else\n",
+                    I->pfx, u0, I->pfx, dv, I->pfx, u0, I->pfx, u0, I->pfx, u0, I->pfx, dv, I->pfx, u0);
             fprintf(o, "        { if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%sv%d) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
                        "          %sv%d = *q2_slotp(%sv%d, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s; }\n",
                     I->pfx, u0, I->pfx, u0, xl, I->pfx, dv, I->pfx, u0, I->pfx, dv, xl);
@@ -5531,6 +5638,79 @@ static void rg_emit_init(RCtx *c) {
   fprintf(o, "static void *rk_s_%s[%d]; static JSObject *rk_p_%s[%d];\n", h, c->ncls > 0 ? c->ncls : 1, h, c->ncls > 0 ? c->ncls : 1);
   if (c->ndsh > 0) fprintf(o, "static void *rk_dx_%s[%d];   /* the shapes the per-site dispatches test against (T13) */\n", h, c->ndsh);
   {
+    int any_pb = 0;
+    for (q = 0; q < c->ndsh; q++) if (c->dsh[q].k == RG_KPROF) any_pb = 1;
+    if (any_pb) {
+      /* the binder of the shapes the profile names by constructor digest and ordered fields: the receiver's shape `sh` is the dispatch shape q when its prototype's own
+         `constructor` is a function of that digest and the hashed shape that prototype reaches by adding the fields in order is `sh` itself; it is then held (never
+         freed or edited in place) and stored. Runs no JS; a dispatch shape is tried a bounded number of times */
+      fprintf(o, "static uint8_t rk_pbt_%s[%d];\n", h, c->ndsh);
+      fprintf(o, "static __attribute__((noinline, cold)) int rk_pb_%s(JSContext *ctx, const void *sh, const int8_t qs[4])\n{\n", h);
+      fprintf(o, "  static const uint8_t dg_[%d][16] = {", c->ndsh);
+      for (q = 0; q < c->ndsh; q++) {
+        int b_;
+        fprintf(o, "%s{", q ? ", " : "");
+        for (b_ = 0; b_ < 16; b_++) { unsigned x_ = 0; if (c->dsh[q].k == RG_KPROF) sscanf(c->dsh[q].dg + 2 * b_, "%2x", &x_); fprintf(o, "%s%u", b_ ? "," : "", x_); }
+        fprintf(o, "}");
+      }
+      fprintf(o, "};\n");
+      fprintf(o, "  JSObject *P = *(JSObject *const *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROTO); JSValue pv, cv; uint32_t off; uint8_t dg[16]; int i, bound = 0;\n");
+      fprintf(o, "  if (P == NULL) return 0;\n  pv = JS_MKPTR(JS_TAG_OBJECT, P);\n");
+      fprintf(o, "  { JSAtom ca = JS_NewAtom(ctx, \"constructor\"); int ok = qjs_aot_shape_rslot(*(const void *const *)((const char *)P + QJS_AOT_OFF_JSOBJECT_SHAPE), (uint32_t)ca, &off); JS_FreeAtom(ctx, ca); if (!ok) return 0; }\n");
+      fprintf(o, "  cv = *q2_slotp(pv, off);\n  if (!qjs_aot_function_digest(cv, dg)) return 0;\n");
+      fprintf(o, "  for (i = 0; i < 4; i++) {\n    int q = qs[i]; void *c_ = NULL;\n    if (q < 0 || rk_dx_%s[q] != NULL || rk_pbt_%s[q] >= 8 || memcmp(dg, dg_[q], 16) != 0) continue;\n    rk_pbt_%s[q]++;\n    switch (q) {\n", h, h, h);
+      for (q = 0; q < c->ndsh; q++) {
+        const struct RDsh *D = &c->dsh[q];
+        if (D->k != RG_KPROF) continue;
+        fprintf(o, "    case %d: { uint32_t at_[%d]; int j_;\n", q, D->nn > 0 ? D->nn : 1);
+        for (j = 0; j < D->nn; j++) { fprintf(o, "      at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, D->names[j]); fprintf(o, ");\n"); }
+        fprintf(o, "      c_ = qjs_aot_class_shape(ctx, pv, at_, %d);\n      for (j_ = 0; j_ < %d; j_++) JS_FreeAtom(ctx, (JSAtom)at_[j_]);\n      break; }\n", D->nn, D->nn);
+      }
+      fprintf(o, "    default: break;\n    }\n");
+      fprintf(o, "    if (c_ == NULL) continue;\n    if (c_ != sh || q2_phn >= Q2_PH_MAX) { qjs_aot_shape_release(JS_GetRuntime(ctx), c_); continue; }\n");
+      fprintf(o, "    q2_ph[q2_phn++] = c_; rk_dx_%s[q] = c_; bound = 1;\n  }\n  return bound;\n}\n", h);
+    }
+  }
+  for (gi = 0; gi < c->ngd; gi++) {
+    const RGuard *G = &c->gd[gi];
+    int t_, b_;
+    if (!G->dispatch || !G->pmeth) continue;
+    /* the arms of a profile dispatch: a receiver shape is bound to the arm whose callee its method chain finds, once. The shape must be one of the method read's
+       profiled shapes (bound by rk_pb_: hashed and held, so it is never edited in place), the method a plain data property its prototype chain finds (no JS runs), and
+       the chain (each object's absence of the name, each prototype link, the holder's property) facts of the word; the function is held, one per arm */
+    fprintf(o, "static int rg_ml_%s(JSContext *ctx, JSValue start, const char *name, const uint8_t *dg, JSValue *out);\n", h);
+    fprintf(o, "static const void *rk_pm_%s_%d[4]; static int8_t rk_pa_%s_%d[4]; static uint8_t rk_pmn_%s_%d, rk_pmt_%s_%d;\n", h, gi, h, gi, h, gi, h, gi);
+    fprintf(o, "static __attribute__((noinline, cold)) int rk_pmb_%s_%d(JSContext *ctx, const void *sh)\n{\n", h, gi);
+    fprintf(o, "  static const uint8_t dg_[%d][16] = {", G->ntg);
+    for (t_ = 0; t_ < G->ntg; t_++) { fprintf(o, "%s{", t_ ? ", " : ""); for (b_ = 0; b_ < 16; b_++) fprintf(o, "%s%u", b_ ? "," : "", G->tg[t_]->digest[b_]); fprintf(o, "}"); }
+    fprintf(o, "};\n  JSValue fv, fv2 = JS_UNDEFINED; uint8_t dg[16]; JSAtom a; int t, ok, i, mine = 0;\n");
+    fprintf(o, "  if (rk_pmn_%s_%d >= 4 || rk_pmt_%s_%d >= 16) return -1;\n  rk_pmt_%s_%d++;\n", h, gi, h, gi, h, gi);
+    {
+      int qs_[48], nq_ = 0, q_;
+      if (G->npq >= 0) for (q_ = 0; q_ < G->npq; q_++) qs_[nq_++] = G->pq[q_];
+      else for (q_ = 0; q_ < c->ndsh; q_++) if (c->dsh[q_].k == RG_KPROF) qs_[nq_++] = q_;
+      for (q_ = 0; q_ < nq_; q_ += 4) {
+        fprintf(o, "  rk_pb_%s(ctx, sh, (const int8_t[4]){", h);
+        for (t_ = 0; t_ < 4; t_++) fprintf(o, "%s%d", t_ ? ", " : "", q_ + t_ < nq_ ? qs_[q_ + t_] : -1);
+        fprintf(o, "});\n");
+      }
+      for (q_ = 0; q_ < nq_; q_++) fprintf(o, "  if (sh == rk_dx_%s[%d]) mine = 1;\n", h, qs_[q_]);
+    }
+    fprintf(o, "  if (!mine) return -1;\n  a = JS_NewAtom(ctx, "); rg_cstr(o, G->method); fprintf(o, ");\n");
+    fprintf(o, "  ok = qjs_aot_shape_method(sh, (uint32_t)a, &fv);\n  JS_FreeAtom(ctx, a);\n  if (!ok || !qjs_aot_function_digest(fv, dg)) return -1;\n");
+    fprintf(o, "  for (t = 0; t < %d && memcmp(dg, dg_[t], 16) != 0; t++) {}\n  if (t == %d) return -1;\n", G->ntg, G->ntg);
+    fprintf(o, "  if (rg_fv_%s_%d[t] != NULL && (const void *)rg_fv_%s_%d[t] != JS_VALUE_GET_PTR(fv)) return -1;\n", h, gi, h, gi);
+    fprintf(o, "  { JSObject *P = *(JSObject *const *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROTO);\n");
+    fprintf(o, "    if (P == NULL || !rg_ml_%s(ctx, JS_MKPTR(JS_TAG_OBJECT, P), ", h); rg_cstr(o, G->method); fprintf(o, ", dg_[t], &fv2)) return -1;\n");
+    fprintf(o, "    i = JS_VALUE_GET_PTR(fv2) == JS_VALUE_GET_PTR(fv); JS_FreeValue(ctx, fv2);\n    if (!i) return -1; }\n");
+    fprintf(o, "  if (rg_fv_%s_%d[t] == NULL && (rg_fv_%s_%d[t] = q2_fh_hold(ctx, fv, &rg_fv_%s_%d[t])) == NULL) return -1;\n", h, gi, h, gi, h, gi);
+    fprintf(o, "  rk_pm_%s_%d[rk_pmn_%s_%d] = sh; rk_pa_%s_%d[rk_pmn_%s_%d] = (int8_t)t; rk_pmn_%s_%d++;\n  return t;\n}\n", h, gi, h, gi, h, gi, h, gi, h, gi);
+    fprintf(o, "static inline __attribute__((always_inline)) int rg_pmq_%s_%d(JSContext *ctx, const void *sh)\n{\n", h, gi);
+    fprintf(o, "  if (sh == rk_pm_%s_%d[0]) return rk_pa_%s_%d[0];\n  if (sh == rk_pm_%s_%d[1]) return rk_pa_%s_%d[1];\n", h, gi, h, gi, h, gi, h, gi);
+    fprintf(o, "  if (sh == rk_pm_%s_%d[2]) return rk_pa_%s_%d[2];\n  if (sh == rk_pm_%s_%d[3]) return rk_pa_%s_%d[3];\n", h, gi, h, gi, h, gi, h, gi);
+    fprintf(o, "  return rk_pmb_%s_%d(ctx, sh);\n}\n", h, gi);
+  }
+  {
     int any_ms = 0, kq, sq;
     for (kq = 0; kq < c->ncls; kq++) if (c->cls[kq].nsh > 1) any_ms = 1;
     if (any_ms) {
@@ -5725,12 +5905,12 @@ static void rg_emit_init(RCtx *c) {
   {
     /* the shapes of object literals (T13): built on Object.prototype, the prototype a fresh `{}` has */
     int any_ = 0;
-    for (q = 0; q < c->ndsh; q++) if (c->dsh[q].k < 0) any_ = 1;
+    for (q = 0; q < c->ndsh; q++) if (c->dsh[q].k == -1) any_ = 1;
     if (any_) {
       fprintf(o, "  { JSValue t_ = JS_NewObject(ctx), op_ = JS_IsException(t_) ? JS_UNDEFINED : JS_GetPrototype(ctx, t_); JS_FreeValue(ctx, t_);\n    if (JS_VALUE_GET_TAG(op_) != JS_TAG_OBJECT) { JS_FreeValue(ctx, op_); goto out; }\n");
       for (q = 0; q < c->ndsh; q++) {
         const struct RDsh *D = &c->dsh[q];
-        if (D->k >= 0) continue;
+        if (D->k != -1) continue;
         fprintf(o, "    { uint32_t at_[%d]; int i_; void *sh_;\n", D->nn > 0 ? D->nn : 1);
         for (j = 0; j < D->nn; j++) { fprintf(o, "      at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, D->names[j]); fprintf(o, ");\n"); }
         fprintf(o, "      sh_ = qjs_aot_class_shape(ctx, op_, at_, %d);\n      for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]);\n", D->nn, D->nn);
@@ -5744,6 +5924,7 @@ static void rg_emit_init(RCtx *c) {
   for (gi = 0; gi < c->ngd; gi++) {
     RGuard *G = &c->gd[gi];
     if (G->intr || !G->dispatch) continue;
+    if (G->pmeth) continue;   /* bound from the receivers (rk_pmb_) */
     if (G->thru && G->sup > 0) continue;   /* a super target: bound after the constructs (rg_su_) */
     if (G->cid) {
       /* the function each arm's global holds, checked against the arm's body, held for the compare */

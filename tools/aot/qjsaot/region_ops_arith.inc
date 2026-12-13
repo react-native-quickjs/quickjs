@@ -111,6 +111,29 @@
             }
             break;
           }
+          if (in->narg >= 4 && in->arg[1].kind == 'b' && dv >= 0 && u0 >= 0 && getenv("QJS_AOT_REGION_NOCMPIMM") == NULL &&
+              ((int)in->arg[1].val == REG_BIN_LT || (int)in->arg[1].val == REG_BIN_LTE || (int)in->arg[1].val == REG_BIN_GT ||
+               (int)in->arg[1].val == REG_BIN_GTE || (int)in->arg[1].val == REG_BIN_EQ || (int)in->arg[1].val == REG_BIN_NEQ ||
+               (int)in->arg[1].val == REG_BIN_STRICT_EQ || (int)in->arg[1].val == REG_BIN_STRICT_NEQ)) {
+            /* a compare with an int immediate: as the compare with an int constant */
+            if (c->emit) {
+              const int sub_ = (int)in->arg[1].val, k_ = (int)(int32_t)in->arg[3].val;
+              char a_[24], d_[24];
+              snprintf(a_, sizeof(a_), "%sv%d", I->pfx, u0);
+              snprintf(d_, sizeof(d_), "%sv%d", I->pfx, dv);
+              fprintf(o, "        { JSValue kc_ = JS_MKVAL(JS_TAG_INT, %d);\n", k_);
+              if (sub_ == REG_BIN_LT || sub_ == REG_BIN_LTE || sub_ == REG_BIN_GT || sub_ == REG_BIN_GTE) {
+                rg_arith(o, sub_, d_, a_, "kc_", xl);
+              } else {
+                const int strict_ = sub_ == REG_BIN_STRICT_EQ || sub_ == REG_BIN_STRICT_NEQ, neg_ = sub_ == REG_BIN_NEQ || sub_ == REG_BIN_STRICT_NEQ;
+                fprintf(o, "          int t_; if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) t_ = JS_VALUE_GET_INT(%s) %s %d;\n", a_, a_, neg_ ? "!=" : "==", k_);
+                fprintf(o, "          else if (rg_eqv(%s, kc_, %d, &t_)) t_ = %st_;\n          else goto %s;\n", a_, strict_, neg_ ? "!" : "", xl);
+                fprintf(o, "          %s = t_ ? JS_TRUE : JS_FALSE;\n", d_);
+              }
+              fprintf(o, "        }\n");
+            }
+            break;
+          }
           if (in->narg >= 4 && in->arg[1].kind == 'b' && rg_bitimm(c, I, in, dv, u0, xl)) break;   /* region_fn_bit.inc: the bit operations with an immediate */
           if (in->narg < 4 || in->arg[1].kind != 'b' || ((int)in->arg[1].val != REG_BIN_ADD && (int)in->arg[1].val != REG_BIN_SUB)) {
             char nm[48];

@@ -143,6 +143,12 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
     if (rg_nat_kn()) fprintf(o, "        }\n");
     rg_emit_cap(c, ii, call->pc, o);
     if (rg_nat_kn()) fprintf(o, "        { static JSValue nc_; static int nh_; JSValue r_; if (nk_ == 2) { if (!nh_) { nh_ = 1; nc_ = JS_GetProperty(ctx, %s, nat_%d); } r_ = JS_Call(ctx, nc_, %s, %d, av_); } else r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, rv, call->win_n, rv, call->pc, call->win_n);
+    else if (getenv("QJS_AOT_REGION_NOSTRCALL") == NULL) {
+      /* a string receiver finds the method on String.prototype through the site's cell (no property lookup), held across the call */
+      fprintf(o, "        { static Q2StrCell sx_%d; JSValue r_, sm_;\n", call->pc);
+      fprintf(o, "          if (q2_strproto_hit(ctx, %s, &sx_%d, (uint32_t)nat_%d, &sm_)) { sm_ = JS_DupValue(ctx, sm_); r_ = JS_Call(ctx, sm_, %s, %d, av_); JS_FreeValue(ctx, sm_); }\n", rv, call->pc, call->pc, rv, call->win_n);
+      fprintf(o, "          else r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, call->win_n);
+    }
     else fprintf(o, "        { JSValue r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, call->win_n);
     rg_emit_uncap(c, ii, o);
     fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { %sRG_FREE_OWNED(); return JS_EXCEPTION; }\n", rg_nat_kn() ? "if (nk_ == 3) { JS_FreeValue(ctx, JS_GetException(ctx)); RG_FREE_OWNED(); return JS_UNDEFINED; } " : "");

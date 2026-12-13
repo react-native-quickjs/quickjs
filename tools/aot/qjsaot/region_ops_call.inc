@@ -31,7 +31,11 @@
             }
             if (vbc_ != NULL && getenv("QJS_AOT_REGION_WHY") && !c->emit) { int nt2_ = 0, unk2_ = 0, bi2_ = 0, th2_ = 0; char cl2_[40] = ""; int h2_ = qjs_aot_bundle_call_record(I->g, in->pc, &nt2_, &unk2_, &bi2_, &th2_, cl2_, sizeof(cl2_)); fprintf(stderr, "why: bound call record %d nt %d unknown %d builtin %d thru %d (%s)\n", h2_, nt2_, unk2_, bi2_, th2_, cl2_); }
             if (vbc_ != NULL && getenv("QJS_AOT_REGION_WHY") && !c->emit) fprintf(stderr, "why: bound call pc %d targets %d na %d depth %d func_kind %d vars %d ctl %d\n", in->pc, npt_, na_, I->depth, npt_ > 0 && ptg_[0] ? ptg_[0]->func_kind : -1, npt_ > 0 && ptg_[0] ? ptg_[0]->light_var_count : -1, npt_ > 0 && ptg_[0] ? ptg_[0]->ctl_count : -1);
-            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && cpok_ && pn_ >= 1 && pn_ <= 4 &&
+            /* a callee no constant path holds (a closure variable, a local): the one function the bundle names, expanded behind a test of the value (a bytecode
+               function whose code is that function's compiled code) */
+            int idg_ = !cpok_ && vbc_ == NULL && rg_trust_on() && rg_prof_on() && getenv("QJS_AOT_REGION_NOIDCALL") == NULL;
+            if (idg_) { pn_ = 1; snprintf(pg_[0], sizeof(pg_[0]), "%s", npt_ == 1 && ptg_[0] != NULL && ptg_[0]->name[0] ? ptg_[0]->name : "<fn>"); }
+            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && (cpok_ || idg_) && pn_ >= 1 && pn_ <= 4 &&
                 ptg_[0]->func_kind == 0 && ((ptg_[0]->light_var_count == 0 && ptg_[0]->ctl_count == 0) || (ptg_[0]->ctl_count >= 1 && ptg_[0]->ctl_count <= 2 && ptg_[0]->light_var_count <= 16 && ptg_[0]->var_count <= 16 && ptg_[0]->reg_count + ptg_[0]->var_count + ptg_[0]->arg_count <= 250 && getenv("QJS_AOT_REGION_NOTRYINL") == NULL)) && I->depth < 12) {
               inl_ = 1;
               for (a_ = ii; a_ >= 0 && inl_; a_ = c->in[a_]->par) { if (c->in[a_]->g == ptg_[0]) inl_ = 0; if (a_ == 0) break; }
@@ -41,7 +45,7 @@
             if (inl_) {
               int ci_ = c->nin;
               RInst *J_;
-              qc_ = rg_cp_add(c, pg_, pn_);
+              qc_ = idg_ ? 0 : rg_cp_add(c, pg_, pn_);
               if (qc_ < 0) inl_ = 0;
               if (inl_ && vbc_ != NULL) {
                 /* every expanded call of one bound function is the one body the init checks the function has */
@@ -91,13 +95,19 @@
                   J_->par_dv = dv;
                   J_->par_kind = 0;
                   J_->par_cons = 0;
-                  snprintf(J_->co, sizeof(J_->co), "rgp_o_%s[%d]", c->hex, qc_);
+                  if (idg_) snprintf(J_->co, sizeof(J_->co), "((JSObject *)JS_VALUE_GET_PTR(%sv%d))", I->pfx, u0);   /* the tested callee value */
+                  else snprintf(J_->co, sizeof(J_->co), "rgp_o_%s[%d]", c->hex, qc_);
                   J_->kcls = 0;
                   J_->ctp = 0;
                   J_->ool = 0;
                   J_->fresh = 0;
                   J_->cons = 0;
                   J_->ploop = I->ploop || I->curloop;
+                  if (c->emit && idg_) {
+                    char ih_[33];
+                    rg_hexof(ptg_[0], ih_);
+                    fprintf(o, "#ifdef Q2_NATIVE_%s\n        if (__builtin_expect(!q2_call_entry(%sv%d, (const void *)aot_f_%s), 0)) goto %s;\n#else\n        goto %s;\n#endif\n", ih_, I->pfx, u0, ih_, xl, xl);
+                  }
                   if (c->emit) fprintf(o, "    { /* %s() inlined at pc %d */\n", pg_[0], in->pc);
                   if (!rg_walk_inst(c, ci_, rootcur, root)) return 0;
                   if (c->emit) { rg_res_get(o, I, dv, NULL, J_); fprintf(o, "    }\n"); }

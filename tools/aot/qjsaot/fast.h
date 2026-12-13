@@ -122,13 +122,14 @@ int qjs_aot_bundle_late_count_by_fields(char (*base)[40], int nbase);
    Unlike QjsAotClassShapes (every shape of a class), this is what the profile saw AT ONE READ/WRITE SITE of one function, hottest first. `saturated`: the engine counted
    more fills than it recorded (it keeps four shapes per site), so the list is not the site's whole set. Each shape is a constructor-made, hashed, non-prototype shape with
    plain data properties only (flags 7) and no deleted slot, so (pk, ordered field list) rebuilds it at run time; `slot[i]` is the index of the accessed name in shape i. */
+#define QJS_AOT_SITE_MAXF 64   /* the most fields a per-site shape lists */
 typedef struct QjsAotSiteShapes {
   int n, saturated;
   unsigned long long pk[4];
   char digest[4][33];
   int nf[4];
   int proto[4];             /* 1: a constructor's prototype (digest), 2: Object.prototype (an object literal's shape) */
-  char f[4][32][40];
+  char f[4][QJS_AOT_SITE_MAXF][40];
   int slot[4];
   int absent[4];            /* the receiver census (not a cache fill) saw this shape read at the site, and the shape has no such field: the read is expected to find nothing on the prototype chain (the init proves it) */
   unsigned hits[4];
@@ -136,6 +137,8 @@ typedef struct QjsAotSiteShapes {
 /* driver.c: the shapes the profile saw at the `which`-th (0-based) property access of function `dg` at regvm pc `pc` (a chain read has two at one pc), for the field `name`. 1 and
    the shapes; 0 when the profile has no record or the mapping/shapes cannot be used (the reason is printed under QJS_AOT_REGION_WHY). */
 int qjs_aot_prof_access_shapes(const uint8_t dg[16], int pc, int which, const char *name, int write, QjsAotSiteShapes *out);
+/* driver.c: the union of the shapes the profile saw for `name` at any access of function `dg` (for an access with no record of its own) */
+int qjs_aot_prof_name_shapes(const uint8_t dg[16], const char *name, QjsAotSiteShapes *out);
 /* bundle.c: the union of the whole-program value classes (K_*) the access at (g, pc, kind) of field `name` reads/stores, and the number of receiver allocation sites; 0 when the access is unknown
    or a receiver holds an unknown value. */
 int qjs_aot_bundle_receivers_named(const JSAotGenFunc *g, int pc, int kind, const char *name, QjsAotRecvClass *out, int max);   /* qjs_aot_bundle_receivers for the accesses of one field name */
