@@ -21352,7 +21352,13 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             const Q2Insn *si = &fn->insns[sins];
             int ai;
             for (ai = 0; ai < si->narg && !(si->arg[ai].kind == 'a' && si->arg[ai].off >= 0); ai++) {}
-            if (ai < si->narg)
+            /* A cell of another shape is one the site saw last: a receiver of the group's shape has not reached it since (a branch
+               the run seldom takes keeps an older shape of an object that gained fields). The body reads the site at its constant
+               slot under the group's shape, so that shape having the field there is what the entry needs, as for an empty cell. */
+            if (ai < si->narg && getenv("QJS_AOT_NOSTALECELL") == NULL)
+              snprintf(cond, sizeof(cond), "(_s == gsh%d ? (0%s) : !q2_slot_is(gsh%d, qjs_aot_ld_u32(ecb + %d), %d, %uu * QJS_AOT_SIZEOF_JSPROPERTY))", g,
+                       offchk, g, si->arg[ai].off, wr, (unsigned)(ks >= 0 ? ks2 : ks3));
+            else if (ai < si->narg)
               snprintf(cond, sizeof(cond), "(_s == NULL ? !q2_slot_is(gsh%d, qjs_aot_ld_u32(ecb + %d), %d, %uu * QJS_AOT_SIZEOF_JSPROPERTY) : (_s != gsh%d%s))", g,
                        si->arg[ai].off, wr, (unsigned)(ks >= 0 ? ks2 : ks3), g, offchk);
           }
