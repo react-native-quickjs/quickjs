@@ -7958,7 +7958,8 @@ static int emit_atom_load_const(
   Q2ValueId dv;
   int ld;
   char nm[64];
-  if (!have_types || t == NULL || cur == NULL || g_e_inl) return 0;
+  /* An inline body reads the callee's own code (ecb) and pool (cb), as its frameless body does. */
+  if (!have_types || t == NULL || cur == NULL || (g_e_inl && getenv("QJS_AOT_NOINLATOMSTR") != NULL)) return 0;
   if (getenv("QJS_AOT_NOATOMSTR") != NULL) return 0;
   if (g_e_fl && (in->own > 0 || getenv("QJS_AOT_NOFLATOMSTR") != NULL)) return 0;
   if (in->own > 0 && getenv("QJS_AOT_NOCOPYATOMSTR") != NULL) return 0;
