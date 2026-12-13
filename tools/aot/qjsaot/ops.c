@@ -7962,6 +7962,14 @@ static int emit_typed_load_const(
   return 1;
 }
 
+/* Whether value v is a string literal (a load_const of an atom). */
+static int e_val_const_str(const Q2Func *fn, Q2ValueId v) {
+  const Q2Insn *d;
+  if (v == Q2_NO_VALUE || v >= (Q2ValueId)fn->nvalues || fn->values[v].insn < 0 || fn->values[v].insn >= fn->ninsns) return 0;
+  d = &fn->insns[fn->values[v].insn];
+  return d->rop == ROP_load_const && d->narg >= 3 && d->arg[2].kind == 'a';
+}
+
 /* `load_const` of an atom (a string literal) into a TAG value: the atom's own string, borrowed -- the function's bytecode holds the atom
    for as long as its code runs. A literal the runtime keeps as an integer atom ("0") builds its string, so the generator leaves those to the
    op call; an atom found not to be a string atom at run time hands off at this pc. */
@@ -14479,6 +14487,30 @@ static int emit_tag_cmp_value(
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_BOOL) return 0;
   dreg = fn->values[dv].reg;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
+  if ((in->rop == ROP_strict_eq || in->rop == ROP_strict_neq) && getenv("QJS_AOT_NOSTRICTEQ") == NULL) {
+    /* strict equality runs no JavaScript, allocates nothing and cannot throw: what the inline forms leave, the engine's test decides */
+    int ks = e_val_const_str(fn, av) || e_val_const_str(fn, bv), ne = in->rop == ROP_strict_neq;
+    fprintf(f, "    { int c_;\n");
+    if (!ks)
+      fprintf(f,
+              "      if (__builtin_expect(JS_VALUE_IS_BOTH_INT(v%u, v%u), 1))\n"
+              "        c_ = JS_VALUE_GET_INT(v%u) %s JS_VALUE_GET_INT(v%u);\n"
+              "      else ",
+              (unsigned)av, (unsigned)bv, (unsigned)av, cop, (unsigned)bv);
+    else
+      fprintf(f, "      ");
+    fprintf(f,
+            "if (q2_str_eq(v%u, v%u, &c_))\n        c_ = %sc_;\n"
+            "      else\n        c_ = %sJS_IsStrictEqual(ctx, v%u, v%u);\n",
+            (unsigned)av, (unsigned)bv, ne ? "!" : "", ne ? "!" : "", (unsigned)av, (unsigned)bv);
+    if (t->lb[dv] == E_LB_TAG)
+      fprintf(f, "      v%u = JS_MKVAL(JS_TAG_BOOL, c_);\n", (unsigned)dv);
+    else
+      fprintf(f, "      b%u = c_;\n", (unsigned)dv);
+    fprintf(f, "    }\n");
+    cur[dreg] = dv;
+    return 1;
+  }
   fprintf(f, "    { int c_;\n");
   fprintf(
       f,
@@ -18947,6 +18979,27 @@ static int emit_typed_branch(
           e_note_stub(
               g_e_hx, g_e_hx_cur, g_e_hx_blk, &g_e_hx_n, in->pc, cur, NULL);
         }
+        fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
+      } else if (ntags == 2 && (base == REG_BIN_STRICT_EQ || base == REG_BIN_STRICT_NEQ) && getenv("QJS_AOT_NOSTRICTEQ") == NULL) {
+        /* Strict equality runs no JavaScript, allocates nothing (a rope is compared in place, a BigInt in stack buffers) and cannot
+           throw, so the engine's test decides what the inline forms do not: two ints, two flat strings (q2_str_eq), then
+           JS_IsStrictEqual, with no frame sync and no step. A string literal operand skips the int test. */
+        int ks = e_val_const_str(fn, av) || e_val_const_str(fn, bv), ne = base == REG_BIN_STRICT_NEQ;
+        fprintf(f, "    { int c_;\n");
+        if (!ks)
+          fprintf(f,
+                  "    if (__builtin_expect(JS_VALUE_IS_BOTH_INT(v%u, v%u), 1))\n"
+                  "        c_ = (JS_VALUE_GET_INT(v%u) %s JS_VALUE_GET_INT(v%u));\n"
+                  "    else ",
+                  (unsigned)av, (unsigned)bv, (unsigned)av, ne ? "!=" : "==", (unsigned)bv);
+        else
+          fprintf(f, "    ");
+        fprintf(f,
+                "if (q2_str_eq(v%u, v%u, &c_))\n"
+                "        c_ = %sc_;\n"
+                "    else\n"
+                "        c_ = %sJS_IsStrictEqual(ctx, v%u, v%u);\n",
+                (unsigned)av, (unsigned)bv, ne ? "!" : "", ne ? "!" : "", (unsigned)av, (unsigned)bv);
         fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
       } else if (ntags == 2) {
         /* Both operands are TAG: each tag is tested. Two ints compare as ints,
