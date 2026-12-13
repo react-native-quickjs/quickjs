@@ -5800,9 +5800,12 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "};\n");
       fprintf(o, "  JSObject *P = *(JSObject *const *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROTO); JSValue pv, cv; uint32_t off; uint8_t dg[16]; int i, bound = 0;\n");
       fprintf(o, "  if (P == NULL) return 0;\n  pv = JS_MKPTR(JS_TAG_OBJECT, P);\n");
-      fprintf(o, "  { JSAtom ca = JS_NewAtom(ctx, \"constructor\"); int ok = qjs_aot_shape_rslot(*(const void *const *)((const char *)P + QJS_AOT_OFF_JSOBJECT_SHAPE), (uint32_t)ca, &off); JS_FreeAtom(ctx, ca); if (!ok) return 0; }\n");
-      fprintf(o, "  cv = *q2_slotp(pv, off);\n  if (!qjs_aot_function_digest(cv, dg)) return 0;\n");
-      fprintf(o, "  for (i = 0; i < 4; i++) {\n    int q = qs[i]; void *c_ = NULL;\n    if (q < 0 || rk_dx_%s[q] != NULL || rk_pbt_%s[q] >= 8 || memcmp(dg, dg_[q], 16) != 0) continue;\n    rk_pbt_%s[q]++;\n    switch (q) {\n", h, h, h);
+      /* a prototype with its own `constructor` names its class by that function's digest; one without (`C.prototype = {...}`, named in the profile by the
+         function whose prototype it is) is bound on the shape alone: the class shape built from it and the profile's field names equal to the object's
+         shape proves every slot */
+      fprintf(o, "  { JSAtom ca = JS_NewAtom(ctx, \"constructor\"); int ok = qjs_aot_shape_rslot(*(const void *const *)((const char *)P + QJS_AOT_OFF_JSOBJECT_SHAPE), (uint32_t)ca, &off); JS_FreeAtom(ctx, ca);\n");
+      fprintf(o, "    if (ok) { cv = *q2_slotp(pv, off); if (!qjs_aot_function_digest(cv, dg)) return 0; } else bound = -1; }\n");
+      fprintf(o, "  for (i = 0; i < 4; i++) {\n    int q = qs[i]; void *c_ = NULL;\n    if (q < 0 || rk_dx_%s[q] != NULL || rk_pbt_%s[q] >= 8 || (bound == 0 && memcmp(dg, dg_[q], 16) != 0)) continue;\n    rk_pbt_%s[q]++;\n    switch (q) {\n", h, h, h);
       for (q = 0; q < c->ndsh; q++) {
         const struct RDsh *D = &c->dsh[q];
         if (D->k != RG_KPROF) continue;
@@ -5812,7 +5815,7 @@ static void rg_emit_init(RCtx *c) {
       }
       fprintf(o, "    default: break;\n    }\n");
       fprintf(o, "    if (c_ == NULL) continue;\n    if (c_ != sh || q2_phn >= Q2_PH_MAX) { qjs_aot_shape_release(JS_GetRuntime(ctx), c_); continue; }\n");
-      fprintf(o, "    q2_ph[q2_phn++] = c_; rk_dx_%s[q] = c_; bound = 1;\n  }\n  return bound;\n}\n", h);
+      fprintf(o, "    q2_ph[q2_phn++] = c_; rk_dx_%s[q] = c_; return 1;\n  }\n  return 0;\n}\n", h);
     }
   }
   for (gi = 0; gi < c->ngd; gi++) {
