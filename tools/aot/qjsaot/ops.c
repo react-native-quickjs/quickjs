@@ -16856,7 +16856,7 @@ static int e_fl_getter_arm(
             "            E_FL_PUSH(ctx_in, ir_);\n"
             "        }\n",
             in->next - 1, rrset, in->next - 1, nrxe, g_e_inl_r ? "ra_x_ ? NULL : ra_" : "NULL");
-  fprintf(f, "        _r = qjs_aot_getter_call(ctx, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d, &_o);\n%s",
+  fprintf(f, "        _r = qjs_aot_getter_call(ctx, caller_f, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d, &_o);\n%s",
           (unsigned)rv, in->arg[2].off, in->pc, popr);
   fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
   fprintf(f, "        if (_r > 0) {\n");
