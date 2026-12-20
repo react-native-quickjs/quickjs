@@ -3506,7 +3506,7 @@ static void e_inline_attrs(FILE *f, const EmitBuf *eb, const EmitBuf *inl, const
   enum { CAP = 4096 };
   static char nm[CAP][40];
   static uint32_t cnt[CAP];
-  int nn = 0, i, k, maxs = getenv("QJS_AOT_INLSITES") ? atoi(getenv("QJS_AOT_INLSITES")) : 3;
+  int nn = 0, i, k, maxs = getenv("QJS_AOT_INLSITES") ? atoi(getenv("QJS_AOT_INLSITES")) : 12;
   const EmitBuf *sets[3] = {eb, inl, inlc};
 
   for (int s = 0; s < 3; s++)
