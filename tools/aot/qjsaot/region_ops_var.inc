@@ -131,6 +131,26 @@
             fprintf(o, ", %d);\n"
                        "          if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(t_) != JS_VALUE_GET_PTR(%s), 0)) goto %s;   /* the cell is not the global %s */\n"
                        "          %sv%d = %s; }\n", slot_, rg_cp_text(c, cellq_, cp_, sizeof(cp_)), xl, c->cp[cellq_][0], I->pfx, dv, cp_);
+          } else if (c->emit && getenv("QJS_AOT_REGION_VARREFSTALE") == NULL) {
+            /* Cache the last object seen at this site via q2_fh_hold so repeated reads of a stable closure binding skip rg_own_dup, the owned list slot, and rg_own_free. */
+            fprintf(o, "        { static JSObject *vc_;\n"
+                       "          JSValue t_ = q2_vref_get(");
+            rg_cellfn(o, I, is_root);
+            fprintf(o, ", %d);\n"
+                       "          if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_OBJECT && (JSObject *)JS_VALUE_GET_PTR(t_) == vc_, 1)) {\n"
+                       "            %sv%d = JS_MKPTR(JS_TAG_OBJECT, vc_);\n"
+                       "          } else {\n"
+                       "            if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED || rgon_ >= RG_OWNCAP, 0)) goto %s;\n"
+                       "            %sv%d = t_;\n"
+                       "            rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, t_);\n"
+                       "            if (__builtin_expect(vc_ == NULL && JS_VALUE_GET_TAG(t_) == JS_TAG_OBJECT, 0))\n"
+                       "              vc_ = q2_fh_hold(ctx, t_, &vc_);\n"
+                       "          } }\n", slot_, I->pfx, dv, xl, I->pfx, dv);
+            if (cellq_ >= 0) {
+              char cp_[48];
+              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(%s), 0)) goto %s;   /* the cell is not the global %s */\n",
+                      I->pfx, dv, I->pfx, dv, rg_cp_text(c, cellq_, cp_, sizeof(cp_)), xl, c->cp[cellq_][0]);
+            }
           } else if (c->emit) {
             fprintf(o, "        if (__builtin_expect(rgon_ >= RG_OWNCAP, 0)) goto %s;   /* the owned list is full: leave before the read */\n", xl);
             fprintf(o, "        { JSValue t_ = q2_vref_get(");
