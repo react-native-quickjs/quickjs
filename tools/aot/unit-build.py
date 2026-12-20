@@ -246,6 +246,14 @@ def main():
             else:
                 owners[it.owner] = owners.get(it.owner, 0) + it.nlines
     ei_refs = {n: set(re.findall(r'\bei(?:c)?_[0-9a-f]{32}\w*', it.text)) - {n} for n, it in ei.items()}
+    # Inline bodies marked noinline via Q2_IA_<base> are defined once in rt.c (hidden visibility) and only declared in callers,
+    # instead of duplicating a static copy into every split part that references them.
+    ei_noinl = set()
+    for it in items:
+        if it.kind == 'dir':
+            m = re.match(r'^#define\s+Q2_IA_(ei(?:c)?_[0-9a-f]{32})\s+__attribute__\(\(noinline\)\)\s*$', it.text)
+            if m:
+                ei_noinl.add(m.group(1))
     total = sum(owners.values())
     ngroups = max(1, -(-total // args.budget))
     big = args.budget // 2
@@ -381,6 +389,13 @@ def main():
                     buf.append(it.text)
                 continue
             if it.owner and nm.startswith(('ei_', 'eic_')):
+                base = nm[:-2] if nm.endswith('_n') else nm
+                if base in ei_noinl and it.static and ('Q2_IA_' + base) in it.head:
+                    if key is None:
+                        buf.append(hide(it.text))
+                    elif nm in ei_use[key]:
+                        buf.append(hide(prototype_of(it)))
+                    continue
                 if key is None or nm in ei_use[key]:
                     buf.append(it.text)
                 continue
