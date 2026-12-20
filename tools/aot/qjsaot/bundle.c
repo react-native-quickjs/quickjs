@@ -4557,6 +4557,31 @@ int qjs_aot_bundle_global_writes(const char *name) {
   if (g_gw == NULL && gw_build() != 0) return qjs_aot_bundle_global_writes_scan(name);
   { GwSlot *sl = gw_slot(name, 0); return sl ? sl->n : 0; }
 }
+/* 1 if closure variable `slot` of `g` is const, or is a named binding with no var_ref write anywhere in the bundle. */
+int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot) {
+  const char *name;
+  int i, k;
+  if (g == NULL || slot < 0 || slot >= g->closure_count) return 0;
+  if (g->closure_const != NULL && g->closure_const[slot]) return 1;
+  if (g->closure_name == NULL || g->closure_name[slot][0] == '\0' || g->closure_name[slot][0] == '<') return 0;
+  if (bundle_prepare() != 0) return 0;
+  name = g->closure_name[slot];
+  for (i = 0; i < g_bnfuncs; i++) {
+    const JSAotGenFunc *bg = g_bfn[i].g;
+    if (!g_bfn[i].ok || bg == NULL || bg->closure_name == NULL) continue;
+    for (k = 0; k < g_bfn[i].q.ninsns; k++) {
+      const Q2Insn *in = &g_bfn[i].q.insns[k];
+      int ws = -1;
+      if (in->rop == ROP_put_var_ref || in->rop == ROP_put_var_ref_check) {
+        if (in->narg >= 1) ws = (int)in->arg[0].val;
+      } else continue;
+      if (ws >= 0 && ws < bg->closure_count && bg->closure_name[ws][0] != '\0' &&
+          strcmp(bg->closure_name[ws], name) == 0)
+        return 0;
+    }
+  }
+  return 1;
+}
 static int qjs_aot_bundle_global_writes_scan(const char *name) {
   int i, k, n = 0;
   /* the stores of a value to the binding: a `var` declaration alone (define_global) gives none, its initialiser is a put_global */

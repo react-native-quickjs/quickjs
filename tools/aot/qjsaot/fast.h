@@ -54,6 +54,7 @@ int qjs_aot_bundle_alloc_site_late(const JSAotGenFunc *g, int pc);
 int qjs_aot_bundle_alloc_site_any(const JSAotGenFunc *g, int pc);
 /* the number of writes of global `name` in the bundle (a declaration is one); -1 when unknown */
 int qjs_aot_bundle_global_writes(const char *name);
+int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot);
 int qjs_aot_bundle_const_int(const char *gname, const char *fname, int32_t *out);
 /* the candidate targets of a method call at (g, pc) for receivers of `site`; -1 when more than max */
 int qjs_aot_bundle_class_targets(const JSAotGenFunc *g, int pc, int site, const JSAotGenFunc **out, int max);
