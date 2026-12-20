@@ -9826,7 +9826,6 @@ static int emit_inl_nested_call(
       int pj_;
       size_t pl_ = 0;
       pad_to = qjs_aot_unit_argc(callee[k]);
-      na = pad_to;
       for (pj_ = na0; pj_ < pad_to; pj_++)
         pl_ += (size_t)snprintf(pad_s + pl_, sizeof(pad_s) - pl_, "        ra_[%d] = JS_UNDEFINED;\n", nsp + pj_);
     }
@@ -13776,10 +13775,19 @@ static int emit_typed_call(
   }
 
   for (k = 0; k < n && k < 4; k++) {
+    int pad_to = 0, call_na = na;
+    char argp[48];
     if (kind[k] != 1) continue;
     if (!qjs_aot_unit_has(callee[k])) continue;
     if (!qjs_aot_native_capable(callee[k])) continue;
-    if (in->win_n < qjs_aot_unit_argc(callee[k])) continue;
+    {
+      int fargc = qjs_aot_unit_argc(callee[k]);
+      if (in->win_n < fargc) {
+        if (fargc > 8) continue;
+        pad_to = fargc;
+      }
+    }
+    snprintf(argp, sizeof(argp), pad_to ? "pa_" : "&AOT_REG(fr, %d)", w);
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
     /* Negative control: "noident" tests only that the callee is an object, so a
        replaced function runs the compiled callee's body. */
@@ -13807,6 +13815,14 @@ static int emit_typed_call(
             e_cc_fnv(fn, in, cexp, callee[k]), cexp, callee[k], e_cc_ixv(fn, in, cexp, callee[k]));
     }
     fprintf(f, "        JSValue _o; int _r = 1;\n");
+    if (pad_to) {
+      int pj;
+      fprintf(f, "        JSValue pa_[%d];\n", pad_to);
+      for (pj = 0; pj < na; pj++)
+        fprintf(f, "        pa_[%d] = AOT_REG(fr, %d);\n", pj, w + pj * 16);
+      for (pj = na; pj < pad_to; pj++)
+        fprintf(f, "        pa_[%d] = JS_UNDEFINED;\n", pj);
+    }
     /* The callee's inline body first: it runs the callee in place when every
        check passes and has changed nothing when one does not, so the native call
        below is then correct. */
@@ -13816,15 +13832,15 @@ static int emit_typed_call(
           f,
           "#ifdef Q2_INLINE_%s\n"
           "        if (!(_r = ei_%s%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-          "                    &AOT_REG(fr, %d), %d, &_o, NULL, 0, NULL)))\n"
+          "                    %s, %d, &_o, NULL, 0, NULL)))\n"
           "#endif\n",
-          callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, w, na);
+          callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, argp, call_na);
     fprintf(
         f,
         "        { _r = 1; _o = aot_n_%s(ctx, f,\n"
         "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
-        "            &AOT_REG(fr, %d), %d); }\n",
-        callee[k], cexp, recv, w, na);
+        "            %s, %d); }\n",
+        callee[k], cexp, recv, argp, call_na);
     stl = !g_e_inl && !g_e_fl && t->lb[dv] == E_LB_TAG && e_steal_is_src(NULL, dv);
     if (stl)
       fprintf(
