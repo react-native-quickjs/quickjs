@@ -9572,11 +9572,15 @@ static int emit_inl_nested_call(
 
   if (t == NULL || cur == NULL) return 0;
   th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
-#define NC_OK(k_) \
-  (((kind[k_] == 1 && qjs_aot_unit_has(callee[k_]) && (aa || in->win_n >= qjs_aot_unit_argc(callee[k_]))) || \
-    (kind[k_] == 4 && e_thru_on() && th >= 0 && in->win_n >= 1 && qjs_aot_unit_has(callee[k_]) && \
-     in->win_n - 1 >= qjs_aot_unit_argc(callee[k_]))) && \
+#define NC_PAD_OK(k_) \
+  (kind[k_] == 1 && !aa && g_e_inl && pub && g_e_compact && qjs_aot_unit_has(callee[k_]) && \
+   qjs_aot_unit_argc(callee[k_]) > in->win_n && qjs_aot_unit_argc(callee[k_]) <= 8 && \
    qjs_aot_native_capable(callee[k_]))
+#define NC_OK(k_) \
+  ((((kind[k_] == 1 && qjs_aot_unit_has(callee[k_]) && (aa || in->win_n >= qjs_aot_unit_argc(callee[k_]))) || \
+     (kind[k_] == 4 && e_thru_on() && th >= 0 && in->win_n >= 1 && qjs_aot_unit_has(callee[k_]) && \
+      in->win_n - 1 >= qjs_aot_unit_argc(callee[k_]))) && \
+    qjs_aot_native_capable(callee[k_])) || NC_PAD_OK(k_))
   if (aa) {
     if (in->win_n != 3 || in->ndef < 1 || dest_off(fn, in) < 0 || (unsigned)(in->win_reg + in->win_n) > (unsigned)fn->nregs ||
         getenv("QJS_AOT_NOAPPLYARGS") != NULL) {
@@ -9724,8 +9728,11 @@ static int emit_inl_nested_call(
 
   /* ---- output ---- */
   if (pub) {
-    int srz = 0;
-    site_e = nsp + (in->win_n < 1 ? 1 : in->win_n);
+    int srz = 0, win_pad = in->win_n;
+    for (k = 0; k < n && k < 4; k++)
+      if (NC_PAD_OK(k) && qjs_aot_unit_argc(callee[k]) > win_pad)
+        win_pad = qjs_aot_unit_argc(callee[k]);
+    site_e = nsp + (win_pad < 1 ? 1 : win_pad);
     for (k = 0; k < n && k < 4; k++)
       if (NC_OK(k) && qjs_aot_inline_has(callee[k]) && qjs_aot_inline_rz(callee[k]) > srz) srz = qjs_aot_inline_rz(callee[k]);
     e_rt_note(site_e + srz);
@@ -9812,9 +9819,17 @@ static int emit_inl_nested_call(
   for (k = 0; k < n && k < 4; k++) {
     const int thru = kind[k] == 4;
     char cexp0[64], recv0[64], winp0[48];
-    int na0 = na;
-    char nA[16], gd[64] = "";
+    int na0 = na, pad_to = 0;
+    char nA[16], gd[64] = "", pad_s[256] = "";
     if (!NC_OK(k)) continue;
+    if (NC_PAD_OK(k)) {
+      int pj_;
+      size_t pl_ = 0;
+      pad_to = qjs_aot_unit_argc(callee[k]);
+      na = pad_to;
+      for (pj_ = na0; pj_ < pad_to; pj_++)
+        pl_ += (size_t)snprintf(pad_s + pl_, sizeof(pad_s) - pl_, "        ra_[%d] = JS_UNDEFINED;\n", nsp + pj_);
+    }
     if (aa) { snprintf(nA, sizeof(nA), "argc"); snprintf(gd, sizeof(gd), "argc >= %d && ", qjs_aot_unit_argc(callee[k])); }
     else snprintf(nA, sizeof(nA), "%d", na);
     snprintf(cexp0, sizeof(cexp0), "%s", cexp);
@@ -9903,12 +9918,12 @@ static int emit_inl_nested_call(
       fprintf(
           f,
           "    if (__builtin_expect(%s, 1)) {\n"
-          "        JSValue _o; int _r = 1;\n"
+          "        JSValue _o; int _r = 1;\n%s"
           "#ifdef Q2_INLINE_%s\n"
           "        if ((_r = ei_%s%s(ctx, caller_f, (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
           "                    %s, %s, &_o, %s, %d, %s))) {\n"
           "            if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) %s\n",
-          idt, callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
+          idt, pad_s, callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
           tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx, excret);
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, g_e_compact && resslot >= 0 ? 0 : resslot, "            ");
       fprintf(f, "            goto cd_%d;\n        }\n#endif\n", in->pc);
@@ -9939,13 +9954,13 @@ static int emit_inl_nested_call(
           f,
           "    if (__builtin_expect(%s, 1)) "
           "{\n"
-          "        JSValue _o; int _r = 1;\n%s%s"
+          "        JSValue _o; int _r = 1;\n%s%s%s"
           "        { %s_r = 1; _o = aot_n_%s(ctx, caller_f,\n"
           "            (JSObject *)JS_VALUE_GET_PTR(%s), %s,\n"
           "            %s, %s); }\n"
           "%s        if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) "
           "%s\n",
-          idt, pushr, ib, csln_, callee[k], cexp, recv, winp, nA, popr, excret);
+          idt, pad_s, pushr, ib, csln_, callee[k], cexp, recv, winp, nA, popr, excret);
     }
     g_e_inl_dirty = 1;
     e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
@@ -9960,6 +9975,8 @@ static int emit_inl_nested_call(
       snprintf(cexp, sizeof(cexp), "%s", cexp0);
       snprintf(recv, sizeof(recv), "%s", recv0);
       snprintf(winp, sizeof(winp), "%s", winp0);
+      na = na0;
+    } else if (pad_to) {
       na = na0;
     }
   }
