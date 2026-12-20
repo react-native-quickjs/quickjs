@@ -817,6 +817,14 @@ static void rg_measure_report(const char *hex, const JSAotGenFunc *g) {
   fprintf(stderr, "measure: kinds S(one source) %d J(several constructs) %d D(dispatched) %d\n", g_meas_kind[0], g_meas_kind[1], g_meas_kind[2]);
   for (k = 0; k < g_meas_nn; k++) fprintf(stderr, "measure:   .%s static %d dispatched %d\n", g_meas_nm[k], g_meas_nms[k], g_meas_nmd[k]);
 }
+static int rg_prof_on(void);
+static int rg_field_unprofiled(const RInst *I, const Q2Insn *in, const char *name, int which, int write) {
+  QjsAotSiteShapes S;
+  if (!rg_trust_on() || !rg_prof_on() || I->g == NULL || name == NULL || qjsaot_region_mode() != 2) return 0;
+  if (qjs_aot_prof_access_shapes(I->g->digest, in->pc, which, name, write, &S)) return 0;
+  if (qjs_aot_prof_name_shapes(I->g->digest, name, &S)) return 0;
+  return 1;
+}
 static int rg_note_field(RCtx *c, RInst *I, int val, const char *name, int slot, int write, int is_this) {
   int gi, t = 0;
   if (g_meas_on < 0) g_meas_on = getenv("QJS_AOT_REGION_MEASURE") != NULL;
@@ -4644,6 +4652,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                          "          %s = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s; }\n",
                       val, dst, val, val, val, dst, val, val, val, xl, dst, val, dst, xl);
             }
+          } else if (rg_field_unprofiled(I, in, n1, 0, 0) && !rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_))) {
+            if (c->emit) fprintf(o, "        goto %s;   /* unprofiled chain field read .%s */\n", xl, n1);
+            break;
           } else if (!c->emit) {
             if (!rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, n1, 0, 0, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, n1);
           } else {
@@ -4694,6 +4705,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                            "          %s = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s; }\n",
                         val, dst, val, val, val, dst, val, val, val, xl, dst, val, dst, xl);
               }
+            } else if (rg_field_unprofiled(I, in, n2, 1, 0) && !rg_trust_field_n(I, in, 0, n2, tmp_, sizeof(tmp_))) {
+              if (c->emit) fprintf(o, "        goto %s;   /* unprofiled chain field read .%s */\n", xl, n2);
             } else if (!c->emit) {
               if (!rg_trust_field_n(I, in, 0, n2, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, dv, n2, 0, 0, 0)) return rg_fail(c, "pc %d: .%s requirements", in->pc, n2);
             } else {
@@ -4830,6 +4843,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             }
             break;
           }
+          if (rg_field_unprofiled(I, in, nm, 0, 0) && !rg_trust_field(I, in, 0, tmp_, sizeof(tmp_))) {
+            if (c->emit) fprintf(o, "        goto %s;   /* unprofiled field read .%s */\n", xl, nm);
+            break;
+          }
           if (!c->emit) {
             if (!rg_trust_field(I, in, 0, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, nm, 0, 0, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, nm);
           } else {
@@ -4915,6 +4932,37 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                       val, nv, nv, xl, val, xl, val);
             }
             break;
+          }
+          if (!wdisp_ && rg_trust_on() && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) {
+            {
+              int ai_ = rg_bna_add(c, nm), site_ = -1, ak_;
+              for (ak_ = 0; ak_ < in->narg; ak_++) if (in->arg[ak_].kind == 's') { site_ = (int)in->arg[ak_].val; break; }
+              if (ai_ >= 0 && site_ >= 0 && (unsigned)site_ != 0xffffu) {
+                if (!c->emit) { if (rg_borrow_live(c, ii, in)) rg_note_park(c, ii); }
+                else {
+                  char val[40], nv[40];
+                  snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
+                  snprintf(nv, sizeof(nv), "%sv%d", I->pfx, u1);
+                  fprintf(o, "        { uint32_t off_; JSValue nv_ = %s;\n"
+                             "          if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT, 1) &&\n"
+                             "              qjs_aot_shape_wslot(*(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE), rg_bna_%s[%d], &off_)) {\n"
+                             "            JSValue *sp_ = q2_slotp(%s, off_);\n"
+                             "            if (Q2_YCR(%s)) *sp_ = nv_; else { JSValue old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); }\n"
+                             "          } else {\n"
+                             "            static uint64_t pa_[26];\n"
+                             "            const void *bc_ = *(const void *const *)((const unsigned char *)(",
+                          nv, val, val, c->hex, ai_, val, val);
+                  rg_cellfn(o, I, is_root);
+                  fprintf(o, ") + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE);\n"
+                             "            int sr_ = qjs_aot_put_add_cb(ctx, bc_, %s, nv_, %d, rg_bna_%s[%d], pa_);\n"
+                             "            if (__builtin_expect(sr_ < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n"
+                             "            if (__builtin_expect(sr_ == 0, 0)) goto %s;\n"
+                             "          } }\n",
+                          val, site_, c->hex, ai_, xl);
+                }
+                break;
+              }
+            }
           }
           if (!c->emit) {
             if (rg_borrow_live(c, ii, in)) rg_note_park(c, ii);
