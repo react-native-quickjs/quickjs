@@ -82,6 +82,7 @@ void fast_emit_entry_call(FILE *f, const char hex[33]);
 void fast_counts(int *ok, int *no);
 int fast_any(void);
 int qjs_aot_layout_claims_any(void); /* driver.c */
+int qjs_aot_layout_claims_obj_any(void); /* driver.c */
 /* The 1-based class layout row of constructor `hex` that holds `field` and the field's slot, when exactly one row has
    it; 0 otherwise (driver.c). */
 int qjs_aot_layout_store_slot(const char *hex, const char *field, int *slot, int *nfields);

@@ -4997,7 +4997,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               if (getenv("QJS_AOT_FASTSTATS") != NULL)
                 fprintf(o, "        if (Q2_CLAIM_BAD(%s, %s, %sv%d)) { static int once_; if (!once_++) { const unsigned char *sh_ = *(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE); unsigned id_ = *(const uint16_t *)(sh_ + QJS_AOT_OFF_SHAPE_LAYOUT_ID); fprintf(stderr, \"region claim: layout %%u slot %%u claim %%u tag %%d broken %%llx\\n\", id_, (unsigned)(%s / QJS_AOT_SIZEOF_JSPROPERTY), id_ && id_ <= (unsigned)Q2_LAYOUT_COUNT ? (unsigned)q2_layout_claim[id_ - 1u][(%s / QJS_AOT_SIZEOF_JSPROPERTY) & 31u] : 0u, (int)JS_VALUE_GET_TAG(%sv%d), (unsigned long long)Q2_LAYOUT_BROKEN(ctx)); } }\n", val, off, I->pfx, u1, val, off, off, I->pfx, u1);
               /* an object of a class with no contracted layout (its shape is tested at the access) is in no layout, so no claim covers its fields */
-              if (!(g_rg_chk && g_rg_chk_nc))
+              if (!(g_rg_chk && g_rg_chk_nc) && !(rg_tyof(I, u1) == RT_I32 && !qjs_aot_layout_claims_obj_any()))
               fprintf(o, "        if (__builtin_expect(Q2_CLAIM_BAD(%s, %s, %s) && !(Q2_LAYOUT_BROKEN(ctx) & (1ull << (*(const uint16_t *)(*(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE) + QJS_AOT_OFF_SHAPE_LAYOUT_ID) - 1u))), 0)) goto %s;\n", val, off, vs_, val, xc);
             }
             int same_ = 0;   /* the store's text opened the same-value test's block */

@@ -2859,6 +2859,17 @@ int qjs_aot_layout_claims_any(void) {
   return g_claim_any;
 }
 
+int qjs_aot_layout_claims_obj_any(void) {
+  int l, s;
+  claims_derive();
+  for (l = 0; l < E_LAYOUT_MAX; l++)
+    for (s = 0; s < PROF_MAX_FIELDS; s++) {
+      int c = g_claim_tab[l][s];
+      if (c > 0 && c < 0x80) return 1;
+    }
+  return 0;
+}
+
 /* Whether the run gives the profile shape `shape_id` a layout: it is a kept layout's shape, or it extends one with the same prototype (an
    instance of the layout that was given more fields after its construction). A group whose entry refuses "a shape that is a layout's"
    and whose own profile shape answers yes here refuses every entry: the generator's two views of the class disagree. */
