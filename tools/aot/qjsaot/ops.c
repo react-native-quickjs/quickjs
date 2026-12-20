@@ -8974,6 +8974,7 @@ int e_arrayop_site(const Q2Func *fn, const Q2Insn *in) {
   if (!qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits) || n != 1 || kind[0] != 2) return 0;
   if (strcmp(callee[0], "js_array_push:0") == 0 && in->win_n == 1) return 1;
   if (strcmp(callee[0], "js_array_pop:0") == 0 && in->win_n == 0) return 2;
+  if (strcmp(callee[0], "js_array_indexOf:0") == 0 && in->win_n == 1) return 3;
   return 0;
 }
 
@@ -9148,7 +9149,8 @@ int e_analyze(const Q2Func *fn, EFacts *facts, ETypes *types) {
         /* a pop hands its owned element to a TAG definition (or drops it when nothing reads it); a
            typed definition would need a guard that exits after the element has left the array */
         const Q2Insn *ai = &fn->insns[i];
-        if (e_arrayop_site(fn, ai) == 1 || ai->def[0] >= (Q2ValueId)types->nvalues ||
+        if (e_arrayop_site(fn, ai) == 1 || e_arrayop_site(fn, ai) == 3 ||
+            ai->def[0] >= (Q2ValueId)types->nvalues ||
             types->lb[ai->def[0]] == E_LB_TAG || e_value_unread(fn, i, ai->def[0]))
           continue;
       } else if (intr_args_numeric(fn, &fn->insns[i], types)) {
@@ -9452,7 +9454,7 @@ static void e_arrayop_exp(
 
 static int emit_array_op(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
-  const int which = e_arrayop_site(fn, in); /* 1 push, 2 pop */
+  const int which = e_arrayop_site(fn, in); /* 1 push, 2 pop, 3 indexOf */
   const int cc = call_callee_off(in), th = call_this_off(in), off = dest_off(fn, in), dreg = off / 16;
   const int pub = !g_e_inl || g_e_inl_r;
   char cexp[64], rexp[64], ae[96];
@@ -9474,7 +9476,7 @@ static int emit_array_op(
   }
   dead = e_def_dead(in, dv);
   tagres = !dead && t->lb[dv] == E_LB_TAG;
-  if (!dead && t->lb[dv] != E_LB_TAG && !(which == 1 && t->lb[dv] == E_LB_I32)) {
+  if (!dead && t->lb[dv] != E_LB_TAG && !((which == 1 || which == 3) && t->lb[dv] == E_LB_I32)) {
     e_fl_block("an array call with a typed result", in);
     return 0;
   }
@@ -9489,7 +9491,7 @@ static int emit_array_op(
       return 0;
     }
   }
-  if (which == 1) {
+  if (which == 1 || which == 3) {
     Q2ValueId av = in->win_reg < fn->nregs ? cur[in->win_reg] : Q2_NO_VALUE;
     if (av == E_UNDEF)
       snprintf(ae, sizeof(ae), ", JS_UNDEFINED");
@@ -9519,9 +9521,9 @@ static int emit_array_op(
       f,
       "    { JSValue _o; int _r = 1; (void)_r;\n"
       "      if (__builtin_expect(Q2_FORCE_MISS || !q2_array_%s(ctx, %s, %s%s, &_o), 0)) E_GOTO(vx, %d);\n",
-      which == 1 ? "push1" : "pop0", cexp, rexp, ae, in->pc);
-  /* the array has changed: from here an inline body's exits finish the call in the generic body */
-  e_inl_store_mark(f);
+      which == 1 ? "push1" : which == 3 ? "indexof1" : "pop0", cexp, rexp, ae, in->pc);
+  /* the array has changed (push/pop): from here an inline body's exits finish the call in the generic body */
+  if (which != 3) e_inl_store_mark(f);
   if (dead) {
     if (which == 2)
       fprintf(
