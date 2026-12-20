@@ -1895,6 +1895,15 @@ static int rg_add_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, RA
   if (why) fprintf(stderr, "why: %s pc %d .%s: store into class %s: %d shape arms, %d adds\n", I->g->name, in->pc, name, K->ctor, a->n, nadd);
   return 1;
 }
+/* Whether every shape the profile saw at the read is an object holding `name` as an own data slot: the read is of a field (not an accessor the analysis resolves), and the
+   profile dispatch serves it */
+static int rg_prof_data_read(const RInst *I, const Q2Insn *in, const char *name) {
+  QjsAotSiteShapes S;
+  int j;
+  if (!rg_trust_on() || !rg_prof_on() || I->g == NULL || !qjs_aot_prof_access_shapes(I->g->digest, in->pc, 0, name, 0, &S) || S.saturated || S.n < 1 || S.n > 4) return 0;
+  for (j = 0; j < S.n; j++) if (S.slot[j] < 0 || (S.proto[j] != 1 && S.proto[j] != 2)) return 0;
+  return 1;
+}
 static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, int which, int write, RDisp *d) {
   QjsAotRecvClass cl[32];
   QjsAotSiteShapes S;
@@ -4638,7 +4647,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             /* an accessor read the bundle resolves to getter functions: the getter is called with the receiver as `this`, as a method call with no arguments (the same dispatch, expansion and exits; the exit
                resumes at this read) */
             const JSAotGenFunc *tgx_[2];
-            if (qjs_aot_bundle_targets(I->g, in->pc, tgx_, 2) >= 1) {
+            if (qjs_aot_bundle_targets(I->g, in->pc, tgx_, 2) >= 1 && !rg_prof_data_read(I, in, nm)) {
               Q2Insn gs_;
               char rv_[48];
               int r_;
