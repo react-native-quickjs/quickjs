@@ -115,7 +115,8 @@ static int rg_litname_ok(uint32_t atom) {
   int digits = 1;
   if (!qjs_aot_bundle_atom_name(atom, nm, sizeof(nm))) return 0;
   n = strlen(nm);
-  if (n == 0 || n >= sizeof(nm) - 1) return 0;
+  if (n >= sizeof(nm) - 1) return 0;
+  if (n == 0) return 1;
   for (i = 0; i < n; i++) {
     unsigned char ch = (unsigned char)nm[i];
     if (ch < 0x21 || ch > 0x7e || ch == '"' || ch == '\\') return 0;
