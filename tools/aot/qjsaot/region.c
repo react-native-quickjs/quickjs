@@ -4777,6 +4777,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             RCons *K = &c->cons[I->cons - 1];
             int ni;
             for (ni = 0; ni < K->nn && strcmp(K->names[ni], nm) != 0; ni++) {}
+            if (ni == K->nn && rg_trust_on() && rg_cold(I, in)) {
+              /* a store to an unprofiled branch field (e.g. an optional config flag) leaves before adding it to the direct shape */
+              if (c->emit) fprintf(o, "        goto %s;   /* cold constructor field .%s */\n", xl, nm);
+              break;
+            }
             if (c->emit && K->virt && ni < K->nn) {
               char rv_[40];
               snprintf(rv_, sizeof(rv_), "%sv%d", I->pfx, u0);
@@ -5442,6 +5447,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               K->direct = K->site > 0 && getenv("QJS_AOT_REGION_NODIRECT") == NULL;
               for (jn = 0; K->direct && jn < K->nn; jn++) if (!qjs_aot_bundle_site_field_name(K->site, jn, fn_, sizeof(fn_)) || strcmp(fn_, K->names[jn]) != 0) K->direct = 0;
               if (K->direct && qjs_aot_bundle_site_field_name(K->site, K->nn, fn_, sizeof(fn_))) K->direct = 0;
+              if (!K->direct && getenv("QJS_AOT_REGION_NODIRECT") == NULL && K->nn > 0 && K->site <= 0) K->direct = 1;
               if (K->esc && !K->direct) return rg_fail(c, "pc %d: the object of new %s is seen while it is built and is not made in its final shape", in->pc, gn);
               /* a field the prototype chain holds a default for: a direct object is made with the default in its slot (the learn binds the value, a fact on the property keeps it), so a read before the
                  store gives the default and the store replaces it; the engine's define over a default is the same as over nothing */
