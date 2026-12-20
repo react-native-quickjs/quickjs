@@ -5842,6 +5842,9 @@ static void rg_emit_init(RCtx *c) {
         fprintf(o, "});\n");
       }
       for (q_ = 0; q_ < nq_; q_++) fprintf(o, "  if (sh == rk_dx_%s[%d]) mine = 1;\n", h, qs_[q_]);
+#ifndef NDEBUG
+      if (nq_ == 0) { fprintf(stderr, "qjsaot: rk_pmb_ emitted with zero RG_KPROF shapes (root %s)\n", h); abort(); }
+#endif
     }
     fprintf(o, "  if (!mine) return -1;\n  a = JS_NewAtom(ctx, "); rg_cstr(o, G->method); fprintf(o, ");\n");
     fprintf(o, "  ok = qjs_aot_shape_method(sh, (uint32_t)a, &fv);\n  JS_FreeAtom(ctx, a);\n  if (!ok || !qjs_aot_function_digest(fv, dg)) return -1;\n");
@@ -7936,6 +7939,17 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       free(sub); free(gone); free(cnt);
     }
     if (vt > (getenv("QJS_AOT_REGION_MAXV") ? atoi(getenv("QJS_AOT_REGION_MAXV")) : 2800)) { snprintf(why, whyn, "too large: %d values in %d inlined instances (profitability)", vt, c->nin); goto cleanup; }
+  }
+  {
+    /* a profiled method dispatch with no bound receiver shapes would emit a helper that always fails */
+    int gi_, q_, nprof_ = 0;
+    for (q_ = 0; q_ < c->ndsh; q_++) if (c->dsh[q_].k == RG_KPROF) nprof_++;
+    for (gi_ = 0; gi_ < c->ngd; gi_++) {
+      if (c->gd[gi_].dispatch && c->gd[gi_].pmeth && (c->gd[gi_].npq == 0 || (c->gd[gi_].npq < 0 && nprof_ == 0))) {
+        snprintf(why, whyn, "pc %d: .%s: profiled method dispatch has no bound receiver shape", c->gd[gi_].pc, c->gd[gi_].method);
+        goto cleanup;
+      }
+    }
   }
   if (rg_trust_on() && c->ncb == 0 && getenv("QJS_AOT_REGION_NUMERIC") == NULL && !rg_any_construct(c) && !rg_any_ool(c) &&
       ((c->ncls == 0 && (c->nin == 1 || (getenv("QJS_AOT_REGION_NOINLGATE") == NULL && rg_stores_double(c))) && !rg_any_dispatch(c)) || (getenv("QJS_AOT_REGION_DBLGATE") != NULL && c->ngd == 0 && rg_stores_double(c)))) {   /* rule (b) is off by default (f64 S2): QJS_AOT_REGION_DBLGATE=1 brings it back */
