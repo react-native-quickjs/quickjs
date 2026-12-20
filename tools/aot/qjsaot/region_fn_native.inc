@@ -159,6 +159,13 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
     if (rg_nat_kn()) fprintf(o, "        }\n");
     rg_emit_cap(c, ii, call->pc, o);
     if (rg_nat_kn()) fprintf(o, "        { static JSValue nc_; static int nh_; JSValue r_; if (nk_ == 2) { if (!nh_) { nh_ = 1; nc_ = JS_GetProperty(ctx, %s, nat_%d); } r_ = JS_Call(ctx, nc_, %s, %d, av_); } else r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, rv, call->win_n, rv, call->pc, call->win_n);
+    else if (strcmp(method, "call") == 0 && call->win_n >= 1 && getenv("QJS_AOT_REGION_NOFNCALL") == NULL) {
+      /* f.call(thisArg, ...): cache the shape check that f inherits the builtin Function.prototype.call, then call f directly without JS_Invoke or js_function_call */
+      fprintf(o, "        { static Q2FnCall fnc_%d; JSValue r_;\n", call->pc);
+      fprintf(o, "          if (__builtin_expect(q2_fn_call_ok(ctx, &fnc_%d, %s, (uint32_t)nat_%d), 1)) r_ = JS_Call(ctx, %s, av_[0], %d, %s);\n",
+              call->pc, rv, call->pc, rv, call->win_n - 1, call->win_n > 1 ? "av_ + 1" : "NULL");
+      fprintf(o, "          else r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, call->win_n);
+    }
     else if (getenv("QJS_AOT_REGION_NOSTRCALL") == NULL) {
       /* a string receiver finds the method on String.prototype through the site's cell (no property lookup), held across the call */
       fprintf(o, "        { static Q2StrCell sx_%d; JSValue r_, sm_;\n", call->pc);
