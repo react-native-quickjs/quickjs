@@ -4557,27 +4557,80 @@ int qjs_aot_bundle_global_writes(const char *name) {
   if (g_gw == NULL && gw_build() != 0) return qjs_aot_bundle_global_writes_scan(name);
   { GwSlot *sl = gw_slot(name, 0); return sl ? sl->n : 0; }
 }
-/* 1 if closure variable `slot` of `g` is const, or is a named binding with no var_ref write anywhere in the bundle. */
+/* 1 if closure variable `slot` of `g` resolves to a single-instance owner cell (no eval/with/arguments)
+   that is const or has at most one non-looping write across the owner and all closures in the bundle. */
 int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot) {
-  const char *name;
-  int i, k;
+  int fn = -1, cfn = -1, isarg = -1, idx = -1, is_const = 0;
+  int i, k, writes = 0, write_block = -1;
   if (g == NULL || slot < 0 || slot >= g->closure_count) return 0;
-  if (g->closure_const != NULL && g->closure_const[slot]) return 1;
-  if (g->closure_name == NULL || g->closure_name[slot][0] == '\0' || g->closure_name[slot][0] == '<') return 0;
+  is_const = (g->closure_const != NULL && g->closure_const[slot]);
   if (bundle_prepare() != 0) return 0;
-  name = g->closure_name[slot];
   for (i = 0; i < g_bnfuncs; i++) {
-    const JSAotGenFunc *bg = g_bfn[i].g;
-    if (!g_bfn[i].ok || bg == NULL || bg->closure_name == NULL) continue;
+    if (g_bfn[i].ok && g_bfn[i].g != NULL &&
+        (g_bfn[i].g == g || memcmp(g_bfn[i].g->digest, g->digest, 16) == 0)) {
+      fn = i;
+      break;
+    }
+  }
+  if (fn < 0) return 0;
+  if (!vref_cell(fn, slot, 0, &cfn, &isarg, &idx)) return 0;
+  if (cfn < 0 || cfn >= g_bnfuncs || !g_bfn[cfn].ok || g_bfn[cfn].ncreat != 0) return 0;
+  {
+    const Q2Func *cq = &g_bfn[cfn].q;
+    for (k = 0; k < cq->ninsns; k++) {
+      const Q2Insn *in = &cq->insns[k];
+      int ps = -1;
+      switch (in->rop) {
+        case ROP_eval: case ROP_apply_eval:
+        case ROP_with_get: case ROP_with_put: case ROP_with_delete:
+        case ROP_with_make_ref: case ROP_with_get_ref: case ROP_with_get_ref_undef:
+        case ROP_special_object:
+          return 0;
+        case ROP_put_local: case ROP_put_local_xfer: case ROP_put_local_probe:
+        case ROP_local_rmw_imm: case ROP_local_rmw_branch: case ROP_local_uninit:
+          if (isarg == 0 && in->narg >= 1) ps = (int)in->arg[0].val;
+          break;
+        case ROP_put_local_s0: case ROP_put_local_s1: case ROP_put_local_s2: case ROP_put_local_s3:
+          if (isarg == 0) ps = in->rop - ROP_put_local_s0;
+          break;
+        case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
+          if (isarg == 0) ps = in->rop - ROP_put_local_xfer_s0;
+          break;
+        case ROP_put_arg: case ROP_put_arg_xfer:
+          if (isarg == 1 && in->narg >= 1) ps = (int)in->arg[0].val;
+          break;
+        default:
+          continue;
+      }
+      if (ps == idx) {
+        writes++;
+        if (writes > 1) return 0;
+        if (!is_const) {
+          int b;
+          for (b = 0; b < cq->nblocks; b++)
+            if (k >= cq->blocks[b].first_insn && k < cq->blocks[b].first_insn + cq->blocks[b].ninsns) {
+              write_block = b;
+              break;
+            }
+        }
+      }
+    }
+    if (!is_const && writes == 1 && write_block != 0) return 0;
+  }
+  for (i = 0; i < g_bnfuncs; i++) {
+    if (!g_bfn[i].ok) continue;
     for (k = 0; k < g_bfn[i].q.ninsns; k++) {
       const Q2Insn *in = &g_bfn[i].q.insns[k];
-      int ws = -1;
-      if (in->rop == ROP_put_var_ref || in->rop == ROP_put_var_ref_check) {
-        if (in->narg >= 1) ws = (int)in->arg[0].val;
-      } else continue;
-      if (ws >= 0 && ws < bg->closure_count && bg->closure_name[ws][0] != '\0' &&
-          strcmp(bg->closure_name[ws], name) == 0)
-        return 0;
+      int ws, wcfn, wisarg, widx;
+      if (in->rop != ROP_put_var_ref && in->rop != ROP_put_var_ref_check) continue;
+      if (in->narg < 1) continue;
+      ws = (int)in->arg[0].val;
+      if (!vref_cell(i, ws, 0, &wcfn, &wisarg, &widx)) continue;
+      if (wcfn == cfn && wisarg == isarg && widx == idx) {
+        writes++;
+        if (writes > 1) return 0;
+        if (!is_const) return 0;
+      }
     }
   }
   return 1;
