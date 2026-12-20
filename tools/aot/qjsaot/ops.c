@@ -14501,7 +14501,7 @@ static int emit_tag_cmp_value(
       fprintf(f, "      ");
     fprintf(f,
             "if (q2_str_eq(v%u, v%u, &c_))\n        c_ = %sc_;\n"
-            "      else\n        c_ = %sJS_IsStrictEqual(ctx, v%u, v%u);\n",
+            "      else\n        c_ = %sq2_strict_eq_fast(ctx, v%u, v%u);\n",
             (unsigned)av, (unsigned)bv, ne ? "!" : "", ne ? "!" : "", (unsigned)av, (unsigned)bv);
     if (t->lb[dv] == E_LB_TAG)
       fprintf(f, "      v%u = JS_MKVAL(JS_TAG_BOOL, c_);\n", (unsigned)dv);
@@ -19033,7 +19033,7 @@ static int emit_typed_branch(
                 "if (q2_str_eq(v%u, v%u, &c_))\n"
                 "        c_ = %sc_;\n"
                 "    else\n"
-                "        c_ = %sJS_IsStrictEqual(ctx, v%u, v%u);\n",
+                "        c_ = %sq2_strict_eq_fast(ctx, v%u, v%u);\n",
                 (unsigned)av, (unsigned)bv, ne ? "!" : "", ne ? "!" : "", (unsigned)av, (unsigned)bv);
         fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
       } else if (ntags == 2) {

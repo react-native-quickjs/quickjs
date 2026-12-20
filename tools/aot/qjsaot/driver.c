@@ -6687,6 +6687,21 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "  return 1;\n"
         "}\n"
+        /* Strict equality with inline fast paths for objects, booleans, null, undefined, ints and flat strings. */
+        "static inline __attribute__((always_inline)) int q2_strict_eq_fast(JSContext *ctx, JSValue a, JSValue b)\n"
+        "{\n"
+        "  int ta = JS_VALUE_GET_TAG(a), tb = JS_VALUE_GET_TAG(b), eq;\n"
+        "  if (ta == tb) {\n"
+        "    if (ta == JS_TAG_OBJECT) return JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b);\n"
+        "    if (ta == JS_TAG_INT || ta == JS_TAG_BOOL) return JS_VALUE_GET_INT(a) == JS_VALUE_GET_INT(b);\n"
+        "    if (ta == JS_TAG_NULL || ta == JS_TAG_UNDEFINED) return 1;\n"
+        "    if (ta == JS_TAG_STRING && q2_str_eq(a, b, &eq)) return eq;\n"
+        "  } else if ((ta == JS_TAG_OBJECT || ta == JS_TAG_NULL || ta == JS_TAG_UNDEFINED || ta == JS_TAG_BOOL) &&\n"
+        "             (tb == JS_TAG_OBJECT || tb == JS_TAG_NULL || tb == JS_TAG_UNDEFINED || tb == JS_TAG_BOOL)) {\n"
+        "    return 0;\n"
+        "  }\n"
+        "  return JS_IsStrictEqual(ctx, a, b);\n"
+        "}\n"
         /* SameValue (Object.is) of two values, as js_same_value decides it: numbers by value with NaN equal to itself and +0 apart from -0,
            objects, symbols, booleans, undefined and null by identity, flat strings by content; anything else (a rope, a bigint) by the engine. */
         "static inline __attribute__((always_inline)) int q2_same_value(JSContext *ctx, JSValue a, JSValue b)\n"
