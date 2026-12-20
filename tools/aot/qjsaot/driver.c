@@ -3916,6 +3916,46 @@ static int unit_ops_cmp(const void *a, const void *b) {
 
 void qjsaot_number_guards(const char *path);
 
+/* Repeat each JS #line directive on every subsequent C line of that op so
+   DWARF maps every generated instruction back to the exact JS source line
+   instead of drifting by the C line offset. */
+static void aot_stamp_js_lines(const char *path) {
+  FILE *in, *out;
+  char tmp[1024], cur[4096], *line = NULL;
+  size_t cap = 0;
+  ssize_t n;
+  int have = 0, cont = 0;
+  if (snprintf(tmp, sizeof(tmp), "%s.jslines", path) >= (int)sizeof(tmp)) return;
+  in = fopen(path, "r");
+  if (in == NULL) return;
+  out = fopen(tmp, "w");
+  if (out == NULL) { fclose(in); return; }
+  cur[0] = '\0';
+  while ((n = getline(&line, &cap, in)) >= 0) {
+    if (strncmp(line, "#line ", 6) == 0) {
+      if (strstr(line, "\"NOFRAME\"") != NULL || strstr(line, ".c\"") != NULL) {
+        have = 0;
+      } else if ((size_t)n < sizeof(cur)) {
+        memcpy(cur, line, (size_t)n + 1);
+        have = 1;
+      }
+      fputs(line, out);
+      cont = (n >= 2 && line[n - 1] == '\n' && line[n - 2] == '\\');
+      continue;
+    }
+    if (!cont && have && n > 1 && line[0] != '#' && line[0] != '\n') {
+      fputs(cur, out);
+    }
+    fputs(line, out);
+    if (line[0] == '}' && (n == 1 || line[1] == '\n')) have = 0;
+    cont = (n >= 2 && line[n - 1] == '\n' && line[n - 2] == '\\');
+  }
+  free(line);
+  fclose(in);
+  if (fclose(out) == 0) rename(tmp, path);
+  else remove(tmp);
+}
+
 /* The matchers of the hot patterns: the profile's patterns by matcher cycles, down to the cover of the hot-cover fraction of their total, those the
    translator accepts, as <unit>-rx.c next to the unit (compiled and linked with it by the build wrappers; the engine finds a matcher by the exact
    bytecode of the pattern, so a pattern that is not here, or whose bytecode differs, runs in the interpreter). A raw-atom pattern has its own
@@ -10513,6 +10553,8 @@ int qjsaot_driver_main(int argc, char **argv) {
     fclose(f);
     qjsaot_number_guards(out);
     e_emit_regexps(out, hot_cover);
+    if (getenv("QJS_AOT_JSLINES") != NULL && getenv("QJS_AOT_JSLINES")[0] != '0')
+      aot_stamp_js_lines(out);
 
     if (getenv("QJS_AOT_LAYOUTCENSUS") != NULL)
       fprintf(stderr, "layout census: site-slot-refused=%d\n", g_slot_refused);
