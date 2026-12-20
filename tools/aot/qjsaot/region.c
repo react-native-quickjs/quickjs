@@ -212,7 +212,7 @@ typedef struct RCtx {
   char why[200];
   char ownres[256][24];   /* TRUST: the names of call results every path of whose call put in the owned list (held to the region's end) */
   int nownres;
-  int t3used;   /* some stub calls the tier-3 builder: emit it */
+  int t3used, t3maxv, t3maxc;   /* some stub calls the tier-3 builder: emit it and shared exit arrays */
   RStr ools;              /* TRUST: the frame states the out-of-line calls hold (their values must be set where their instances begin) */
   int nsc; int sc_site[96]; char sc_text[96][48]; char sc_dg[96][33];   /* TRUST: the constructor path (`NS.P`) of an allocation site whose constructor is not a global, from the construct that makes it */
   RCls cls[RG_MAXCL];     /* TRUST: the class table */
@@ -1130,6 +1130,23 @@ typedef struct RT3 { RStr vals, cos, offs, fcs, ctl; int nv, nc, nroot, noffs, o
 static int rg_t3_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_NOT3") == NULL; return v; }
 static int rg_t3_min(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_T3_MIN") ? atoi(getenv("QJS_AOT_REGION_T3_MIN")) : 6; return v; }
 static void t3_free(RT3 *t) { free(t->vals.p); free(t->cos.p); free(t->offs.p); free(t->fcs.p); free(t->ctl.p); }
+/* Emit `arr[0] = e0; arr[1] = e1; ...` from a comma-separated expression list, ignoring commas inside parentheses. */
+static int rg_emit_arr_stores(RStr *o, const char *arr, const char *csv) {
+  int idx = 0, depth = 0;
+  const char *p = csv, *s = csv;
+  if (csv == NULL || *csv == '\0') return 0;
+  for (;; p++) {
+    if (*p == '(' || *p == '{') depth++;
+    else if ((*p == ')' || *p == '}') && depth > 0) depth--;
+    else if ((*p == ',' && depth == 0) || *p == '\0') {
+      while (s < p && (*s == ' ' || *s == '\t')) s++;
+      if (p > s) rs_add(o, "      %s[%d] = %.*s;\n", arr, idx++, (int)(p - s), s);
+      if (*p == '\0') break;
+      s = p + 1;
+    }
+  }
+  return idx;
+}
 static int rg_cbk_xit(RCtx *c, int ii);
 static int rg_xit_x(RCtx *c, int ii, int pc) {
   if (c->in[ii]->cbk) return rg_cbk_xit(c, ii);
@@ -1361,9 +1378,15 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
     if (d > 0 && t3.ctl.p) rs_add(&o, "%s", t3.ctl.p);
     if (d > 0) rs_add(&o, "      static const RgFC fc_[%d] = {\n%s      };\n", d, t3.fcs.p ? t3.fcs.p : "");
     rs_add(&o, "      static const RgX3 x_ = { %d, %d, %d, %d, %du, %d, %s, of_ };\n", t3.nroot, d, d && C1->par_kind == 1, d ? C1->par_dst * 16 : 0, d ? C1->par_call_pc : 0, total, d ? "fc_" : "NULL");
-    rs_add(&o, "      const JSValue v_[] = { %s };\n", t3.vals.p ? t3.vals.p : "JS_UNDEFINED");
-    if (d > 0) rs_add(&o, "      JSObject *const co_[] = { %s };\n", t3.cos.p ? t3.cos.p : "NULL");
-    rs_add(&o, "      int s_ = rg_t3b_%s(ctx, f, fr, &x_, v_, %s);\n", c->hex, d > 0 ? "co_" : "NULL");
+    {
+      int nv_ = rg_emit_arr_stores(&o, "rg_xv_", t3.vals.p ? t3.vals.p : "JS_UNDEFINED");
+      if (nv_ > c->t3maxv) c->t3maxv = nv_;
+      if (d > 0) {
+        int nc_ = rg_emit_arr_stores(&o, "rg_xc_", t3.cos.p ? t3.cos.p : "NULL");
+        if (nc_ > c->t3maxc) c->t3maxc = nc_;
+      }
+    }
+    rs_add(&o, "      int s_ = rg_t3b_%s(ctx, f, fr, &x_, rg_xv_, %s);\n", c->hex, d > 0 ? "rg_xc_" : "NULL");
     rs_add(&o, "      if (__builtin_expect(s_ != 0, 0)) { RG_FREE_OWNED(); if (s_ == 1) E_RET_G(%s, %d); return JS_EXCEPTION; } }\n", c->hex, x->nofpc);
     x->t3 = o.p;
     c->t3used = 1;
@@ -8867,6 +8890,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       int k_;
       fwrite(buf, 1, pre_, f);
       for (k_ = 0; k_ < c->ncp; k_++) if (!c->cpk[k_] && rg_f64_on() && getenv("QJS_AOT_REGION_NOCPLOCAL") == NULL) fprintf(f, "    JSValue rgq_%d = rgp_%s[%d]; (void)rgq_%d;\n", k_, hex, k_, k_);
+      if (c->t3maxv > 0) fprintf(f, "    JSValue rg_xv_[%d]; (void)rg_xv_;\n", c->t3maxv);
+      if (c->t3maxc > 0) fprintf(f, "    JSObject *rg_xc_[%d]; (void)rg_xc_;\n", c->t3maxc);
       fprintf(f, "    uint32_t rgag_ = 1; (void)rgag_;\n");
       fprintf(f, "    uint32_t rggen_ = 1; (void)rggen_;\n");
       for (k_ = 0; k_ < c->nrcls; k_++) fprintf(f, "    int rgdt_%d = -1; uint32_t rgdtg_%d = 0; const void *rgdto_%d = NULL; (void)rgdt_%d; (void)rgdtg_%d; (void)rgdto_%d;\n", k_, k_, k_, k_, k_, k_);
