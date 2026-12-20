@@ -22457,6 +22457,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           cen_mf = open_memstream(&cen_buf, &cen_len);
           if (cen_mf != NULL) f = cen_mf;
         }
+        aot_emit_js_line(f, in->own > 0 ? fn->inl[in->own - 1].g : fn->g, in->own > 0 ? in->opc : in->pc);
         before = ftell(f);
         emitted = e_dispatch_rop(
             f, fn, in, &types, cur, have_types, hex, fi, b, role);

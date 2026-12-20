@@ -144,4 +144,29 @@ int qjs_aot_prof_name_shapes(const uint8_t dg[16], const char *name, QjsAotSiteS
 int qjs_aot_bundle_receivers_named(const JSAotGenFunc *g, int pc, int kind, const char *name, QjsAotRecvClass *out, int max);   /* qjs_aot_bundle_receivers for the accesses of one field name */
 int qjs_aot_bundle_access_cls(const JSAotGenFunc *g, int pc, int kind, const char *name, unsigned *cls);
 
+/* Emit a #line directive to the JS source file before an instruction's C when QJS_AOT_JSLINES=1. */
+static inline void aot_emit_js_line(FILE *f, const JSAotGenFunc *g, int pc) {
+  static int on = -1;
+  static const char *last_file;
+  static int last_line;
+  int ln;
+  const char *p, *root;
+  if (on < 0) on = getenv("QJS_AOT_JSLINES") != NULL && getenv("QJS_AOT_JSLINES")[0] != '0';
+  if (!on || f == NULL || g == NULL || g->pc_line == NULL || pc < 0 || pc >= g->len) return;
+  ln = g->pc_line[pc];
+  if (ln <= 0 || g->file[0] == '\0') return;
+  if (last_file == g->file && last_line == ln) return;
+  last_file = g->file;
+  last_line = ln;
+  if (strncmp(g->file, "./workloads/", 12) == 0) {
+    root = getenv("QJS_AOT_JSROOT");
+    if (root == NULL || root[0] == '\0') root = "/home/ammar/Work/quickjs/tools/benchmark/jetstream3/JetStream";
+    fprintf(f, "#line %d \"%s/%s\"\n", ln, root, g->file + 2);
+  } else {
+    fprintf(f, "#line %d \"", ln);
+    for (p = g->file; *p; p++) { if (*p == '"' || *p == '\\') fputc('\\', f); fputc(*p, f); }
+    fputs("\"\n", f);
+  }
+}
+
 #endif

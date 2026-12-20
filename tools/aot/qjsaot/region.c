@@ -4290,6 +4290,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       }
       if (rg_ty_op(c, I, in, dv, dv2, u0, u1, xl)) goto rg_op_done;
       ldmask_ = c->emit ? rg_ty_wrap_begin(c, I, in, o) : 0;
+      if (c->emit) aot_emit_js_line(o, I->g, in->pc);
       switch (in->rop) {
         case ROP_load_undefined: if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;\n", I->pfx, dv); break;
         case ROP_load_null: if (c->emit) fprintf(o, "        %sv%d = JS_NULL;\n", I->pfx, dv); break;
