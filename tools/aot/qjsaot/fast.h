@@ -122,7 +122,7 @@ int qjs_aot_bundle_late_count_by_fields(char (*base)[40], int nbase);
    Unlike QjsAotClassShapes (every shape of a class), this is what the profile saw AT ONE READ/WRITE SITE of one function, hottest first. `saturated`: the engine counted
    more fills than it recorded (it keeps four shapes per site), so the list is not the site's whole set. Each shape is a constructor-made, hashed, non-prototype shape with
    plain data properties only (flags 7) and no deleted slot, so (pk, ordered field list) rebuilds it at run time; `slot[i]` is the index of the accessed name in shape i. */
-#define QJS_AOT_SITE_MAXF 64   /* the most fields a per-site shape lists */
+#define QJS_AOT_SITE_MAXF 128  /* the most fields a per-site shape lists */
 typedef struct QjsAotSiteShapes {
   int n, saturated;
   unsigned long long pk[4];
