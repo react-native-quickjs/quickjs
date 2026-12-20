@@ -6174,6 +6174,63 @@ static void e_emit_edge_moves(
    successor from `b`, so comparing the two is the real check: if `b` is not the
    block the caller meant, they differ and generation aborts. (Comparing `b` with
    `&fn->blocks[b]` would be a tautology.) Pass -1 to skip. */
+static unsigned long long e_blk_prof_cnt(const Q2Func *fn, int sb) {
+  const Q2Block *B;
+  int i;
+  unsigned long long mx = 0;
+  if (fn == NULL || fn->g == NULL || sb < 0 || sb >= fn->nblocks) return 0;
+  B = &fn->blocks[sb];
+  for (i = 0; i < B->ninsns; i++) {
+    unsigned long long c = qjs_aot_prof_pc_count(fn->g->digest, fn->insns[B->first_insn + i].pc);
+    if (c > mx) mx = c;
+  }
+  return mx;
+}
+
+static void e_emit_if_branch(FILE *f, const Q2Func *fn, int b, const char *cond) {
+  static int off = -1;
+  const Q2Block *blk;
+  int sb0, sb1;
+  unsigned long long c0, c1;
+  if (off < 0) off = getenv("QJS_AOT_NOBRPROB") != NULL;
+  if (off || fn == NULL || fn->g == NULL || b < 0 || b >= fn->nblocks) {
+    fprintf(f, "    if (%s) {\n", cond);
+    return;
+  }
+  blk = &fn->blocks[b];
+  sb0 = blk->succ_block[0];
+  sb1 = blk->succ_block[1];
+  if (sb0 < 0 || sb0 >= fn->nblocks || sb1 < 0 || sb1 >= fn->nblocks) {
+    fprintf(f, "    if (%s) {\n", cond);
+    return;
+  }
+  c0 = e_blk_prof_cnt(fn, sb0);
+  c1 = e_blk_prof_cnt(fn, sb1);
+  if (c0 > 0 && c1 == 0) {
+    fprintf(f, "    if (__builtin_expect((%s), 1)) {\n", cond);
+    return;
+  }
+  if (c1 > 0 && c0 == 0) {
+    fprintf(f, "    if (__builtin_expect((%s), 0)) {\n", cond);
+    return;
+  }
+  if (fn->blocks[sb0].npreds == 1 && fn->blocks[sb1].npreds == 1 && (c0 + c1) > 0) {
+    double p = (double)c0 / (double)(c0 + c1);
+    if (p >= 0.85) {
+      if (p > 0.999) p = 0.999;
+      fprintf(f, "    if (__builtin_expect_with_probability((%s), 1, %.3f)) {\n", cond, p);
+      return;
+    }
+    if (p <= 0.15) {
+      double q = 1.0 - p;
+      if (q > 0.999) q = 0.999;
+      fprintf(f, "    if (__builtin_expect_with_probability((%s), 0, %.3f)) {\n", cond, q);
+      return;
+    }
+  }
+  fprintf(f, "    if (%s) {\n", cond);
+}
+
 static void e_emit_arm(
     FILE *f, const Q2Func *fn, int b, int k, Q2ValueId *cur,
     const char *hex, int want_succ) {
@@ -18289,7 +18346,7 @@ static int emit_typed_branch_bool(
   si_take = 0;
   si_else = 1;
   e_local_name(an, sizeof(an), a);
-  fprintf(f, "    if (%s%s) {\n", neg ? "!" : "", an);
+  { char br_[96]; snprintf(br_, sizeof(br_), "%s%s", neg ? "!" : "", an); e_emit_if_branch(f, fn, b, br_); }
   e_emit_arm(f, fn, b, si_take, cur, hex, blk->succ_block[si_take]);
   fprintf(f, "    } else {\n");
   e_emit_arm(f, fn, b, si_else, cur, hex, blk->succ_block[si_else]);
@@ -18631,7 +18688,7 @@ static int emit_tag_branch_truthy(
     default:
       return 0;
   }
-  fprintf(f, "    if (%sc_) {\n", neg ? "!" : "");
+  e_emit_if_branch(f, fn, b, neg ? "!c_" : "c_");
   e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
   fprintf(f, "    } else {\n");
   e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
@@ -18680,7 +18737,7 @@ static int emit_tag_branch_null(
         (unsigned)a, (unsigned)a);
   else
     fprintf(f, "    c_ = JS_VALUE_GET_TAG(v%u) == JS_TAG_NULL;\n", (unsigned)a);
-  fprintf(f, "    if (c_ == %d) {\n", want);
+  { char br_[32]; snprintf(br_, sizeof(br_), "c_ == %d", want); e_emit_if_branch(f, fn, b, br_); }
   e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
   fprintf(f, "    } else {\n");
   e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
@@ -18833,7 +18890,7 @@ static int emit_typed_branch(
           (unsigned)uv, base == REG_BIN_IS_UNDEF);
     else
       snprintf(ex, sizeof(ex), "%d", base != REG_BIN_IS_UNDEF);
-    fprintf(f, "    if (%s) {\n", ex);
+    e_emit_if_branch(f, fn, b, ex);
     e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
     fprintf(f, "    } else {\n");
     e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
@@ -18893,7 +18950,7 @@ static int emit_typed_branch(
         }
       }
     }
-    fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
+    e_emit_if_branch(f, fn, b, inv ? "!c_" : "c_");
     e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
     fprintf(f, "    } else {\n");
     e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
@@ -18994,7 +19051,7 @@ static int emit_typed_branch(
         fprintf(f, "    else goto hx_%d;\n", in->pc);
         e_note_stub(g_e_hx, g_e_hx_cur, g_e_hx_blk, &g_e_hx_n, in->pc, cur, NULL);
       }
-      fprintf(f, "    if (%sc_) {\n", inv ? "!" : "");
+      e_emit_if_branch(f, fn, b, inv ? "!c_" : "c_");
       e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
       fprintf(f, "    } else {\n");
       e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
@@ -19005,7 +19062,7 @@ static int emit_typed_branch(
       int want_f64 = (t->lb[av] == E_LB_F64 || t->lb[bv] == E_LB_F64);
       if (ntags == 0) {
         e_cmp_expr(ex, sizeof(ex), base, t, av, bv, want_f64, 2);
-        fprintf(f, "    if (%s%s) {\n", inv ? "!" : "", ex);
+        { char br_[160]; snprintf(br_, sizeof(br_), "%s%s", inv ? "!" : "", ex); e_emit_if_branch(f, fn, b, br_); }
       } else if (ntags == 2 && base == REG_BIN_IN) {
         /* `k in o` of a plain object is answered from its shape and chain; any other operands are the operator itself */
         fprintf(f, "    { int c_ = -1;\n    { int r_; if (qjs_aot_in_plain(ctx, v%u, v%u, &r_)) c_ = r_; }\n", (unsigned)bv, (unsigned)av);
