@@ -135,7 +135,7 @@ typedef struct RGlob { char g[40], f[40]; int obj; } RGlob;   /* obj: the value 
 
 /* A construct (`new F(args)` of a global F) in the region: the object is owned by the region (`rn_K`) until it returns or leaves. */
 #define RG_MAXC 256
-typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
+typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
    kvis: the container's aliases (instance, value) the analysis followed, for the reads of `cfield` that would hand out the child */
 
 /* TRUST: a class of the region (AOT-REDESIGN.md, the class table): the allocation site, its constructor's global, and its fields in add order. At the region's first
@@ -5267,15 +5267,21 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             snprintf(K->path[0], 40, "%s", gn);
           } else if (cd != NULL && cd->rop == ROP_get_var_ref && cd->narg >= 2 && getenv("QJS_AOT_REGION_NOCELLCTOR") == NULL && rg_trust_on() &&
                      (int)cd->arg[1].val >= 0 && (int)cd->arg[1].val < I->g->closure_count && I->g->closure_name != NULL && I->g->closure_const != NULL &&
-                     I->g->closure_const[(int)cd->arg[1].val] && I->g->closure_name[(int)cd->arg[1].val][0] != 0) {
-            /* `new C(..)` inside class C's own body: C is the const cell the class names itself by. The class is taken as the global of the same name (bound
-               and watched like `new G(..)`), and the cell's value, read at the construct, must be that very object or the region leaves before it */
+                     I->g->closure_name[(int)cd->arg[1].val][0] != 0 && I->g->closure_name[(int)cd->arg[1].val][0] != '<') {
+            /* `new C(..)` where C is a closure cell: const cells bind against the global of the same name; non-const cells (module-local `var`) bind lazily
+               from the cell value on first construct and are checked against that exact object on every construct */
+            int is_const_ = I->g->closure_const[(int)cd->arg[1].val];
+            int ki_ = rg_cons(c, I->id, in->pc);
             K->npath = 1;
+            if (!is_const_) K->varcell = 1;
             snprintf(gn, sizeof(gn), "%s", I->g->closure_name[(int)cd->arg[1].val]);
             snprintf(K->path[0], 40, "%s", gn);
-            if (c->emit)
-              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(rgc_f_%s_%d), 0)) goto %s;   /* the cell holds another class than the global %s */\n",
-                      I->pfx, bv, I->pfx, bv, c->hex, rg_cons(c, I->id, in->pc), xl, gn);
+            if (c->emit) {
+              if (!is_const_)
+                fprintf(o, "        if (__builtin_expect(!rgc_ok_%s_%d, 0) && !rg_clearn_%s_%d(ctx, %sv%d)) goto %s;\n", c->hex, ki_, c->hex, ki_, I->pfx, bv, xl);
+              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(rgc_f_%s_%d), 0)) goto %s;   /* the cell holds another class than %s */\n",
+                      I->pfx, bv, I->pfx, bv, c->hex, ki_, xl, gn);
+            }
           } else if (cd != NULL && getenv("QJS_AOT_REGION_NOCTORPATH") == NULL && rg_trust_on() && rg_cpath(fn, bv, K->path, &K->npath) && K->npath >= 2) {
             /* TRUST: the constructor is a constant path (`new NS.Vec(..)`): the class is the function OBJECT the path holds when the region learns, every link watched */
             snprintf(gn, sizeof(gn), "%s", K->path[K->npath - 1]);
@@ -6199,7 +6205,7 @@ static void rg_emit_init(RCtx *c) {
   /* constructs */
   for (q = 0; q < c->ncons; q++) {
     const RCons *K = &c->cons[q];
-    if (K->kind == 2 || K->rslot) continue;
+    if (K->kind == 2 || K->rslot || K->varcell) continue;
     fprintf(o, "  if (!rgc_ok_%s_%d && !rg_clearn_%s_%d(ctx))", h, q, h, q); RG_FAIL_("construct");
     {
       /* the learned constructor is the region's for good (the learner runs from here only): its fixed cells are checked here, after the constant paths */
@@ -6347,19 +6353,27 @@ static void rg_emit_learners(RCtx *c) {
       const char *h = c->hex;
       if (K->kind == 2 || K->rslot) continue;
       int fs_ = getenv("QJS_AOT_FASTSTATS") != NULL, ni;
-      fprintf(o, "static JSValue rgc_f_%s_%d; static JSAtom rgc_at_%s_%d[32]; static uint8_t rgc_ok_%s_%d, rgc_try_%s_%d;\n", h, ki, h, ki, h, ki, h, ki);
+      fprintf(o, "static JSValue rgc_f_%s_%d; static JSObject *rgc_fo_%s_%d; static JSAtom rgc_at_%s_%d[32]; static uint8_t rgc_ok_%s_%d, rgc_try_%s_%d;\n", h, ki, h, ki, h, ki, h, ki, h, ki);
       fprintf(o, "static JSValue rgc_dv_%s_%d[16];   /* the prototype defaults a direct object starts with (primitives: no reference is held) */\n", h, ki);
-      fprintf(o, "static int rg_clearn_%s_%d(JSContext *ctx)\n{\n", h, ki);
-      fprintf(o, "  JSValue gv = JS_UNDEFINED, fv = JS_UNDEFINED, pv = JS_UNDEFINED, cur = JS_UNDEFINED, nx, hd[4] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED }; JSAtom ga, pa; JSAotFact *k_; int ok = 0, i, depth;\n");
-      fprintf(o, "  if (rgc_try_%s_%d >= 4) return 0;\n  rgc_try_%s_%d++;\n  gv = JS_GetGlobalObject(ctx);\n", h, ki, h, ki);
-      fprintf(o, "  { int z_; for (z_ = 0; z_ < 16; z_++) rgc_dv_%s_%d[z_] = JS_UNDEFINED; }\n  uint32_t dvs_ = 0; (void)dvs_;\n", h, ki);
-      {
-        int np_ = K->npath > 0 ? K->npath : 1, li_;
-        fprintf(o, "  hd[0] = qjs_aot_global_holder(ctx, gv, "); rg_cstr(o, K->npath > 0 ? K->path[0] : K->gname); fprintf(o, ");\n");
-        for (li_ = 0; li_ < np_; li_++) {
-          const char *dv_ = li_ == np_ - 1 ? "fv" : "nx";
-          fprintf(o, "  if (!rg_data_%s(ctx, hd[%d], ", h, li_); rg_cstr(o, K->npath > 0 ? K->path[li_] : K->gname); fprintf(o, ", &%s) || JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT) goto out;\n", dv_, dv_);
-          if (li_ < np_ - 1) fprintf(o, "  hd[%d] = nx;\n", li_ + 1);
+      if (K->varcell) {
+        if (K->kind == 0 && K->direct) fprintf(o, "static void *rgc_s_%s_%d;\n", h, ki);
+        fprintf(o, "static int rg_clearn_%s_%d(JSContext *ctx, JSValue fv_in)\n{\n", h, ki);
+        fprintf(o, "  JSValue gv = JS_UNDEFINED, fv = JS_UNDEFINED, pv = JS_UNDEFINED, cur = JS_UNDEFINED, nx, hd[4] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED }; JSAtom ga, pa; JSAotFact *k_; int ok = 0, i, depth;\n");
+        fprintf(o, "  if (rgc_try_%s_%d >= 4) return 0;\n  rgc_try_%s_%d++;\n  if (JS_VALUE_GET_TAG(fv_in) != JS_TAG_OBJECT) return 0;\n  fv = JS_DupValue(ctx, fv_in);\n", h, ki, h, ki);
+        fprintf(o, "  { int z_; for (z_ = 0; z_ < 16; z_++) rgc_dv_%s_%d[z_] = JS_UNDEFINED; }\n  uint32_t dvs_ = 0; (void)dvs_;\n", h, ki);
+      } else {
+        fprintf(o, "static int rg_clearn_%s_%d(JSContext *ctx)\n{\n", h, ki);
+        fprintf(o, "  JSValue gv = JS_UNDEFINED, fv = JS_UNDEFINED, pv = JS_UNDEFINED, cur = JS_UNDEFINED, nx, hd[4] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED }; JSAtom ga, pa; JSAotFact *k_; int ok = 0, i, depth;\n");
+        fprintf(o, "  if (rgc_try_%s_%d >= 4) return 0;\n  rgc_try_%s_%d++;\n  gv = JS_GetGlobalObject(ctx);\n", h, ki, h, ki);
+        fprintf(o, "  { int z_; for (z_ = 0; z_ < 16; z_++) rgc_dv_%s_%d[z_] = JS_UNDEFINED; }\n  uint32_t dvs_ = 0; (void)dvs_;\n", h, ki);
+        {
+          int np_ = K->npath > 0 ? K->npath : 1, li_;
+          fprintf(o, "  hd[0] = qjs_aot_global_holder(ctx, gv, "); rg_cstr(o, K->npath > 0 ? K->path[0] : K->gname); fprintf(o, ");\n");
+          for (li_ = 0; li_ < np_; li_++) {
+            const char *dv_ = li_ == np_ - 1 ? "fv" : "nx";
+            fprintf(o, "  if (!rg_data_%s(ctx, hd[%d], ", h, li_); rg_cstr(o, K->npath > 0 ? K->path[li_] : K->gname); fprintf(o, ", &%s) || JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT) goto out;\n", dv_, dv_);
+            if (li_ < np_ - 1) fprintf(o, "  hd[%d] = nx;\n", li_ + 1);
+          }
         }
       }
       if (K->kind == 1) {
@@ -6375,8 +6389,8 @@ static void rg_emit_learners(RCtx *c) {
         fprintf(o, ") goto out; }\n");
         fprintf(o, "  if (!rg_data_%s(ctx, fv, \"prototype\", &pv) || !JS_IsObject(pv)) goto out;\n", h);
       }
-      /* the global binding is the function */
-      {
+      /* the global binding is the function (skipped for module-local closure-cell constructors, which check pointer equality at each construct) */
+      if (!K->varcell) {
         int np_ = K->npath > 0 ? K->npath : 1, li_;
         for (li_ = 0; li_ < np_; li_++) {
           fprintf(o, "  ga = JS_NewAtom(ctx, "); rg_cstr(o, K->npath > 0 ? K->path[li_] : K->gname); fprintf(o, ");\n");
@@ -6414,7 +6428,20 @@ static void rg_emit_learners(RCtx *c) {
       }
       fprintf(o, "  if (!qjs_aot_facts_commit(ctx, &rg_fw_%s, 1)) { %s goto out; }\n", h, fs_ ? "fprintf(stderr, \"region learn: construct facts refused\\n\");" : "");
       /* the region holds no reference to the function: the global binding owns it, and the fact above breaks before that changes */
-      fprintf(o, "  rgc_f_%s_%d = fv; rg_armed_%s = 1; rgc_ok_%s_%d = 1; ok = 1;\nout:\n", h, ki, h, h, ki);
+      if (K->varcell) {
+        if (K->kind == 0 && K->direct) {
+          int j_;
+          fprintf(o, "  qjs_aot_ctor_prepare(ctx, fv);\n");
+          fprintf(o, "  { uint32_t at_[%d]; int i_;\n", K->nn > 0 ? K->nn : 1);
+          for (j_ = 0; j_ < K->nn; j_++) { rg_emit_class_atom(o, K->names[j_], j_, "fv", fs_); }
+          fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, pv, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, ki, K->nn, K->nn);
+          fprintf(o, "  if (rgc_s_%s_%d == NULL || q2_phn >= Q2_PH_MAX) goto out;\n  q2_ph[q2_phn++] = rgc_s_%s_%d;\n", h, ki, h, ki);
+          if (rg_img_ok(K)) fprintf(o, "  rg_imgok_%s_%d = (uint8_t)rg_img_build(ctx, rgc_s_%s_%d, %uu, rg_img_%s_%d, RGIMGW_%s_%d);\n", h, ki, h, ki, K->late ? rg_cons_cap(K) : 0u, h, ki, h, ki);
+        }
+        fprintf(o, "  { rgc_fo_%s_%d = q2_fh_hold(ctx, fv, &rgc_fo_%s_%d); if (rgc_fo_%s_%d == NULL) goto out; rgc_f_%s_%d = JS_MKPTR(JS_TAG_OBJECT, rgc_fo_%s_%d); }\n  rg_armed_%s = 1; rgc_ok_%s_%d = 1; ok = 1;\nout:\n", h, ki, h, ki, h, ki, h, ki, h, ki, h, h, ki);
+      }
+      else
+        fprintf(o, "  rgc_f_%s_%d = fv; rg_armed_%s = 1; rgc_ok_%s_%d = 1; ok = 1;\nout:\n", h, ki, h, h, ki);
       fprintf(o, "  JS_FreeValue(ctx, cur); JS_FreeValue(ctx, pv); JS_FreeValue(ctx, fv); JS_FreeValue(ctx, hd[1]); JS_FreeValue(ctx, hd[2]); JS_FreeValue(ctx, hd[3]); JS_FreeValue(ctx, gv);\n  (void)nx; (void)ga; (void)pa;\n  return ok;\n}\n");
     }
   }
@@ -8396,7 +8423,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, " } }\n");
   if (rg_trust_on()) fprintf(o, "    if (rg_armed_%s && __builtin_expect(!QJS_AOT_FACTS_OK(&rg_fw_%s, 1), 0)) return aot_g_%s(ctx, f, fr, entry_pc);\n", hex, hex, hex);
   /* the functions the region's constructs name, learned (with their facts) before anything is borrowed */
-  for (g = 0; g < c->ncons; g++) if (c->cons[g].kind != 2 && !c->cons[g].rslot) fprintf(o, "    if (__builtin_expect(!rgc_ok_%s_%d, 0) && !rg_clearn_%s_%d(ctx)) return aot_g_%s(ctx, f, fr, entry_pc);\n", hex, g, hex, g, hex);
+  for (g = 0; g < c->ncons; g++) if (c->cons[g].kind != 2 && !c->cons[g].rslot && !c->cons[g].varcell) fprintf(o, "    if (__builtin_expect(!rgc_ok_%s_%d, 0) && !rg_clearn_%s_%d(ctx)) return aot_g_%s(ctx, f, fr, entry_pc);\n", hex, g, hex, g, hex);
   /* the globals the region reads as constants */
   for (g = 0; g < c->ngl; g++) fprintf(o, "    JSValue rgc_%d;\n", g);
   if (c->ngl > 0 && rg_trust_on()) {
