@@ -7908,7 +7908,12 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       for (s = 0; s < root->blocks[b].nsucc; s++)
         if (root->rpo_pos != NULL && root->rpo_pos[root->blocks[b].succ_block[s]] <= root->rpo_pos[b]) has_loop = 1;
     }
-    if (!has_loop && !sel_is_root(fi)) { snprintf(why, whyn, "no loop and not a selected root"); goto done; }
+    if (!has_loop && !sel_is_root(fi)) {
+      int k_, has_cons = 0;
+      for (k_ = 0; k_ < root->ninsns; k_++)
+        if (root->insns[k_].rop == ROP_construct) { has_cons = 1; break; }
+      if (!has_cons) { snprintf(why, whyn, "no loop and not a selected root"); goto done; }
+    }
     if (rg_trust_on() && getenv("QJS_AOT_REGION_VIRT") == NULL) {
       /* the ordinary body replaces some object of this function by its fields (a virtual object): a region would allocate it */
       int k_;
