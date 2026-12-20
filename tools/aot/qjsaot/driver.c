@@ -9217,18 +9217,21 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#define Q2_LMT_REG_MAX 4096\n"
         "#define Q2_ABS_REG_MAX 4096\n"
         "#define Q2_FNC_REG_MAX 1024\n"
+        "#define Q2_AS_REG_MAX 1024\n"
         "#ifdef QJS_AOT_SPLIT_UNIT\n"
         "extern JSRuntime *q2_cc_rt;\n"
         "extern JSObject **q2_fh_slot[Q2_FH_MAX]; extern int q2_fhn;\n"
         "extern void *q2_lmt_reg[Q2_LMT_REG_MAX]; extern int q2_lmt_regn;\n"
         "extern void *q2_abs_reg[Q2_ABS_REG_MAX]; extern int q2_abs_regn;\n"
         "extern void *q2_fnc_reg[Q2_FNC_REG_MAX]; extern int q2_fnc_regn;\n"
+        "extern void *q2_as_slot[Q2_AS_REG_MAX]; extern int q2_asn;\n"
         "#else\n"
         "static JSRuntime *q2_cc_rt;\n"
         "static JSObject **q2_fh_slot[Q2_FH_MAX]; static int q2_fhn;\n"
         "static void *q2_lmt_reg[Q2_LMT_REG_MAX]; static int q2_lmt_regn;\n"
         "static void *q2_abs_reg[Q2_ABS_REG_MAX]; static int q2_abs_regn;\n"
         "static void *q2_fnc_reg[Q2_FNC_REG_MAX]; static int q2_fnc_regn;\n"
+        "static void *q2_as_slot[Q2_AS_REG_MAX]; static int q2_asn;\n"
         "#endif\n"
         "/* a counted reference to a function object a region dispatched to (an exit builds the callee's frame from it, possibly after the fact that kept it alive broke); *slot is cleared when it is dropped at teardown */\n"
         "/* a slot holds at most one reference: a second hold (an init tried again) releases the first and keeps the slot's one registration */\n"
@@ -9236,7 +9239,8 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static void q2_lmt_release_all(JSRuntime *rt);\n"
         "static void q2_abs_release_all(JSRuntime *rt);\n"
         "static void q2_fnc_release_all(JSRuntime *rt);\n"
-        "static void q2_ph_release(JSRuntime *rt) { q2_fnc_release_all(rt); q2_abs_release_all(rt); q2_lmt_release_all(rt); while (q2_fhn > 0) { JSObject **s_ = q2_fh_slot[--q2_fhn]; if (*s_ != NULL) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, *s_)); *s_ = NULL; } while (q2_phn > 0) qjs_aot_shape_release(rt, q2_ph[--q2_phn]); }\n\n");
+        "static void q2_as_hold(JSContext *ctx, JSValue sv, void **slot) { if (JS_VALUE_GET_TAG(sv) != JS_TAG_STRING || *slot != NULL) return; if (q2_asn >= Q2_AS_REG_MAX) return; if (q2_cc_rt == NULL) q2_cc_rt = JS_GetRuntime(ctx); *slot = JS_VALUE_GET_PTR(JS_DupValue(ctx, sv)); q2_as_slot[q2_asn++] = slot; }\n"
+        "static void q2_ph_release(JSRuntime *rt) { while (q2_asn > 0) { void **s_ = (void **)q2_as_slot[--q2_asn]; if (*s_ != NULL) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, *s_)); *s_ = NULL; } q2_fnc_release_all(rt); q2_abs_release_all(rt); q2_lmt_release_all(rt); while (q2_fhn > 0) { JSObject **s_ = q2_fh_slot[--q2_fhn]; if (*s_ != NULL) JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, *s_)); *s_ = NULL; } while (q2_phn > 0) qjs_aot_shape_release(rt, q2_ph[--q2_phn]); }\n\n");
     /* Whether an argument-window call can be a plain C call into a compiled
        callee: the value is a bytecode function whose bound entry is `entry`,
        which only that function's digest produces. The same test `q2_entry_is`
@@ -10523,7 +10527,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         f,
         "void *q2_cc[%d];\n"
         "#ifdef QJS_AOT_SPLIT_UNIT\n"
-        "JSRuntime *q2_cc_rt; void *q2_ph[Q2_PH_MAX]; int q2_phn; JSObject **q2_fh_slot[Q2_FH_MAX]; int q2_fhn; void *q2_lmt_reg[Q2_LMT_REG_MAX]; int q2_lmt_regn; void *q2_abs_reg[Q2_ABS_REG_MAX]; int q2_abs_regn; void *q2_fnc_reg[Q2_FNC_REG_MAX]; int q2_fnc_regn;\n"
+        "JSRuntime *q2_cc_rt; void *q2_ph[Q2_PH_MAX]; int q2_phn; JSObject **q2_fh_slot[Q2_FH_MAX]; int q2_fhn; void *q2_lmt_reg[Q2_LMT_REG_MAX]; int q2_lmt_regn; void *q2_abs_reg[Q2_ABS_REG_MAX]; int q2_abs_regn; void *q2_fnc_reg[Q2_FNC_REG_MAX]; int q2_fnc_regn; void *q2_as_slot[Q2_AS_REG_MAX]; int q2_asn;\n"
         "#else\n"
         "static JSRuntime *q2_cc_rt;\n"
         "#endif\n"

@@ -8088,8 +8088,13 @@ static int emit_atom_load_const(
     cur[ld] = dv;
     return 1;
   }
-  fprintf(f, "    v%u = q2_atom_str(ctx, qjs_aot_ld_u32(q2_code(f) + %d));\n", (unsigned)dv, in->arg[2].off);
-  fprintf(f, "    if (__builtin_expect(JS_VALUE_GET_TAG(v%u) != JS_TAG_STRING, 0)) goto hx_%d;\n", (unsigned)dv, in->pc);
+  fprintf(f,
+          "    { static void *ap_;\n"
+          "      if (__builtin_expect(ap_ != NULL, 1)) v%u = JS_MKPTR(JS_TAG_STRING, ap_);\n"
+          "      else { v%u = q2_atom_str(ctx, qjs_aot_ld_u32(q2_code(f) + %d));\n"
+          "        if (__builtin_expect(JS_VALUE_GET_TAG(v%u) != JS_TAG_STRING, 0)) goto hx_%d;\n"
+          "        q2_as_hold(ctx, v%u, &ap_); } }\n",
+          (unsigned)dv, (unsigned)dv, in->arg[2].off, (unsigned)dv, in->pc, (unsigned)dv);
   e_note_stub(g_e_hx, g_e_hx_cur, g_e_hx_blk, &g_e_hx_n, in->pc, cur, NULL);
   cur[ld] = dv;
   return 1;
