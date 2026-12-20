@@ -872,9 +872,14 @@ static void rs_add(RStr *s, const char *fmt, ...) {
    has none). The estimate is QJS_AOT_FN_LINES_PER_VALUE (default 12) lines per value of an instance. The cut set is found after the first walk, and the region
    is walked again with it (region_emit retries). */
 static uint64_t g_cut[1024];
-static int g_ncut, g_cut_retry;
+static int g_ncut, g_cut_retry, g_fcut_mark;
+/* A walk that fails inside an inlined instance cuts that instance (the innermost, once per walk): the next walk calls it out of line, so one callee the region cannot
+   expand costs an out-of-line call instead of the whole region (QJS_AOT_REGION_NOFAILCUT turns it off) */
+static int rg_failcut_on(void) { static int off = -1; if (off < 0) off = getenv("QJS_AOT_REGION_NOFAILCUT") != NULL; return !off; }
+/* the cut key of a callee function: every instance of it goes out of line */
+static uint64_t rg_fncut_key(const void *g) { return (uint64_t)(uintptr_t)g | (1ull << 63); }
 static int rg_cut_has(uint64_t k) { int i; for (i = 0; i < g_ncut; i++) if (g_cut[i] == k) return 1; return 0; }
-static int rg_line_cap(void) { const char *e = getenv("QJS_AOT_FN_LINE_CAP"); return e != NULL ? atoi(e) : 0; }
+static int rg_line_cap(void) { const char *e = getenv("QJS_AOT_FN_LINE_CAP"); return e != NULL ? atoi(e) : 5000; }
 static int rg_lines_per_value(void) { const char *e = getenv("QJS_AOT_FN_LINES_PER_VALUE"); return e != NULL && atoi(e) > 0 ? atoi(e) : 12; }
 
 static RInst *rg_newinst(RCtx *c, int i) {
@@ -1447,6 +1452,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
 static int rg_walk_inst(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root) {
   int saved = c->xelig, ok = rg_walk_inst_(c, ii, rootcur, root);
   c->xelig = saved;
+  if (!ok && ii > 0 && !g_fcut_mark && !g_cut_retry && rg_trust_on() && rg_failcut_on() && c->in[ii]->g != NULL && !c->in[ii]->ool && g_ncut < 1000 && !rg_cut_has(rg_fncut_key(c->in[ii]->g))) {
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "failcut: root %.8s inst %d (%s) out of line\n", c->hex, ii, c->in[ii]->g->name[0] ? c->in[ii]->g->name : "<anon>");
+    g_cut[g_ncut++] = rg_fncut_key(c->in[ii]->g);
+    g_cut_retry = 1;
+    g_fcut_mark = 1;
+  }
   if (ii > 0 && c->in[ii]->ieff && c->in[ii]->par >= 0 && c->emit && !rg_stretch_knock()) { c->in[c->in[ii]->par]->prev_eff = 1; c->in[c->in[ii]->par]->ieff = 1; }
   return ok;
 }
@@ -3753,7 +3764,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       fprintf(stderr, "why: inline root %.8s inst %d callee %s line %d values %d pc %d%s\n",
               c->hex, ci, dh_, J->g->line, J->q.nvalues, call->pc, J->ool ? " out-of-line" : "");
     }
-    if (rg_trust_on() && g_ncut > 0 && rg_cut_has(J->key)) J->ool = 1;   /* cut by the line cap */
+    if (rg_trust_on() && g_ncut > 0 && (rg_cut_has(J->key) || rg_cut_has(rg_fncut_key(J->g)))) J->ool = 1;   /* cut by the line cap, or a function the region could not expand */
     if (J->ool && !c->emit) { c->opaque = 1; c->ool = 1; }
     if (rg_trust_on() && thru && I->kcls > 0 && call->win_n >= 1 && rg_is_this(&I->q, call->win_val[0])) { J->kcls = I->kcls; J->cls1 = I->cls1; }
     /* a super-constructor call on the object this region is constructing: the callee builds the same object */
@@ -7830,6 +7841,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   char (*rootcur)[40];
   int i, ok = 0, g;
   char *buf = NULL;
+  g_fcut_mark = 0;
   size_t blen = 0;
   FILE *o;
   {
@@ -7900,20 +7912,20 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     int vt = 0, ia;
     for (ia = 0; ia < c->nin; ia++) if (!c->in[ia]->ool) vt += c->in[ia]->q.nvalues;
     if (rg_line_cap() > 0 && g_ncut < 1000) {
-      /* the line cap: estimate = lines-per-value * values of the instances not called out of line; cut the coldest (then the largest) subtrees until it fits */
+      /* the line cap: estimate = lines-per-value * values of the instances not called out of line; cut the largest subtrees first, preserving small leaf callees */
       int cap = rg_line_cap(), lpv = rg_lines_per_value(), nin = c->nin, cut_any = 0, rounds = 0;
       long est;
-      int *sub = calloc((size_t)nin, sizeof(int)), *gone = calloc((size_t)nin, sizeof(int));
+      int *sub = calloc((size_t)nin, sizeof(int)), *gone = calloc((size_t)nin, sizeof(int)), *has_ch = calloc((size_t)nin, sizeof(int));
       unsigned long long *cnt = calloc((size_t)nin, sizeof(unsigned long long));
-      if (sub == NULL || gone == NULL || cnt == NULL) { free(sub); free(gone); free(cnt); snprintf(why, whyn, "no memory"); goto cleanup; }
+      if (sub == NULL || gone == NULL || has_ch == NULL || cnt == NULL) { free(sub); free(gone); free(has_ch); free(cnt); snprintf(why, whyn, "no memory"); goto cleanup; }
       for (ia = 0; ia < nin; ia++) {
         const RInst *Ia = c->in[ia];
         cnt[ia] = Ia != NULL && Ia->par >= 0 && c->in[Ia->par] != NULL && c->in[Ia->par]->g != NULL ? qjs_aot_prof_site_calls(c->in[Ia->par]->g->digest, Ia->par_pc_after) : ~0ull;
       }
       for (;;) {
-        int best = -1, k, a;
+        int best = -1, k, a, pass_;
         est = 0;
-        for (ia = 0; ia < nin; ia++) { sub[ia] = 0; }
+        for (ia = 0; ia < nin; ia++) { sub[ia] = 0; has_ch[ia] = 0; }
         for (ia = nin - 1; ia >= 0; ia--) {
           const RInst *Ia = c->in[ia];
           int anc_gone = 0;
@@ -7921,17 +7933,20 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
           for (a = ia; a >= 0 && !anc_gone; a = c->in[a]->par) { if (gone[a]) anc_gone = 1; if (a == 0) break; }
           if (anc_gone || Ia->ool) continue;
           sub[ia] += Ia->q.nvalues;
-          if (Ia->par >= 0) sub[Ia->par] += sub[ia];
+          if (Ia->par >= 0) { sub[Ia->par] += sub[ia]; has_ch[Ia->par] = 1; }
           est += (long)Ia->q.nvalues * lpv;
         }
         if (est <= cap || rounds++ > 400) break;
-        for (k = 1; k < nin; k++) {
-          const RInst *Ik = c->in[k];
-          int anc_gone = 0;
-          if (Ik == NULL || gone[k] || Ik->ool || Ik->fresh || Ik->wrap || Ik->cons > 0 || Ik->par < 0) continue;
-          for (a = Ik->par; a >= 0 && !anc_gone; a = c->in[a]->par) { if (gone[a]) anc_gone = 1; if (a == 0) break; }
-          if (anc_gone) continue;
-          if (best < 0 || cnt[k] < cnt[best] || (cnt[k] == cnt[best] && sub[k] > sub[best])) best = k;
+        for (pass_ = 0; pass_ < 2 && best < 0; pass_++) {
+          for (k = 1; k < nin; k++) {
+            const RInst *Ik = c->in[k];
+            int anc_gone = 0;
+            if (Ik == NULL || gone[k] || Ik->ool || Ik->fresh || Ik->wrap || Ik->cons > 0 || Ik->par < 0) continue;
+            if (pass_ == 0 && !has_ch[k] && Ik->q.nvalues <= 120) continue;
+            for (a = Ik->par; a >= 0 && !anc_gone; a = c->in[a]->par) { if (gone[a]) anc_gone = 1; if (a == 0) break; }
+            if (anc_gone) continue;
+            if (best < 0 || cnt[k] < cnt[best] || (cnt[k] == cnt[best] && sub[k] > sub[best])) best = k;
+          }
         }
         if (best < 0) break;
         gone[best] = 1;
@@ -7940,12 +7955,12 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       if (cut_any) {
         if (getenv("QJS_AOT_REGION_INSTS") != NULL || getenv("QJS_AOT_FN_LINE_CAP_LOG") != NULL)
           fprintf(stderr, "fn-line-cap root=%s cap=%d est_before=%ld est_after=%ld cut=%d of %d instances\n", hex, cap, (long)vt * lpv, est, g_ncut, nin);
-        free(sub); free(gone); free(cnt);
+        free(sub); free(gone); free(has_ch); free(cnt);
         g_cut_retry = 1;
         snprintf(why, whyn, "line cap: walking again with %d instances out of line", g_ncut);
         goto cleanup;
       }
-      free(sub); free(gone); free(cnt);
+      free(sub); free(gone); free(has_ch); free(cnt);
     }
     if (vt > (getenv("QJS_AOT_REGION_MAXV") ? atoi(getenv("QJS_AOT_REGION_MAXV")) : 2800)) { snprintf(why, whyn, "too large: %d values in %d inlined instances (profitability)", vt, c->nin); goto cleanup; }
   }
@@ -8764,9 +8779,9 @@ int region_emit(FILE *f, const Q2Func *root, const char hex[33], int fi, char *w
       if ((on != NULL && !hit_on) || hit_sk) { snprintf(why, whyn, "excluded by QJS_AOT_REGION_ONLYHEX/SKIPHEX"); return 0; }
     }
   }
-  if (rg_line_cap() <= 0) return region_emit_capped(f, root, hex, fi, why, whyn);
+  if (rg_line_cap() <= 0 && !(rg_trust_on() && rg_failcut_on())) return region_emit_capped(f, root, hex, fi, why, whyn);
   g_ncut = 0;
-  for (k = 0; k < 8; k++) {
+  for (k = 0; k < 32; k++) {
     g_cut_retry = 0;
     r = region_emit_capped(f, root, hex, fi, why, whyn);
     if (!g_cut_retry) break;

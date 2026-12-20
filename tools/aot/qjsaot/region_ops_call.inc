@@ -70,6 +70,8 @@
                   int rp_ = J_->q.insns[ji_].rop;
                   if (rp_ == ROP_load_this || rp_ == ROP_get_this_field || rp_ == ROP_get_this_field2) inl_ = 0;
                 }
+                J_->key = I->key * 1000003ull + (uint64_t)in->pc * 131u + 5u;
+                if (inl_ && rg_trust_on() && g_ncut > 0 && (rg_cut_has(J_->key) || rg_cut_has(rg_fncut_key(ptg_[0])))) inl_ = 0;   /* cut: called out of line */
                 if (!inl_) {
                   /* not expanded after all: the instance slot stays (both passes make it), unused */
                   if (getenv("QJS_AOT_REGION_WHY") && !c->emit) fprintf(stderr, "why: call pc %d of %s not expanded after its IR was built (loop %d)\n", in->pc, ptg_[0]->name, rg_has_loop(&J_->q));
