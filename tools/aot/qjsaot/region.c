@@ -198,6 +198,7 @@ typedef struct RCtx {
   int nxit, xitcap, bad;
   int xelig;              /* the walk is at an op whose guards may resume at the stretch start instead of the op */
   char pmn[64][40]; int npmn;   /* the method names the exit stubs re-read (RG_PM): a table, so the text in a cur[] slot is short whatever the name */
+  char bna[64][40]; int nbna;   /* property names checked directly in an object's shape by slot-by-name reads */
   int emit;
   int nsite;
   struct { int xi; char what[64]; } site[4096];
@@ -1826,7 +1827,35 @@ static int rg_poly_field(RCtx *c, RInst *I, const Q2Insn *in, const char *name, 
    profile saturated (it keeps four shapes per site and counted more fills) or whose shapes do not all hold the field is refused (this access only). One test per object per straight-line
    stretch: the matched shape index is kept in rgd_N, reused until an op that may add or delete a field (or a block start) ends the stretch.
    QJS_AOT_REGION_NODISP=1 turns it off. */
-typedef struct RDisp { int n, sh[4], slot[4]; unsigned cls; int dcp; } RDisp;
+typedef struct RDisp { int n, sh[4], slot[4]; unsigned cls; int dcp; int byname, bn_idx, bn_write; } RDisp;
+static int rg_bna_add(RCtx *c, const char *name) {
+  int i;
+  if (name == NULL || strlen(name) >= 40) return -1;
+  for (i = 0; i < c->nbna; i++) if (strcmp(c->bna[i], name) == 0) return i;
+  if (c->nbna >= 64) return -1;
+  snprintf(c->bna[c->nbna], 40, "%s", name);
+  return c->nbna++;
+}
+static int rg_try_byname(RCtx *c, const char *name, int write, const QjsAotSiteShapes *S, RDisp *d) {
+  int j, k0, ai;
+  if (S->n < 1) return 0;
+  k0 = S->slot[0];
+  if (k0 < 0) return 0;
+  for (j = 0; j < S->n; j++) {
+    if (S->slot[j] != k0 || (S->proto[j] != 1 && S->proto[j] != 2)) return 0;
+  }
+  ai = rg_bna_add(c, name);
+  if (ai < 0) return 0;
+  memset(d, 0, sizeof(*d));
+  d->byname = 1;
+  d->bn_idx = ai;
+  d->bn_write = write ? 1 : 0;
+  d->n = 1;
+  d->slot[0] = k0;
+  d->dcp = -1;
+  d->cls = ~0u;
+  return 1;
+}
 static int g_disp_quiet;
 static int rg_disp_on(void) { static int off = -1; if (off < 0) off = getenv("QJS_AOT_REGION_NODISP") != NULL; return !off; }
 /* A dispatch shape of a class no constant path reaches (k == RG_KPROF): the profile names its constructor's digest and its ordered fields, and the shape is bound from the
@@ -1922,6 +1951,7 @@ static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, i
   int ngrp = 0, abk[4] = {-1, -1, -1, -1};
   int nr, j, f, r, why = getenv("QJS_AOT_REGION_WHY") != NULL && !g_disp_quiet;
   int any_multi = 0, has_lit = 0;
+  memset(d, 0, sizeof(*d));
   if (!rg_trust_on() || !rg_disp_on() || I->g == NULL || name == NULL || qjsaot_region_mode() != 2) return 0;
   nr = qjs_aot_bundle_receivers_named(I->g, in->pc, write ? 1 : 0, name, cl, 32);
   if (nr < 1 && rg_prof_on()) {
@@ -1929,7 +1959,12 @@ static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, i
        constructor has the profiled digest) or, for an object literal, built on Object.prototype at init. A read is of an own data slot of a held shape, so the shape
        test alone proves it; an absent field or a saturated site is not served */
     if (!qjs_aot_prof_access_shapes(I->g->digest, in->pc, which, name, write, &S) && !qjs_aot_prof_name_shapes(I->g->digest, name, &S)) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: the profile has no shapes for the access or the name\n", I->g->name, in->pc, name); return 0; }
-    if (S.saturated || S.n < 1 || S.n > 4) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: %d shapes, saturated %d\n", I->g->name, in->pc, name, S.n, S.saturated); return 0; }
+    if (S.saturated) {
+      if (rg_try_byname(c, name, write, &S, d)) { if (why) fprintf(stderr, "why: %s pc %d .%s: slot-by-name check at slot %d (saturated)\n", I->g->name, in->pc, name, d->slot[0]); return 1; }
+      if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: %d shapes, saturated 1\n", I->g->name, in->pc, name, S.n);
+      return 0;
+    }
+    if (S.n < 1 || S.n > 4) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: %d shapes, saturated %d\n", I->g->name, in->pc, name, S.n, S.saturated); return 0; }
     for (j = 0; j < S.n; j++) {
       if (S.slot[j] < 0 || (S.proto[j] != 1 && S.proto[j] != 2) || (S.proto[j] == 1 && strlen(S.digest[j]) != 32)) { if (why) fprintf(stderr, "why: %s pc %d .%s: profile dispatch: shape %d slot %d proto %d\n", I->g->name, in->pc, name, j, S.slot[j], S.proto[j]); return 0; }
       d->sh[j] = rg_dsh_idx(c, S.proto[j] == 2 ? -1 : RG_KPROF, &S, j);
@@ -2127,7 +2162,23 @@ static int rg_cse_ok(RInst *I, int a, int b) {
    when the stretch is the same, else by comparing the shape with the site's shapes. Any other object leaves through `xl`. */
 static void rg_disp_off(RCtx *c, RInst *I, const char *val, int base, const RDisp *d, const char *xl) {
   FILE *o = c->o;
-  int j, e = -1, var, rc_ = rg_rmemo_on() ? rg_ral_cls(c, val) : -1;
+  int j, e = -1, var, rc_;
+  if (d->byname) {
+    uint32_t k_ = (uint32_t)d->slot[0];
+    fprintf(o, "        uint32_t off_; const unsigned char *sh_, *pw_;\n"
+               "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;\n"
+               "        sh_ = *(const unsigned char *const *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+               "        if (__builtin_expect((uint32_t)*(const int *)(sh_ + QJS_AOT_OFF_JSSHAPE_PROP_COUNT) <= %uu, 0)) goto %s;\n"
+               "        pw_ = sh_ + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)(sh_ + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4 + %uu * QJS_AOT_SIZEOF_SHAPE_PROP;\n"
+               "        if (__builtin_expect(*(const uint32_t *)(pw_ + QJS_AOT_OFF_SHAPE_PROP_ATOM) != rg_bna_%s[%d] || %s, 0)) goto %s;\n"
+               "        off_ = %uu * QJS_AOT_SIZEOF_JSPROPERTY;\n",
+            val, xl, val, k_, xl, k_, c->hex, d->bn_idx,
+            d->bn_write ? "(*(const uint32_t *)pw_ & (QJS_AOT_SHAPE_PROP_TMASK | (QJS_AOT_SHAPE_PROP_ENUM_MASK >> 1))) != (QJS_AOT_SHAPE_PROP_ENUM_MASK >> 1)"
+                        : "(*(const uint32_t *)pw_ & QJS_AOT_SHAPE_PROP_TMASK) != 0",
+            xl, k_);
+    return;
+  }
+  rc_ = rg_rmemo_on() ? rg_ral_cls(c, val) : -1;
   if (rc_ >= 0) {
     /* a region-stable receiver: its shape is tested once per generation (and object), the match kept in rgdt_ */
     int pb_ = 0, lb_ = c->npbl++;
@@ -2190,7 +2241,7 @@ static void rg_disp_read(RCtx *c, RInst *I, const Q2Insn *in, int ii, int xpc, c
   if (!c->emit) return;
   xi = rg_xit(c, ii, xpc);
   rg_xlabel(c, xi, in->pc, "disp-miss", xd, sizeof(xd));
-  if (rg_rmemo_on() && name != NULL && d->dcp == -1 && rg_ral_cls(c, val) == 0 && !rg_mut(c, name) && strlen(name) < 40) {
+  if (!d->byname && rg_rmemo_on() && name != NULL && d->dcp == -1 && rg_ral_cls(c, val) == 0 && !rg_mut(c, name) && strlen(name) < 40) {
     /* a field of the root's `this` the region never stores: read once per generation */
     int k_;
     for (k_ = 0; k_ < c->nrfm && strcmp(c->rfm[k_].name, name) != 0; k_++) {}
@@ -4582,6 +4633,17 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             snprintf(val_, sizeof(val_), "%sv%d", I->pfx, u0);
             snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv);
             rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)u0), dst_, &d1_, n1);
+          } else if (rg_trust_on() && strcmp(n1, "length") == 0 && !rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_))) {
+            if (c->emit) {
+              char val[40], dst[40];
+              snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
+              snprintf(dst, sizeof(dst), "%sv%d", I->pfx, dv);
+              fprintf(o, "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING) %s = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%s) & QJS_AOT_STRING_LEN_MASK));\n"
+                         "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%s) <= 0x7fffffffu) %s = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%s));\n"
+                         "        else { if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
+                         "          %s = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s; }\n",
+                      val, dst, val, val, val, dst, val, val, val, xl, dst, val, dst, xl);
+            }
           } else if (!c->emit) {
             if (!rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, n1, 0, 0, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, n1);
           } else {
@@ -4621,6 +4683,17 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               snprintf(val_, sizeof(val_), "%sv%d", I->pfx, dv);
               snprintf(dst_, sizeof(dst_), "%sv%d", I->pfx, dv2);
               rg_disp_read(c, I, in, ii, xpc, val_, rg_base(fn, (Q2ValueId)dv), dst_, &d2_, n2);
+            } else if (rg_trust_on() && strcmp(n2, "length") == 0 && !rg_trust_field_n(I, in, 0, n2, tmp_, sizeof(tmp_))) {
+              if (c->emit) {
+                char val[40], dst[40];
+                snprintf(val, sizeof(val), "%sv%d", I->pfx, dv);
+                snprintf(dst, sizeof(dst), "%sv%d", I->pfx, dv2);
+                fprintf(o, "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING) %s = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%s) & QJS_AOT_STRING_LEN_MASK));\n"
+                           "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%s) <= 0x7fffffffu) %s = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%s));\n"
+                           "        else { if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
+                           "          %s = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s; }\n",
+                        val, dst, val, val, val, dst, val, val, val, xl, dst, val, dst, xl);
+              }
             } else if (!c->emit) {
               if (!rg_trust_field_n(I, in, 0, n2, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, dv, n2, 0, 0, 0)) return rg_fail(c, "pc %d: .%s requirements", in->pc, n2);
             } else {
@@ -4744,6 +4817,19 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!rg_native_get(c, ii, in, nm, u0, dv)) return 0;
             break;
           }
+          if (rg_trust_on() && strcmp(nm, "length") == 0 && !rg_trust_field(I, in, 0, tmp_, sizeof(tmp_))) {
+            if (c->emit) {
+              char val[40], dst[40];
+              snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
+              snprintf(dst, sizeof(dst), "%sv%d", I->pfx, dv);
+              fprintf(o, "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING) %s = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%s) & QJS_AOT_STRING_LEN_MASK));\n"
+                         "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%s) <= 0x7fffffffu) %s = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%s));\n"
+                         "        else { if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
+                         "          %s = *q2_slotp(%s, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_INT, 0)) goto %s; }\n",
+                      val, dst, val, val, val, dst, val, val, val, xl, dst, val, dst, xl);
+            }
+            break;
+          }
           if (!c->emit) {
             if (!rg_trust_field(I, in, 0, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, nm, 0, 0, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, nm);
           } else {
@@ -4812,6 +4898,24 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (rg_trust_on() && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) wdisp_ = rg_disp_plan(c, I, in, nm, 0, 1, &wd_);
           if (!wdisp_ && rg_trust_on() && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_)) && rg_add_plan(c, I, in, nm, &ad_)) wdisp_ = 2;
           if (wdisp_) g_rg_cls = wdisp_ == 2 ? (512u | 32u | 64u) : wd_.cls;   /* the kinds the field may hold, for the narrowing of a double store */
+          if (!wdisp_ && rg_trust_on() && strcmp(nm, "length") == 0 && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) {
+            if (c->emit) {
+              char val[40], nv[40];
+              snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
+              snprintf(nv, sizeof(nv), "%sv%d", I->pfx, u1);
+              fprintf(o, "        { unsigned char *ap_; uint32_t ac_;\n"
+                         "          if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(%s) != JS_TAG_INT || JS_VALUE_GET_INT(%s) != 0, 0)) goto %s;\n"
+                         "          ap_ = (unsigned char *)JS_VALUE_GET_PTR(%s);\n"
+                         "          if (__builtin_expect(*(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY || !(ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(ap_), 0)) goto %s;\n"
+                         "          ac_ = *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n"
+                         "          if (ac_ != 0) { JSValue *av_ = *(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); uint32_t ai_;\n"
+                         "            if (!q2_yis_(ap_)) { for (ai_ = 0; ai_ < ac_; ai_++) JS_FreeValue(ctx, av_[ai_]); }\n"
+                         "            *(uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = 0; }\n"
+                         "          *q2_slotp(%s, 0) = JS_MKVAL(JS_TAG_INT, 0); }\n",
+                      val, nv, nv, xl, val, xl, val);
+            }
+            break;
+          }
           if (!c->emit) {
             if (rg_borrow_live(c, ii, in)) rg_note_park(c, ii);
             if (!wdisp_ && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_)) && !rg_note_field(c, I, u0, nm, 0, 1, rg_is_this(fn, u0))) return rg_fail(c, "pc %d: .%s requirements", in->pc, nm);
@@ -5917,7 +6021,7 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "};\n");
     }
   }
-  fprintf(o, "static uint32_t rgga_%s[%d]; static JSValue rgp_%s[%d]; static JSObject *rgp_o_%s[%d];\n", h, c->ngv > 0 ? c->ngv : 1, h, c->ncp > 0 ? c->ncp : 1, h, c->ncp > 0 ? c->ncp : 1);
+  fprintf(o, "static uint32_t rgga_%s[%d]; static uint32_t rg_bna_%s[%d]; static JSValue rgp_%s[%d]; static JSObject *rgp_o_%s[%d];\n", h, c->ngv > 0 ? c->ngv : 1, h, c->nbna > 0 ? c->nbna : 1, h, c->ncp > 0 ? c->ncp : 1, h, c->ncp > 0 ? c->ncp : 1);
   for (q = 0; q < c->ncons; q++) if (c->cons[q].kind == 0 && c->cons[q].direct && !c->cons[q].rslot) fprintf(o, "static void *rgc_s_%s_%d;\n", h, q);
   for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) { fprintf(o, "#ifndef RG_IMGW\n#define RG_IMGW(room) ((8 + QJS_AOT_OFF_OBJECT_U + (room) * QJS_AOT_SIZEOF_JSPROPERTY) / 8)\n#define RG_IMGPW ((8 + QJS_AOT_OFF_JSOBJECT_PROP) / 8)\n#define RG_IMGPU (8 + QJS_AOT_OFF_OBJECT_U)\nstatic int rg_img_build(JSContext *, void *, unsigned, uint64_t *, unsigned);\n#endif\n"); break; }
   for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) fprintf(o, "#define RGIMGW_%s_%d RG_IMGW(%u)\nstatic uint64_t rg_img_%s_%d[RGIMGW_%s_%d]; static uint8_t rg_imgok_%s_%d;\n", h, q, rg_stack_room(&c->cons[q]), h, q, h, q, h, q);
@@ -5979,6 +6083,9 @@ static void rg_emit_init(RCtx *c) {
   /* globals read as values */
   for (q = 0; q < c->ngv; q++) {
     fprintf(o, "  rgga_%s[%d] = (uint32_t)JS_NewAtom(ctx, ", h, q); rg_cstr(o, c->gv[q]); fprintf(o, ");\n");
+  }
+  for (q = 0; q < c->nbna; q++) {
+    fprintf(o, "  if (rg_bna_%s[%d] == 0) rg_bna_%s[%d] = (uint32_t)JS_NewAtom(ctx, ", h, q, h, q); rg_cstr(o, c->bna[q]); fprintf(o, ");\n");
   }
   /* constant paths */
   for (q = 0; q < c->ncp; q++) {
