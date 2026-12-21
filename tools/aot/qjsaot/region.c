@@ -3394,8 +3394,16 @@ static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call,
 /* QJS_AOT_REGION_NOINL=a-b,c-d (generator, a measurement knob): a callee whose source line lies in a listed range is not expanded; its call is made out of line like any call
    the bundle resolves to nothing. */
 static int rg_noinl(const JSAotGenFunc *g) {
+  extern double qjs_aot_prof_weight(const uint8_t dg[16]);
   const char *e = getenv("QJS_AOT_REGION_NOINL");
-  if (e == NULL || g == NULL) return 0;
+  const char *mw = getenv("QJS_AOT_REGION_NOINL_MINWT");
+  const char *ml = getenv("QJS_AOT_REGION_NOINL_MINLEN");
+  double minwt = mw ? atof(mw) : 0.2;
+  int minlen = ml ? atoi(ml) : 512;
+  if (g == NULL) return 0;
+  /* Keep large, cold callees out of line so they do not inflate hot callers' frames and fetch stalls. */
+  if (minwt > 0.0 && g->len >= minlen && qjs_aot_prof_weight(g->digest) < minwt) return 1;
+  if (e == NULL) return 0;
   while (*e) {
     char *end;
     long a = strtol(e, &end, 10), b = a;
@@ -3526,7 +3534,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     return 1;
   }
   nt = g_rg_fwd && I->cls1 > 0 ? qjs_aot_bundle_class_targets(I->g, call->pc, I->cls1 - 1, tg, RG_MAXT) : qjs_aot_bundle_targets(I->g, call->pc, tg, RG_MAXT);   /* a forwarding constructor is shared by every class Class.create made: the targets are the building object's class's */
-  for (t = 0; t < nt; t++) if (rg_noinl(tg[t])) { nt = 0; break; }
+  { int n_no = 0; for (t = 0; t < nt; t++) if (rg_noinl(tg[t])) n_no++; if (nt > 0 && n_no == nt) nt = 0; }
   if (sup) {
     if (nt != 1 || !rg_trust_on() || getenv("QJS_AOT_REGION_NOSUPER") != NULL) return rg_fail(c, "pc %d: super call with %d targets", call->pc, nt);
     if (rg_cold(I, call)) { if (c->emit) { char xl3[32]; rg_xlabel(c, rg_xit(c, ii, exit_pc), call->pc, "cold-call", xl3, sizeof(xl3)); fprintf(o, "    goto %s; /* super call at pc %d: never executed in the profile */\n", xl3, call->pc); } return 1; }
@@ -3567,10 +3575,13 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     unsigned long long phits[4];
     QjsAotSiteShapes S;
     if (qjs_aot_prof_callees(I->g->digest, call->next, &pn, pcal, pkind, phits) && pn >= 1 && pn <= 4) {
+      int n_no_ = 0;
       for (pk = 0; pk < pn && ok_; pk++) {
         const JSAotGenFunc *g_ = pkind[pk] == 1 && qjs_aot_unit_has(pcal[pk]) ? qjs_aot_unit_func(pcal[pk]) : NULL;
-        if (g_ == NULL || rg_noinl(g_)) ok_ = 0; else tg[pk] = g_;
+        if (g_ == NULL) ok_ = 0;
+        else { if (rg_noinl(g_)) n_no_++; tg[pk] = g_; }
       }
+      if (ok_ && n_no_ == pn) ok_ = 0;
       if (ok_ && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 0, method, 0, &S) && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 1, method, 0, &S)) {
         /* a method read the caches answer from the prototype has no record of its own: the receiver is one of the region's profile-bound dispatch shapes */
         S.n = 0;
