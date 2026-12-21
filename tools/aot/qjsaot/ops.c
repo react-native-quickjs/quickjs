@@ -14834,7 +14834,7 @@ static int emit_typed_this_field(
       int aslot;
       if (e_fl_atom_slot(fn, in, site, &aslot))
         fprintf(f,
-                "      if (__builtin_expect(!Q2_FORCE_MISS && (qjs_aot_slot_atom_hit(_t, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_v) ||\n"
+                "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(_t, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_v) ||\n"
                 "          q2_own_read_hit(pic, holders, _t, %d, (int)q2_ns, &_v)), 1)) {\n",
                 aslot, in->arg[2].off, site);
       else if (tl_lmt && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOLMTFIRST") == NULL) {
@@ -17391,7 +17391,7 @@ static int emit_typed_field_read(
       if (e_fl_atom_slot(fn, in, site, &slot_a))
         fprintf(
             f,
-            "      if (__builtin_expect(!Q2_FORCE_MISS && (qjs_aot_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_f) ||\n"
+            "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_f) ||\n"
             "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
             (unsigned)rv, slot_a, in->arg[2].off, (unsigned)rv, site);
       else if (!g_e_fl && !g_e_inl && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && dg_a != NULL &&
@@ -17399,7 +17399,7 @@ static int emit_typed_field_read(
         fprintf(
             f,
             "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f) ||\n"
-            "          qjs_aot_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(q2_code(f) + %d), &_f)), 1)) {\n",
+            "          q2_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(q2_code(f) + %d), &_f)), 1)) {\n",
             (unsigned)rv, site, (unsigned)rv, slot_a, in->arg[2].off);
       else if (lmt_on && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && !g_e_facts->pmexit[e_insn_idx(fn, in)] &&
                (g_e_fl || !g_e_quiet) && getenv("QJS_AOT_NOLMTFIRST") == NULL) {
