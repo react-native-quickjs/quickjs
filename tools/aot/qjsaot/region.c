@@ -8841,8 +8841,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     size_t q3;
     char cs_[16];
     for (q3 = 0; q3 + 12 < blen; q3++) if (memcmp(buf + q3, "rg_own_dup(ctx", 14) == 0 || memcmp(buf + q3, "rg_own_put(ctx", 14) == 0) nsite_++;
-    cap_ = rg_has_loop(root) ? (getenv("QJS_AOT_REGION_OWNBUF") ? atoi(getenv("QJS_AOT_REGION_OWNBUF")) : 64) : (nsite_ > 0 ? nsite_ : 1);
-    if (cap_ > 64) cap_ = 64;
+    cap_ = rg_has_loop(root) ? (getenv("QJS_AOT_REGION_OWNBUF") ? atoi(getenv("QJS_AOT_REGION_OWNBUF")) : 8) : (nsite_ > 0 ? nsite_ : 1);
+    if (cap_ > 8) cap_ = 8;
     snprintf(cs_, sizeof(cs_), "%d", cap_);
     for (q3 = 0; q3 + 10 < blen; q3++) {
       if (memcmp(buf + q3, "rgo_b_[64]", 10) == 0 || memcmp(buf + q3, "rgoc_ = -64", 11) == 0) {
