@@ -17490,7 +17490,9 @@ static int emit_typed_field_read(
       if (gp_) fprintf(f, "        static QJSAotGetPoly ga_%d;\n", in->pc);
       fprintf(f,
               "        static Q2GetMiss gm_%d;\n"
-              "        if (q2_get_miss(ctx, &gm_%d, %s, v%u, qjs_aot_ld_u32(%s + %d), %d, &_f)) {\n",
+              "        JSValue _mf;\n"
+              "        if (q2_get_miss(ctx, &gm_%d, %s, v%u, qjs_aot_ld_u32(%s + %d), %d, &_mf)) {\n"
+              "          _f = _mf;\n",
               in->pc, in->pc, gp_ ? (snprintf(g_e_gm_ga, sizeof(g_e_gm_ga), "&ga_%d", in->pc), g_e_gm_ga) : "NULL", (unsigned)rv, cx_,
               in->arg[2].off, fl_);
       if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
