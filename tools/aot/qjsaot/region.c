@@ -212,7 +212,7 @@ typedef struct RCtx {
   char why[200];
   char ownres[256][24];   /* TRUST: the names of call results every path of whose call put in the owned list (held to the region's end) */
   int nownres;
-  int t3used, t3maxv, t3maxc;   /* some stub calls the tier-3 builder: emit it and shared exit arrays */
+  int t3used, t3maxv, t3maxc, max_ifr;   /* some stub calls the tier-3 builder: emit it and shared exit arrays */
   RStr ools;              /* TRUST: the frame states the out-of-line calls hold (their values must be set where their instances begin) */
   int nsc; int sc_site[96]; char sc_text[96][48]; char sc_dg[96][33];   /* TRUST: the constructor path (`NS.P`) of an allocation site whose constructor is not a global, from the construct that makes it */
   RCls cls[RG_MAXCL];     /* TRUST: the class table */
@@ -3081,9 +3081,9 @@ static void rg_emit_cap(RCtx *c, int ii, int pc, FILE *o) {
     int pth[RG_MAXD], np = 0, j;
     for (k = ii; k > 0 && np < RG_MAXD; k = c->in[k]->par) pth[np++] = k;
     if (np > 0) {
-      fprintf(o, "        JSAotFlRec ifr_[%d];\n", np);
+      if (np > c->max_ifr) c->max_ifr = np;
       for (j = np - 1; j >= 0; j--)
-        fprintf(o, "        ifr_[%d] = (JSAotFlRec){ E_FL_PREV(ctx), (JSObject *)(%s), %d, 0, NULL, NULL, 0, 0 }; E_FL_PUSH(ctx, ifr_[%d]);\n",
+        fprintf(o, "        rg_ifr_[%d] = (JSAotFlRec){ E_FL_PREV(ctx), (JSObject *)(%s), %d, 0, NULL, NULL, 0, 0 }; E_FL_PUSH(ctx, rg_ifr_[%d]);\n",
                 np - 1 - j, c->in[pth[j]]->co, j == 0 ? pc : c->in[pth[j - 1]]->par_call_pc, np - 1 - j);
     }
   }
@@ -3092,7 +3092,7 @@ static void rg_emit_cap(RCtx *c, int ii, int pc, FILE *o) {
 static void rg_emit_uncap(RCtx *c, int ii, FILE *o) {
   int k, np = 0;
   for (k = ii; k > 0 && np < RG_MAXD; k = c->in[k]->par) np++;
-  while (np-- > 0) fprintf(o, "          E_FL_POP(ctx, ifr_[%d]);\n", np);
+  while (np-- > 0) fprintf(o, "          E_FL_POP(ctx, rg_ifr_[%d]);\n", np);
 }
 
 /* Before an out-of-line call (TRUST): every value a frame on the path still uses after the call (the call itself in instance ii, the call that
@@ -8898,6 +8898,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       for (k_ = 0; k_ < c->ncp; k_++) if (!c->cpk[k_] && rg_f64_on() && getenv("QJS_AOT_REGION_NOCPLOCAL") == NULL) fprintf(f, "    JSValue rgq_%d = rgp_%s[%d]; (void)rgq_%d;\n", k_, hex, k_, k_);
       if (c->t3maxv > 0) fprintf(f, "    JSValue rg_xv_[%d]; (void)rg_xv_;\n", c->t3maxv);
       if (c->t3maxc > 0) fprintf(f, "    JSObject *rg_xc_[%d]; (void)rg_xc_;\n", c->t3maxc);
+      if (c->max_ifr > 0) fprintf(f, "    JSAotFlRec rg_ifr_[%d]; (void)rg_ifr_;\n", c->max_ifr);
       fprintf(f, "    uint32_t rgag_ = 1; (void)rgag_;\n");
       fprintf(f, "    uint32_t rggen_ = 1; (void)rggen_;\n");
       for (k_ = 0; k_ < c->nrcls; k_++) fprintf(f, "    int rgdt_%d = -1; uint32_t rgdtg_%d = 0; const void *rgdto_%d = NULL; (void)rgdt_%d; (void)rgdtg_%d; (void)rgdto_%d;\n", k_, k_, k_, k_, k_, k_);
