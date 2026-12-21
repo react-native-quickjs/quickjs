@@ -6221,13 +6221,13 @@ static void e_emit_if_branch(FILE *f, const Q2Func *fn, int b, const char *cond)
     double p = (double)c0 / (double)(c0 + c1);
     if (p >= 0.85) {
       if (p > 0.999) p = 0.999;
-      fprintf(f, "    if (__builtin_expect_with_probability((%s), 1, %.3f)) {\n", cond, p);
+      fprintf(f, "    if (Q2_EXPECT_P((%s), 1, %.3f)) {\n", cond, p);
       return;
     }
     if (p <= 0.15) {
       double q = 1.0 - p;
       if (q > 0.999) q = 0.999;
-      fprintf(f, "    if (__builtin_expect_with_probability((%s), 0, %.3f)) {\n", cond, q);
+      fprintf(f, "    if (Q2_EXPECT_P((%s), 0, %.3f)) {\n", cond, q);
       return;
     }
   }

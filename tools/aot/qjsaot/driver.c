@@ -5328,7 +5328,11 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#ifndef E_TEXT\n#define E_TEXT __attribute__((section(\"aottext\")))\n#endif\n"
         "extern char __start_aottext[] __attribute__((weak));\n"
         "extern char __stop_aottext[] __attribute__((weak));\n"
-        "#endif\n");
+        "#endif\n"
+        /* A branch's profiled probability; a body built `optnone` (see unit-build.py) takes the plain hint, which its
+           unoptimised code generation lowers. */
+        "#define Q2_EXPECT_P(c_, v_, p_) __builtin_expect_with_probability((c_), (v_), (p_))\n"
+        "#define Q2_EXPECT_NP(c_, v_, p_) __builtin_expect((c_), (v_))\n");
     /* Unconditional: the A/B switch reads the environment, and a unit that is
        compiled without the debug checks still has to do that. */
     fprintf(f, "#include <stdlib.h>\n");
@@ -10294,7 +10298,9 @@ int qjsaot_driver_main(int argc, char **argv) {
             "#ifndef E_TEXT\n#define E_TEXT __attribute__((section(\"aottext\")))\n#endif\n"
             "extern char __start_aottext[] __attribute__((weak));\n"
             "extern char __stop_aottext[] __attribute__((weak));\n"
-            "#endif\n");
+            "#endif\n"
+            "#define Q2_EXPECT_P(c_, v_, p_) __builtin_expect_with_probability((c_), (v_), (p_))\n"
+            "#define Q2_EXPECT_NP(c_, v_, p_) __builtin_expect((c_), (v_))\n");
         /* The pure leaf helpers are `static inline` and are written once, to
            the shared header above; repeating them in each part would be a
            redefinition. Only the function's own bodies go here. */

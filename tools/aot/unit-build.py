@@ -299,7 +299,8 @@ def main():
                 fweight[m.group(2)] = max(fweight.get(m.group(2), 0.0), float(m.group(1)))
     for it in items:
         if it.kind == 'fndef' and it.nlines > OPTNONE_LINES and fweight.get(it.owner, 0.0) < OPTNONE_HOT:
-            it.text = '__attribute__((optnone)) ' + it.text
+            # an unoptimised body cannot lower a branch probability: its hints become plain ones
+            it.text = '__attribute__((optnone)) ' + it.text.replace('Q2_EXPECT_P(', 'Q2_EXPECT_NP(')
     comp = {h: h for h in owners}
     csize = dict(owners)
 
