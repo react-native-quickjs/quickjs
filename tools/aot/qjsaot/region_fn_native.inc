@@ -21,6 +21,7 @@ static void rg_nat_kn_decl(FILE *o) {
 /* An instruction that could run code (and so change the receiver's method): the method read is made at the call here, so nothing may sit between them. */
 static int rg_nat_effect(const Q2Insn *x) {
   char nm[64];
+  if (x->rop == ROP_get_private) return 0;   /* a private field read stores nothing and runs no code */
   e_rop_name((uint16_t)x->rop, nm, sizeof(nm));
   return strstr(nm, "call") || strstr(nm, "construct") || strstr(nm, "put") || strstr(nm, "set") || strstr(nm, "delete") || strstr(nm, "define") ||
          strstr(nm, "throw") || strstr(nm, "yield") || strstr(nm, "await") || strstr(nm, "eval") || strstr(nm, "apply") || strstr(nm, "import") ||
