@@ -3516,8 +3516,9 @@ static void e_nursery_decide(const EmitBuf *eb, const EmitBuf *inl, const char *
 static void e_inline_attrs(FILE *f, const EmitBuf *eb, const EmitBuf *inl, const EmitBuf *inlc, int n) {
   enum { CAP = 4096 };
   static char nm[CAP][40];
-  static uint32_t cnt[CAP];
+  static uint32_t cnt[CAP], sz[CAP];
   int nn = 0, i, k, maxs = getenv("QJS_AOT_INLSITES") ? atoi(getenv("QJS_AOT_INLSITES")) : 12;
+  uint32_t maxsz = getenv("QJS_AOT_INLMAXSZ") ? (uint32_t)atoi(getenv("QJS_AOT_INLMAXSZ")) : 8000u;
   const EmitBuf *sets[3] = {eb, inl, inlc};
 
   for (int s = 0; s < 3; s++)
@@ -3539,14 +3540,34 @@ static void e_inline_attrs(FILE *f, const EmitBuf *eb, const EmitBuf *inl, const
           if (k == nn) {
             if (nn == CAP) continue;
             memcpy(nm[nn], key, sizeof(key));
-            cnt[nn++] = 0;
+            cnt[nn] = 0;
+            sz[nn++] = 0xffffffffu;
           }
           cnt[k]++;
         }
       }
     }
+  for (int s = 1; s < 3; s++)
+    for (i = 0; sets[s] != NULL && i < n; i++) {
+      const char *b = sets[s][i].buf;
+      size_t bl = sets[s][i].len;
+      const char *p = b ? memmem(b, bl, "Q2_IA_ei", 8) : NULL;
+      if (!p || (size_t)(b + bl - p) < 42) continue;
+      const char *q = p + 8;
+      int pre = 0, ok = 1;
+      if (*q == 'c') { q++; pre = 1; }
+      if (*q != '_') continue;
+      q++;
+      for (k = 0; k < 32 && ok; k++) ok = (q[k] >= '0' && q[k] <= '9') || (q[k] >= 'a' && q[k] <= 'f');
+      if (!ok) continue;
+      char key[40];
+      snprintf(key, sizeof(key), "%s%.32s", pre ? "eic_" : "ei_", q);
+      for (k = 0; k < nn && strcmp(nm[k], key) != 0; k++) {}
+      if (k < nn && (uint32_t)(bl / 2) < sz[k]) sz[k] = (uint32_t)(bl / 2);
+    }
   for (k = 0; k < nn; k++)
-    fprintf(f, "#define Q2_IA_%s %s\n", nm[k], cnt[k] <= (uint32_t)maxs ? "inline __attribute__((always_inline))" : "__attribute__((noinline))");
+    fprintf(f, "#define Q2_IA_%s %s\n", nm[k],
+            (cnt[k] <= (uint32_t)maxs || sz[k] <= maxsz) ? "inline __attribute__((always_inline))" : "__attribute__((noinline))");
 }
 static int e_nursery(void) { return g_nursery_decided > 0; }
 static uint8_t *g_inl_nx; /* the inline body exits through aot_nx_ */
