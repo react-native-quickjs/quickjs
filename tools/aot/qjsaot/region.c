@@ -1839,6 +1839,13 @@ static int rg_val_prop_d(const Q2Func *fn, int v, int nonref, int depth) {
       case ROP_unary:
         return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
                d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
+      case ROP_binary_imm_s: case ROP_binary_imm:
+        if (d->narg >= 4 && d->arg[1].kind == 'b') {
+          int sub_ = (int)d->arg[1].val;
+          return sub_ == REG_BIN_LT || sub_ == REG_BIN_LTE || sub_ == REG_BIN_GT || sub_ == REG_BIN_GTE ||
+                 sub_ == REG_BIN_EQ || sub_ == REG_BIN_NEQ || sub_ == REG_BIN_STRICT_EQ || sub_ == REG_BIN_STRICT_NEQ;
+        }
+        return 0;
       default:
         return 0;
     }
@@ -4168,11 +4175,14 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
       fprintf(o, "            %s = (r_ >= INT32_MIN && r_ <= INT32_MAX) ? JS_MKVAL(JS_TAG_INT, (int32_t)r_) : __JS_NewFloat64((double)r_);\n", dst);
     }
     fprintf(o, "          } else {\n");
+  } else {
+    fprintf(o, "          if (__builtin_expect(ia_ && ib_, 1)) %s = (JS_VALUE_GET_INT(%s) %s JS_VALUE_GET_INT(%s)) ? JS_TRUE : JS_FALSE;\n", dst, a, cmp, b);
+    fprintf(o, "          else {\n");
   }
   fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, xl);
   fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, xl);
   if (opc != NULL) fprintf(o, "          %s = __JS_NewFloat64(x_ %s y_); } }\n", dst, opc);
-  else fprintf(o, "          %s = x_ %s y_ ? JS_TRUE : JS_FALSE; }\n", dst, cmp);
+  else fprintf(o, "          %s = x_ %s y_ ? JS_TRUE : JS_FALSE; } }\n", dst, cmp);
 }
 
 /* int32 payload of a value, or exit */
