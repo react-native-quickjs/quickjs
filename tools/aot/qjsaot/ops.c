@@ -17388,7 +17388,16 @@ static int emit_typed_field_read(
          (the shape names the atom at that index) before the interpreter. */
       int osite_a, slot_a = 0;
       const uint8_t *dg_a = e_site_dg(fn, site, &osite_a);
-      if (e_fl_atom_slot(fn, in, site, &slot_a))
+      char nm_len_[16];
+      if (t->lb[dv] == E_LB_I32 && in->arg[2].kind == 'a' &&
+          qjs_aot_bundle_atom_name((uint32_t)in->arg[2].val, nm_len_, sizeof(nm_len_)) &&
+          strcmp(nm_len_, "length") == 0)
+        fprintf(
+            f,
+            "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_arrlen_hit(v%u, &_f) ||\n"
+            "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
+            (unsigned)rv, (unsigned)rv, site);
+      else if (e_fl_atom_slot(fn, in, site, &slot_a))
         fprintf(
             f,
             "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(v%u, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_f) ||\n"
