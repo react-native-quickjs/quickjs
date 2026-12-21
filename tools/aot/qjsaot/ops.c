@@ -20461,6 +20461,10 @@ static int e_try_fuse_atom_get(
   if (g_e_facts != NULL && (g_e_facts->fwd[i2] != Q2_NO_VALUE || g_e_facts->fwd[ei] != Q2_NO_VALUE))
     return 0;
   if (e_must_exit(fn, e)) return 0;
+  /* The key's register is dead after the read, but a frame sync writes every register's current local: the load's local
+     gets undefined, a valid value the interpreter never reads, never the stack's leftover bytes. */
+  if (l->def[0] < (Q2ValueId)t->nvalues && t->lb[l->def[0]] == E_LB_TAG)
+    fprintf(f, "    v%u = JS_UNDEFINED;\n", (unsigned)l->def[0]);
   g_e_fuse_atom_off = l->arg[2].off;
   ok = emit_alloc_op(f, fn, e, t, cur, have_types, hex, fi, b);
   g_e_fuse_atom_off = -1;
