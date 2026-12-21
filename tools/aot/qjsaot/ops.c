@@ -9878,8 +9878,13 @@ static int emit_inl_nested_call(
         sl += (size_t)snprintf(
             spl + sl, sizeof(spl) - sl, "    ra_[%d] = v%u;\n", g_e_compact ? k : e_spill_slot(spv[k]),
             (unsigned)spv[k]);
-      if (g_e_compact && in->win_n < 1 && !e_scan())
-        snprintf(spl + sl, sizeof(spl) - sl, "    ra_[%d] = JS_UNDEFINED;\n", nsp);
+      /* The published range ends at site_e on every path, the engine call included: the slots past the arguments (a
+         padded candidate's missing arguments, or the one slot of an empty window) hold undefined before any branch. */
+      if (g_e_compact && !e_scan()) {
+        int pj_;
+        for (pj_ = nsp + (in->win_n < 0 ? 0 : in->win_n); pj_ < site_e; pj_++)
+          sl += (size_t)snprintf(spl + sl, sizeof(spl) - sl, "    ra_[%d] = JS_UNDEFINED;\n", pj_);
+      }
     }
     if (!allleaf) fputs(spl, f);
   }
