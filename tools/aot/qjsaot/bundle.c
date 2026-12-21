@@ -183,7 +183,7 @@ typedef struct BRun {
   int *ihash; int ihcap;     /* (fn, ctx) -> instance index, -1 empty */
   BSet esc;
   int *globals;             /* name id -> node, -1 */
-  int varref_node, sink_node, tmp_in, tmp_out;
+  int varref_node, sink_node, undef_node, tmp_in, tmp_out;
   int changed, rounds;
   int oracle_fixed; char oracle_names[400];   /* functions the profile oracle had to escape (lost flows), and their names */
   int seal, nseal;   /* the profile-oracle pass: an empty receiver at an executed instruction becomes unknown; how many it sealed */
@@ -2734,7 +2734,21 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       mark_flags(recv, SF_RECV);
       break;
     }
-    case ROP_check_brand: case ROP_add_brand: break;   /* tests or sets the brand mark: no value is created and none leaves, the redefined registers carry their values on */
+    case ROP_check_brand: break;   /* tests the brand mark: no value is created and none leaves, the redefined registers carry their values on */
+    case ROP_add_brand: {
+      /* the instance gets the property keyed by the class's brand symbol, value undefined, at this point of its construction: a field of its own, named by the instruction */
+      if (in->nuse >= 1) {
+        char bn_[48];
+        int recv = vnode(I, in->use[0]), bname;
+        snprintf(bn_, sizeof(bn_), "#<brand:%d:%d>", I->fn, in->pc);
+        bname = bn_name(bn_);
+        if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, bname);
+        write_field(recv, bname, R->undef_node, I->fn, in->pc, blk);
+        if (R->collect) WF->wn[bname >> 6] |= 1ull << (bname & 63);
+        mark_flags(recv, SF_RECV);
+      }
+      break;
+    }
     case ROP_close_local: break;   /* detaches a captured local's cell: no register changes, the redefined registers carry their values on */
     case ROP_get_super:
     {
@@ -3124,6 +3138,8 @@ static void run_fixpoint(BRun *run) {
   int round, i;
   R = run;
   R->sink_node = nd_new();
+  R->undef_node = nd_new();
+  nd_cls(R->undef_node, K_UNDEF);
   R->varref_node = nd_new();
   R->tmp_in = nd_new();
   R->tmp_out = nd_new();

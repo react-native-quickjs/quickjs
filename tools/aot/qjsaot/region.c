@@ -2614,7 +2614,7 @@ static int rg_fi_this(const Q2Func *q, Q2ValueId v, int depth) {
   if ((int32_t)v < 0 || (int32_t)v >= q->nvalues || depth > 64) return 0;
   di = q->values[v].insn;
   if (di < 0 || di >= q->ninsns) return 0;
-  if ((q->insns[di].rop == ROP_define_field || q->insns[di].rop == ROP_define_private) && q->insns[di].nuse >= 1) return rg_fi_this(q, q->insns[di].use[0], depth + 1);
+  if ((q->insns[di].rop == ROP_define_field || q->insns[di].rop == ROP_define_private || q->insns[di].rop == ROP_add_brand) && q->insns[di].nuse >= 1) return rg_fi_this(q, q->insns[di].use[0], depth + 1);
   if ((q->insns[di].rop == ROP_move || q->insns[di].rop == ROP_move_s || q->insns[di].rop == ROP_move_xfer) && q->insns[di].nuse >= 1) return rg_fi_this(q, q->insns[di].use[0], depth + 1);
   return 0;
 }
@@ -2707,6 +2707,21 @@ static int rg_field_init_vals(const RInst *I, const Q2Insn *in, RFInit *fi) {
         }
         if (!ok && getenv("QJS_AOT_REGION_WHY")) { char rn_[48]; e_rop_name((uint16_t)d->rop, rn_, sizeof(rn_)); fprintf(stderr, "why: fields initializer %s: .%s is set to a %s, not a constant\n", tg[0]->name[0] ? tg[0]->name : "<anon>", nm, rn_); }
         if (ok) { snprintf(fi->nm[k], sizeof(fi->nm[k]), "%s", nm); fi->n++; }
+        nd++;
+        break;
+      }
+      case ROP_add_brand: {
+        /* the brand property: a field named by the instruction, undefined, defined on the object being built */
+        char nm[40];
+        int k;
+        if (fi == NULL || x->nuse < 1 || !rg_fi_this(&q, x->use[0], 0) || !qjs_aot_bundle_private_name(tg[0], x->pc, nm, sizeof(nm)) || strncmp(nm, "#<brand:", 8) != 0 || fi->n >= 32) { ok = 0; break; }
+        for (k = 0; k < fi->n; k++) if (strcmp(fi->nm[k], nm) == 0) ok = 0;
+        if (!ok) break;
+        k = fi->n;
+        fi->kind[k] = 2;
+        snprintf(fi->val[k], sizeof(fi->val[k]), "JS_UNDEFINED");
+        snprintf(fi->nm[k], sizeof(fi->nm[k]), "%s", nm);
+        fi->n++;
         nd++;
         break;
       }
@@ -6028,7 +6043,13 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
 
 /* The atom a class shape is keyed by for field `name`: the name itself, or for a private name (`#x`) the symbol the class's closure holds, which the constructor `fv` captures. A name the
    closure does not hold fails the init (the atoms made so far are freed). */
-static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv, int fs) {
+static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv, int fs, const char *proto) {
+  if (strncmp(name, "#<brand:", 8) == 0) {
+    /* the brand of the class's private methods: the symbol its prototype holds */
+    fprintf(o, "    at_[%d] = (uint32_t)qjs_aot_brand_atom(ctx, %s);\n", j, proto);
+    fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init brand\\n\");" : "");
+    return;
+  }
   if (name[0] != '#') { fprintf(o, "    at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, name); fprintf(o, ");\n"); return; }
   fprintf(o, "    at_[%d] = (uint32_t)qjs_aot_closure_private_atom(ctx, %s, ", j, fv); rg_cstr(o, name); fprintf(o, ");\n");
   fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init private name\\n\");" : "");
@@ -6287,7 +6308,7 @@ static void rg_emit_init(RCtx *c) {
     }
     fprintf(o, "  if (!rg_dat_%s(ctx, F, \"prototype\", &P) || JS_VALUE_GET_TAG(P) != JS_TAG_OBJECT || !rg_kx_%s(ctx, F, \"prototype\", P))", h, h); RG_FAIL_("class prototype");
     fprintf(o, "  { uint32_t at_[%d]; int i_; void *sh_;\n", K->nn > 0 ? K->nn : 1);
-    for (j = 0; j < K->nn; j++) rg_emit_class_atom(o, K->names[j], j, "F", fs);
+    for (j = 0; j < K->nn; j++) rg_emit_class_atom(o, K->names[j], j, "F", fs, "P");
     fprintf(o, "    sh_ = qjs_aot_class_shape(ctx, P, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]);\n", K->nn, K->nn);
     fprintf(o, "    if (sh_ == NULL || q2_phn >= Q2_PH_MAX)"); RG_FAIL_("class shape");
     fprintf(o, "    q2_ph[q2_phn++] = sh_; rk_s_%s[%d] = sh_; }\n", h, k);
@@ -6472,7 +6493,7 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "  qjs_aot_ctor_prepare(ctx, rgc_f_%s_%d);\n", h, q);
       fprintf(o, "  P = JS_UNDEFINED; if (!rg_dat_%s(ctx, rgc_f_%s_%d, \"prototype\", &P) || JS_VALUE_GET_TAG(P) != JS_TAG_OBJECT)", h, h, q); RG_FAIL_("construct prototype");
       fprintf(o, "  { uint32_t at_[%d]; int i_;\n", K->nn > 0 ? K->nn : 1);
-      for (j = 0; j < K->nn; j++) { char fx_[64]; snprintf(fx_, sizeof(fx_), "rgc_f_%s_%d", h, q); rg_emit_class_atom(o, K->names[j], j, fx_, fs); }
+      for (j = 0; j < K->nn; j++) { char fx_[64]; snprintf(fx_, sizeof(fx_), "rgc_f_%s_%d", h, q); rg_emit_class_atom(o, K->names[j], j, fx_, fs, "P"); }
       fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, P, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, q, K->nn, K->nn);
       fprintf(o, "  JS_FreeValue(ctx, P); P = JS_UNDEFINED;\n  if (rgc_s_%s_%d == NULL || q2_phn >= Q2_PH_MAX)", h, q); RG_FAIL_("construct shape");
       fprintf(o, "  q2_ph[q2_phn++] = rgc_s_%s_%d;\n", h, q);
@@ -6685,7 +6706,7 @@ static void rg_emit_learners(RCtx *c) {
           int j_;
           fprintf(o, "  qjs_aot_ctor_prepare(ctx, fv);\n");
           fprintf(o, "  { uint32_t at_[%d]; int i_;\n", K->nn > 0 ? K->nn : 1);
-          for (j_ = 0; j_ < K->nn; j_++) { rg_emit_class_atom(o, K->names[j_], j_, "fv", fs_); }
+          for (j_ = 0; j_ < K->nn; j_++) { rg_emit_class_atom(o, K->names[j_], j_, "fv", fs_, "pv"); }
           fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, pv, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, ki, K->nn, K->nn);
           fprintf(o, "  if (rgc_s_%s_%d == NULL || q2_phn >= Q2_PH_MAX) goto out;\n  q2_ph[q2_phn++] = rgc_s_%s_%d;\n", h, ki, h, ki);
           if (rg_img_ok(K)) fprintf(o, "  rg_imgok_%s_%d = (uint8_t)rg_img_build(ctx, rgc_s_%s_%d, %uu, rg_img_%s_%d, RGIMGW_%s_%d);\n", h, ki, h, ki, K->late ? rg_cons_cap(K) : 0u, h, ki, h, ki);
