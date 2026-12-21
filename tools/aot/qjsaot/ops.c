@@ -15775,6 +15775,75 @@ static int emit_pk_region_read(
   return 1;
 }
 
+static const Q2Func *e_arrlast_fn;
+static int e_arrlast_mark[64];
+static int e_arrlast_mark_n;
+static int e_arrlast_has(const Q2Func *fn, int eidx) {
+  int i;
+  if (e_arrlast_fn != fn) return 0;
+  for (i = 0; i < e_arrlast_mark_n; i++)
+    if (e_arrlast_mark[i] == eidx) return 1;
+  return 0;
+}
+static int e_find_arr_last(const Q2Func *fn, const Q2Insn *in, const ETypes *t,
+                           int b, Q2ValueId rv, Q2ValueId lv,
+                           Q2ValueId *kv_out, Q2ValueId *ev_out, int *eidx_out) {
+  int lidx = e_insn_idx(fn, in), kidx = lidx + 1, eidx = -1, z;
+  const Q2Insn *kin, *ein;
+  Q2ValueId kv, ev;
+  int b_end;
+  char nm[16];
+  if (e_arrlast_fn != fn) { e_arrlast_fn = fn; e_arrlast_mark_n = 0; }
+  if (in->arg[2].kind != 'a' ||
+      !qjs_aot_bundle_atom_name((uint32_t)in->arg[2].val, nm, sizeof(nm)) ||
+      strcmp(nm, "length") != 0)
+    return 0;
+  if (t->lb[lv] != E_LB_I32 || b < 0 || b >= fn->nblocks) return 0;
+  b_end = fn->blocks[b].first_insn + fn->blocks[b].ninsns;
+  if (kidx >= b_end) return 0;
+  kin = &fn->insns[kidx];
+  if (!((kin->rop == ROP_add_imm_s && kin->narg >= 3 && (int32_t)kin->arg[2].val == -1) ||
+        (kin->rop == ROP_sub_imm_s && kin->narg >= 3 && (int32_t)kin->arg[2].val == 1) ||
+        (kin->rop == ROP_add_imm_self_s && kin->narg >= 2 && (int32_t)kin->arg[1].val == -1) ||
+        (kin->rop == ROP_sub_imm_self_s && kin->narg >= 2 && (int32_t)kin->arg[1].val == 1) ||
+        kin->rop == ROP_dec))
+    return 0;
+  if (kin->nuse < 1 || kin->ndef < 1 || kin->use[0] != lv) return 0;
+  kv = kin->def[0];
+  if (kv == Q2_NO_VALUE || kv >= (Q2ValueId)t->nvalues || t->lb[kv] != E_LB_I32) return 0;
+  if (kidx + 1 < b_end) {
+    for (z = kidx + 1; z < b_end; z++) {
+      uint16_t r_ = fn->insns[z].rop;
+      if (r_ != ROP_move && r_ != ROP_branch) break;
+    }
+    if (z < b_end) eidx = z;
+  }
+  if (eidx < 0 && fn->blocks[b].nsucc == 1) {
+    int nb = fn->blocks[b].succ_block[0];
+    if (nb >= 0 && nb < fn->nblocks && fn->blocks[nb].npreds == 1 &&
+        fn->blocks[nb].preds[0] == b && fn->blocks[nb].ninsns > 0)
+      eidx = fn->blocks[nb].first_insn;
+  }
+  if (eidx < 0 || eidx >= fn->ninsns) return 0;
+  ein = &fn->insns[eidx];
+  if (g_e_facts == NULL || !g_e_facts->elemreg[eidx] ||
+      ein->nuse < 2 || ein->ndef < 1 || ein->use[0] != rv || ein->use[1] != kv)
+    return 0;
+  if (e_ta_class(fn, ein)) return 0;
+  {
+    int pk = 0;
+    if (e_pk_grp(fn, ein, &pk) != 0) return 0;
+  }
+  ev = ein->def[0];
+  if (ev == Q2_NO_VALUE || ev >= (Q2ValueId)t->nvalues || t->lb[ev] != E_LB_TAG) return 0;
+  if (g_e_facts == NULL || g_e_facts->arrskip[eidx]) return 0;
+  if (e_arrlast_mark_n >= 64) return 0;
+  *kv_out = kv;
+  *ev_out = ev;
+  *eidx_out = eidx;
+  return 1;
+}
+
 static int emit_elem_region_read(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
   Q2ValueId dv = in->def[0], av = in->use[0], kv = in->use[1], root;
@@ -15836,6 +15905,8 @@ static int emit_elem_region_read(
         (unsigned)dv);
   }
   fprintf(f, "    }\n");
+  if (e_arrlast_has(fn, idx))
+    fprintf(f, "    s_la_%d: (void)0;\n", idx);
   if (cur != NULL) cur[dreg] = dv;
   if (t->lb[kv] == E_LB_I32) e_idx_mark(kv);
   g_e_miss_exit_seen = 1;
@@ -17409,12 +17480,26 @@ static int emit_typed_field_read(
       char nm_len_[16];
       if (t->lb[dv] == E_LB_I32 && in->arg[2].kind == 'a' &&
           qjs_aot_bundle_atom_name((uint32_t)in->arg[2].val, nm_len_, sizeof(nm_len_)) &&
-          strcmp(nm_len_, "length") == 0)
+          strcmp(nm_len_, "length") == 0) {
+        Q2ValueId kv_la = Q2_NO_VALUE, ev_la = Q2_NO_VALUE;
+        int eidx_la = -1;
+        if (e_find_arr_last(fn, in, t, b, rv, dv, &kv_la, &ev_la, &eidx_la)) {
+          e_arrlast_mark[e_arrlast_mark_n++] = eidx_la;
+          fprintf(
+              f,
+              "      if (__builtin_expect(!Q2_FORCE_MISS && q2_arr_last_hit(v%u, &i%u, &v%u), 1)) {\n"
+              "        i%u = i%u - 1;\n"
+              "        goto s_la_%d;\n"
+              "      }\n",
+              (unsigned)rv, (unsigned)dv, (unsigned)ev_la,
+              (unsigned)kv_la, (unsigned)dv, eidx_la);
+        }
         fprintf(
             f,
             "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_arrlen_hit(v%u, &_f) ||\n"
             "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
             (unsigned)rv, (unsigned)rv, site);
+      }
       else if (e_fl_atom_slot(fn, in, site, &slot_a))
         fprintf(
             f,
