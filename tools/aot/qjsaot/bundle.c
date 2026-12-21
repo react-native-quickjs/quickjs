@@ -750,6 +750,7 @@ static int implicit_callee_name(const char *nm) {
 static const char *g_readdbg;
 static int g_noimplicit, g_bn_brk = -1;
 /* a read of `name` from the objects in `recv` into dst */
+static int getter_model_on(void);
 static void read_field(int dst, int recv, int name, int fn, int pc) {
   int s;
   const char *nm = g_bn_names[name];
@@ -797,6 +798,14 @@ static void read_field(int dst, int recv, int name, int fn, int pc) {
       if (f >= 0) {
         nd_flow(dst, R->fl[f].node);
         found = 1;
+      }
+      if (f < 0 && getter_model_on()) {
+        /* a modeled getter of the name on this site: the read calls it, link_getters gives the result, and the read is not a miss */
+        static int gof[BN_NAMES];
+        int gn_;
+        if (gof[name] == 0) { char b_[48]; snprintf(b_, sizeof(b_), "get:%s", nm); gof[name] = bn_name(b_) + 1; }
+        gn_ = gof[name] - 1;
+        if (fl_find(c, gn_, 0) >= 0) found = 1;
       }
       {
         /* a computed-key store on this site may have defined any name */
@@ -2327,6 +2336,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       nd_flow(dst2, I->thisn);
       read_field(dst, I->thisn, bn_name(nm), I->fn, in->pc);
+      if (in->rop == ROP_get_this_field) link_getters(I, in, I->thisn, dst, inloop, nm);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), I->thisn);
       mark_flags(I->thisn, SF_RECV);
       break;
@@ -2336,6 +2346,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) { int fv_ = local_fwd(I, in, slot); nd_flow(dst2, fv_ >= 0 ? vnode(I, (Q2ValueId)fv_) : locnode(I, slot)); }   /* the object copy a method call takes as its `this` */
       read_field(dst, locnode(I, slot), bn_name(nm), I->fn, in->pc);
+      if (dst2 < 0) link_getters(I, in, locnode(I, slot), dst, inloop, nm);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), locnode(I, slot));
       mark_flags(locnode(I, slot), SF_RECV);
       break;
@@ -2344,6 +2355,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) nd_flow(dst2, argnode(I, (int)in->arg[1].val));
       read_field(dst, argnode(I, (int)in->arg[1].val), bn_name(nm), I->fn, in->pc);
+      if (dst2 < 0) link_getters(I, in, argnode(I, (int)in->arg[1].val), dst, inloop, nm);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), argnode(I, (int)in->arg[1].val));
       break;
     }
@@ -2354,9 +2366,11 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         nd_cls(dst, K_UNK); nd_site(dst, 0); nd_cls(dst2, K_UNK); nd_site(dst2, 0); break;
       }
       read_field(dst, in->nuse >= 1 ? vnode(I, in->use[0]) : R->sink_node, bn_name(nm), I->fn, in->pc);
+      if (in->nuse >= 1) link_getters(I, in, vnode(I, in->use[0]), dst, inloop, nm);
       if (R->collect && in->nuse >= 1) acc_add(I->fn, in->pc, 0, bn_name(nm), vnode(I, in->use[0]));
       mid = dst; /* the second read's receiver is the first read's destination (operand 5 is unused) */
       read_field(dst2, mid, bn_name(n2), I->fn, in->pc);
+      link_getters(I, in, mid, dst2, inloop, n2);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(n2), mid);
       break;
     }
@@ -2518,7 +2532,9 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
             BS_FOR(s, &R->nd[tgt].pts) write_field(tgt, bn_name(gn_), val, I->fn, in->pc, blk);
             mark_flags(val, SF_STORED);
           } else escape_node(val);
-          BS_FOR(s, &R->nd[tgt].pts) { int fn_ = fnode(s, bn_name(nm), 1); nd_cls(fn_, K_UNK); nd_site(fn_, 0); }
+          /* a modeled getter's reads get its returned value from link_getters; every other accessor leaves the slot unknown */
+          if (!(acc_kind == 1 && getter_model_on() && R->pts))
+            BS_FOR(s, &R->nd[tgt].pts) { int fn_ = fnode(s, bn_name(nm), 1); nd_cls(fn_, K_UNK); nd_site(fn_, 0); }
           if (R->collect) R->accessors++;
           if (dst >= 0) nd_flow(dst, tgt);
           break;
