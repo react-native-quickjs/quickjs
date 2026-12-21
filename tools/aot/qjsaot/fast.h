@@ -18,6 +18,7 @@ int qjs_aot_bundle_cls_plain(unsigned cls);
 int qjs_aot_bundle_cls_object(unsigned cls);
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap);
 int qjs_aot_bundle_private_name(const JSAotGenFunc *g, int pc, char *out, size_t cap);
+int qjs_aot_bundle_private_slot(const JSAotGenFunc *g, int pc, int *slot);
 int qjs_aot_bundle_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max);
 int qjs_aot_bundle_thru_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max);
 /* The bundle's call record for a site: its target count and why the callee is not a set of functions (a builtin, a value

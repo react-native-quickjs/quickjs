@@ -1544,6 +1544,8 @@ static char g_ro_why[40];
 static int rg_f21_off(void) { const char *fo = getenv("QJS_AOT_FACTS_OFF"); return getenv("QJS_AOT_REGION_NOF21GUARD") != NULL || getenv("QJS_AOT_REGION_NOLAYOUTDEP") != NULL || (fo != NULL && strstr(fo, "layout") != NULL); }
 static int g_rg_chk;          /* the access just trusted has a receiver nothing proves: the emitter tests it first (rg_recv_guard) */
 static int g_rg_chk_nc;       /* ... and the test is made at every access (the class has no layout that keeps the shape) */
+static int g_rg_priv, g_rg_priv_slot, g_rg_priv_wr;
+static char g_rg_priv_sym[200];  /* the receiver test also checks the private symbol's atom at a fixed shape slot */
 static unsigned g_rg_chk_km;  /* ... against the shapes of these classes (a bit per class-table index), any object when 0 */
 static int rg_recv_origin(RCtx *c, const RInst *I, Q2ValueId v, unsigned *amask, int depth) {
   int guard, di, s0;
@@ -1600,12 +1602,12 @@ static int rg_recv_origin(RCtx *c, const RInst *I, Q2ValueId v, unsigned *amask,
     default: e_rop_name(d->rop, g_ro_why, sizeof(g_ro_why)); return 0;
   }
 }
-static int rg_trust_field_n(const RInst *I, const Q2Insn *in, int write, const char *name, char *buf, size_t cap) {
+static int rg_trust_field_n0(const RInst *I, const Q2Insn *in, int write, const char *name, char *buf, size_t cap) {
   int slot, add = 0;
   unsigned cls = 0;
   int org = 1;
   unsigned oam = 0, km = 0;
-  g_rg_chk = 0; g_rg_chk_nc = 0;
+  g_rg_chk = 0; g_rg_chk_nc = 0; g_rg_priv = 0;
   if (qjsaot_region_mode() != 2) return 0;
   if (I->cls1 > 0) {
     char nm_[48];
@@ -1689,6 +1691,32 @@ static int rg_trust_field_n(const RInst *I, const Q2Insn *in, int write, const c
   snprintf(buf, cap, "%du * QJS_AOT_SIZEOF_JSPROPERTY", slot);
   g_rg_plain = qjs_aot_bundle_cls_plain(cls);
   g_rg_cls = cls;
+  return 1;
+}
+/* A private-name access whose receivers the bundle does not prove: the field's position in the objects that have it (the construction walk's add index) is a
+   fixed slot, and the access tests the receiver's own shape at that slot for the private symbol's atom (rg_recv_guard), so the position is only a guess that
+   the test confirms. The field's kinds are unknown (a store through an unproven receiver is not in the bundle's claim), so a read is counted and a store
+   is checked. */
+static int rg_trust_field_n(const RInst *I, const Q2Insn *in, int write, const char *name, char *buf, size_t cap) {
+  int ps_;
+  if (rg_trust_field_n0(I, in, write, name, buf, cap)) return 1;
+  if ((in->rop != ROP_get_private && in->rop != ROP_put_private) || in->nuse < 3 || qjsaot_region_mode() != 2 || getenv("QJS_AOT_REGION_PRIVSLOT") != NULL) return 0;
+  if (!qjs_aot_bundle_private_slot(I->g, in->pc, &ps_)) return 0;
+  {
+    /* the private symbol is read from its closure cell, as the keyed access's name operand is not materialised in the region */
+    const Q2Func *q_ = &I->q;
+    int kv_ = rg_base(q_, in->use[2]), di_ = kv_ >= 0 && kv_ < q_->nvalues ? q_->values[kv_].insn : -1;
+    const Q2Insn *kd_ = di_ >= 0 && di_ < q_->ninsns ? &q_->insns[di_] : NULL;
+    int root_ = I->id == 0;
+    if (kd_ == NULL || kd_->rop != ROP_get_var_ref || kd_->narg < 2 || I->cbk || (!root_ && I->co[0] == 0)) return 0;
+    if (root_) snprintf(g_rg_priv_sym, sizeof(g_rg_priv_sym), "q2_vref_get(*(JSObject **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_FUNC), %d)", (int)kd_->arg[1].val);
+    else snprintf(g_rg_priv_sym, sizeof(g_rg_priv_sym), "q2_vref_get((JSObject *)(%s), %d)", I->co, (int)kd_->arg[1].val);
+  }
+  snprintf(buf, cap, "%du * QJS_AOT_SIZEOF_JSPROPERTY", ps_);
+  g_rg_plain = 0;
+  g_rg_cls = 512u;
+  g_rg_chk = 1; g_rg_chk_nc = 1; g_rg_chk_km = 0;
+  g_rg_priv = 1; g_rg_priv_slot = ps_; g_rg_priv_wr = write;
   return 1;
 }
 static int rg_trust_field(const RInst *I, const Q2Insn *in, int write, char *buf, size_t cap) { return rg_trust_field_n(I, in, write, NULL, buf, cap); }
@@ -1781,6 +1809,7 @@ static void rg_recv_guard(RCtx *c, RInst *I, const char *val, const char *xl) {
     for (k = 0; k < 32; k++) if ((g_rg_chk_km >> k) & 1u) { fprintf(c->o, "%s*(const void *const *)((const char *)JS_VALUE_GET_PTR(%s) + QJS_AOT_OFF_JSOBJECT_SHAPE) != rk_s_%s[%d]", first ? "" : " && ", val, c->hex, k); first = 0; }
     fprintf(c->o, ")");
   }
+  if (g_rg_priv) fprintf(c->o, " || !q2_priv_static(ctx, %s, %s, %d, %d)", val, g_rg_priv_sym, g_rg_priv_slot, g_rg_priv_wr);
   fprintf(c->o, ", 0)) goto %s;\n", xl);
   if (g_rg_chk_nc) {
     if (g_rg_chk_km != 0 && c->nck2 < 64) {

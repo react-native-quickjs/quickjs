@@ -4303,6 +4303,32 @@ int qjs_aot_bundle_private_name(const JSAotGenFunc *g, int pc, char *out, size_t
     }
   return 0;
 }
+static int site_adds(int s, BAdd *adds);
+/* The position of the private field the private-name access at `pc` of `g` names, in every object that has it: the index of its add in the construction walk of
+   each instance site that adds it (a hypothesis about the receivers, which the generated access tests against the shape's own atom). 0 when no site adds it,
+   a site adds it on a conditional path or after one, or the sites disagree on the index. */
+int qjs_aot_bundle_private_slot(const JSAotGenFunc *g, int pc, int *slot) {
+  int i, name = -1, s, idx = -1;
+  if (bundle_prepare() != 0) return 0;
+  for (i = 0; i < g_nprivtab; i++)
+    if (g_privtab[i].g == g && g_privtab[i].pc == pc) { name = g_privtab[i].name; break; }
+  if (name < 0 || g_bn_names[name][0] != '#' || strcmp(g_bn_names[name], "#private") == 0) return 0;
+  for (s = 1; s < P.nst; s++) {
+    BAdd adds[64];
+    int na, j, k;
+    if (P.st[s].kind != SK_INST) continue;
+    na = site_adds(s, adds);
+    if (na < 0) continue;
+    for (j = 0; j < na && adds[j].name != name; j++) {}
+    if (j == na) continue;
+    for (k = 0; k <= j; k++) if (!adds[k].uncond) return 0;
+    if (idx >= 0 && idx != j) return 0;
+    idx = j;
+  }
+  if (idx < 0) return 0;
+  *slot = idx;
+  return 1;
+}
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap) {
   size_t len;
   const char *nm;
