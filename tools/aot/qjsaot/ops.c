@@ -3284,14 +3284,17 @@ int qjs_aot_prof_store_uncached(const uint8_t dg[16], int site, int pc);
 int qjs_aot_prof_site(const uint8_t dg[16], int site, int *nshapes, uint64_t shapes[4]);
 /* A frameless or inline read at a site whose receivers have many shapes that all keep the field at one index: the slot, for a read by
    position (qjs_aot_slot_atom_hit) before the site's cells. 0 when the site is not one. QJS_AOT_NOFLATOMSLOT=1 turns it off. */
-static int e_fl_atom_slot(const Q2Func *fn, const Q2Insn *in, int site, int *slot) {
+static int e_fl_atom_slot_arg(const Q2Func *fn, const Q2Insn *in, int site, int ai, int *slot) {
   int osite;
   const uint8_t *dg;
-  if (!(g_e_fl || g_e_inl) || in->own != 0 || in->narg < 3 || in->arg[2].kind != 'a' || in->arg[2].off < 0 ||
+  if (!(g_e_fl || g_e_inl) || in->own != 0 || in->narg <= ai || in->arg[ai].kind != 'a' || in->arg[ai].off < 0 ||
       getenv("QJS_AOT_NOFLATOMSLOT") != NULL)
     return 0;
   dg = e_site_dg(fn, site, &osite);
   return dg != NULL && qjs_aot_prof_site_atom_slot(dg, osite, slot);
+}
+static int e_fl_atom_slot(const Q2Func *fn, const Q2Insn *in, int site, int *slot) {
+  return e_fl_atom_slot_arg(fn, in, site, 2, slot);
 }
 static int e_fl_site_ok(const Q2Func *fn, const Q2Insn *in, int site) {
   if (!g_e_fl) return 1;
@@ -15059,12 +15062,27 @@ static int emit_typed_field_chain(
   }
   fprintf(f, "    { JSValue _c0, _c1;\n");
   fprintf(f, "      JSValue _rcv = v%u;\n", (unsigned)rv);
-  e_fprint_hit(f, fn, "      ", "_rcv", s1, "&_c0", NULL);
-  /* Link 1's result goes to its local; the frame slot is written too, because a
-     link-2 miss hands the WHOLE instruction to the wrapper. */
-  fprintf(f, "        v%u = _c0;\n", (unsigned)d0v);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * 16);
-  e_fprint_hit(f, fn, "        ", "_c0", s2, "&_c1", pent_p);
+  {
+    int slot1 = 0, slot2 = 0;
+    if (e_fl_atom_slot_arg(fn, in, s1, 2, &slot1))
+      fprintf(f,
+              "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(_rcv, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_c0) ||\n"
+              "          q2_own_read_hit(pic, holders, _rcv, %d, (int)q2_ns, &_c0)), 1)) {\n",
+              slot1, in->arg[2].off, s1);
+    else
+      e_fprint_hit(f, fn, "      ", "_rcv", s1, "&_c0", NULL);
+    /* Link 1's result goes to its local; the frame slot is written too, because a
+       link-2 miss hands the WHOLE instruction to the wrapper. */
+    fprintf(f, "        v%u = _c0;\n", (unsigned)d0v);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * 16);
+    if (pent_p == NULL && e_fl_atom_slot_arg(fn, in, s2, 6, &slot2))
+      fprintf(f,
+              "        if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(_c0, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_c1) ||\n"
+              "            q2_own_read_hit(pic, holders, _c0, %d, (int)q2_ns, &_c1)), 1)) {\n",
+              slot2, in->arg[6].off, s2);
+    else
+      e_fprint_hit(f, fn, "        ", "_c0", s2, "&_c1", pent_p);
+  }
   if (t->lb[d1v] == E_LB_TAG) fprintf(f, "          v%u = _c1;\n", (unsigned)d1v);
   else {
     /* A typed second result (the profile saw one number or boolean type there): the value is tested where it arrives, and a failed test leaves with
