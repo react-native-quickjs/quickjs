@@ -5483,7 +5483,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!is_const_) K->varcell = 1;
             snprintf(gn, sizeof(gn), "%s", I->g->closure_name[(int)cd->arg[1].val]);
             snprintf(K->path[0], 40, "%s", gn);
-            if (c->emit) {
+            if (c->emit && K->kind != 2 && !K->rslot) {
               if (!is_const_)
                 fprintf(o, "        if (__builtin_expect(!rgc_ok_%s_%d, 0) && !rg_clearn_%s_%d(ctx, %sv%d)) goto %s;\n", c->hex, ki_, c->hex, ki_, I->pfx, bv, xl);
               fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(%sv%d) != JS_VALUE_GET_PTR(rgc_f_%s_%d), 0)) goto %s;   /* the cell holds another class than %s */\n",
