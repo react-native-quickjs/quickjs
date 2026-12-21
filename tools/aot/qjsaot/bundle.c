@@ -2718,6 +2718,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       mark_flags(recv, SF_RECV);
       break;
     }
+    case ROP_check_brand: case ROP_add_brand: break;   /* tests or sets the brand mark: no value is created and none leaves, the redefined registers carry their values on */
     case ROP_close_local: break;   /* detaches a captured local's cell: no register changes, the redefined registers carry their values on */
     case ROP_get_super:
     {
@@ -2787,7 +2788,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
        flow continues through it. (Left empty, every later use of `this` or a local was an empty set: calls through them went unresolved and their targets looked unreachable.) */
     if (in->nredef > 0 && !g_diag_noredef && (in->rop == ROP_put_global || in->rop == ROP_define_global || in->rop == ROP_define_global_func || in->rop == ROP_close_local || in->rop == ROP_private_symbol ||
                               in->rop == ROP_define_method || in->rop == ROP_define_method_computed || in->rop == ROP_local_uninit || in->rop == ROP_local_check ||
-                              in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check || in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor ||
+                              in->rop == ROP_local_check_init || in->rop == ROP_var_ref_check || in->rop == ROP_var_ref_check_init || in->rop == ROP_check_ctor || in->rop == ROP_check_brand || in->rop == ROP_add_brand ||
                               in->rop == ROP_set_home_object || in->rop == ROP_get_super || in->rop == ROP_define_field || (in->ndef == 0 && rdst >= 0) ||
                               (in->rop == ROP_special_object && in->ndef == 0) || in->rop == ROP_put_private)) {
       for (k = 0; k < in->nredef; k++) {
