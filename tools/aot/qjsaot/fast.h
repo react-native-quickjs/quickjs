@@ -16,6 +16,9 @@ int qjs_aot_bundle_field(const JSAotGenFunc *g, int pc, int kind, int *slot, uns
 int qjs_aot_bundle_field_named(const JSAotGenFunc *g, int pc, int kind, const char *name, int *slot, unsigned *cls, int *is_add);
 /* the class bit of a value kind the analysis does not know (K_UNK of bundle.c) */
 #define QJS_AOT_KCLS_UNK 512u
+/* The keys under which the getter calls of the two reads of a chained field read are also recorded (the instruction's own pc holds both together). */
+#define QJS_AOT_PC_LINK1 0x40000000
+#define QJS_AOT_PC_LINK2 0x20000000
 int qjs_aot_bundle_cls_plain(unsigned cls);
 int qjs_aot_bundle_cls_object(unsigned cls);
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap);

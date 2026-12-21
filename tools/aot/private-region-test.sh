@@ -1,0 +1,148 @@
+#!/bin/bash
+#
+# Private fields, private methods and getters read inside fast regions give the interpreter's answer: a static private field
+# as a field's initial value (also after a static method stores it), chained getter reads, a getter with a side effect
+# run exactly once per read, and a private method called on a foreign object (a TypeError).
+#
+# Checks stack VM, register VM, and AOT.
+#
+#   tools/aot/private-region-test.sh <qjsaot> [workdir]
+set -euo pipefail
+gen=$1
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+S=$ROOT/engine/quickjs-ng
+W=${2:-$ROOT/.local/scratch/private-region-test}
+mkdir -p "$W"
+CF="-O2 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 -I$S -w"
+
+cat > "$W/repro.js" <<'JS'
+let gets = 0;
+class Mat {
+  #gloss; #amb;
+  static #def = 7;
+  static #live = 1;
+  #d = Mat.#def;
+  #l = Mat.#live;
+  constructor(g, a) { this.#gloss = g; this.#amb = a; }
+  get gloss() { return this.#gloss; }
+  get amb() { return this.#amb; }
+  sum() { return this.#d + this.#l; }
+  static bump() { Mat.#live = Mat.#live + 1; }
+}
+class Shape {
+  #m;
+  constructor(m) { this.#m = m; }
+  get mat() { return this.#m; }
+  get counted() { gets++; return this.#m; }
+  #twice(v) { return v + v; }
+  run(o) { return this.#twice(this.mat.gloss) + o.mat.amb + this.counted.gloss + Math.max(this.mat.gloss, o.mat.gloss); }
+  static call(o) { return o.#twice(1); }
+}
+function run() {
+  let s = 0, thrown = 0;
+  const a = new Shape(new Mat(3, 1)), b = new Shape(new Mat(5, 2));
+  /* a receiver whose second read is on an object of another shape: the region leaves at the second link */
+  const odd = { mat: { extra: 0, gloss: 11, amb: 13 } };
+  for (let i = 0; i < 40000; i++) {
+    s += a.run(i % 500 === 499 ? odd : b) + Shape.call(a);
+    const m = new Mat(i & 3, i & 1);
+    s += m.sum();
+    if (i % 1000 === 999) {
+      Mat.bump();
+      try { Shape.call(odd); } catch (e) { if (e instanceof TypeError) thrown++; }
+    }
+  }
+  return s + ":" + thrown + ":" + gets;
+}
+
+print(run());
+JS
+
+cat > "$W/run.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include "quickjs.h"
+static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  for (int i = 0; i < argc; i++) {
+    const char *s = JS_ToCString(ctx, argv[i]);
+    if (!s) return JS_EXCEPTION;
+    fputs(s, stdout);
+    JS_FreeCString(ctx, s);
+  }
+  fputc('\n', stdout);
+  return JS_UNDEFINED;
+}
+int main(int argc, char **argv) {
+  FILE *f = fopen(argv[1], "rb");
+  if (!f) { perror(argv[1]); return 2; }
+  fseek(f, 0, SEEK_END);
+  long sz = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  uint8_t *buf = malloc((size_t)sz);
+  if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) return 2;
+  fclose(f);
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = JS_NewContext(rt);
+  JSValue g = JS_GetGlobalObject(ctx);
+  JS_SetPropertyStr(ctx, g, "print", JS_NewCFunction(ctx, js_print, "print", 1));
+  JS_FreeValue(ctx, g);
+  size_t off = (sz > 12 && buf[0] == 'N' && buf[1] == 'S' && buf[2] == 'B' && buf[3] == 'C') ? 12 : 0;
+  JSValue obj = JS_ReadObject(ctx, buf + off, (size_t)sz - off, JS_READ_OBJ_BYTECODE);
+  free(buf);
+  JSValue r = JS_EvalFunction(ctx, obj);
+  int rc = 0;
+  if (JS_IsException(r)) {
+    JSValue ex = JS_GetException(ctx);
+    const char *s = JS_ToCString(ctx, ex);
+    fprintf(stderr, "exception: %s\n", s ? s : "?");
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, ex);
+    rc = 1;
+  }
+  JS_FreeValue(ctx, r);
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+  return rc;
+}
+C
+
+LIBS="-lm -lpthread"
+[ -f "$W/libregexp.o" ] || clang $CF -c "$S/libregexp.c" -o "$W/libregexp.o"
+[ -f "$W/libunicode.o" ] || clang $CF -c "$S/libunicode.c" -o "$W/libunicode.o"
+[ -f "$W/dtoa.o" ] || clang $CF -c "$S/dtoa.c" -o "$W/dtoa.o"
+[ -f "$W/stack.o" ] || clang $CF -c "$S/quickjs.c" -o "$W/stack.o"
+[ -f "$W/regvm.o" ] || clang $CF -DQJS_REGVM=1 -c "$S/quickjs.c" -o "$W/regvm.o"
+[ -f "$W/aot.o" ] || clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -c "$S/quickjs.c" -o "$W/aot.o"
+[ -f "$W/prof.o" ] || clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -DQJS_AOT_PROFILE=1 -c "$S/quickjs.c" -o "$W/prof.o"
+clang $CF -DQJS_REGVM=1 -c "$ROOT/tools/bytecode/qjsc.c" -o "$W/qjsc-reg.o"
+clang $CF -c "$ROOT/tools/bytecode/qjsc.c" -o "$W/qjsc-stk.o"
+clang $CF -o "$W/qjsc-reg" "$W/qjsc-reg.o" "$W/regvm.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+clang $CF -o "$W/qjsc-stk" "$W/qjsc-stk.o" "$W/stack.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+clang $CF -o "$W/run-stk" "$W/run.c" "$W/stack.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+clang $CF -DQJS_REGVM=1 -o "$W/run-reg" "$W/run.c" "$W/regvm.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -DQJS_AOT_PROFILE=1 -o "$W/run-prof" "$W/run.c" "$W/prof.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+
+"$W/qjsc-stk" "$W/repro.js" "$W/repro-stk.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/repro.js" "$W/repro-reg.bc" > /dev/null
+
+"$W/run-stk" "$W/repro-stk.bc" > "$W/stk.out"
+"$W/run-reg" "$W/repro-reg.bc" > "$W/reg.out"
+QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$W/run-prof" "$W/repro-reg.bc" > /dev/null
+"$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
+  --min-calls 100 --min-loop-iters 100 "$W/repro-reg.bc" > "$W/gen.log" 2>&1
+clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o"
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-aot" "$W/run.c" "$W/aot.o" "$W/u.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+"$W/run-aot" "$W/repro-reg.bc" > "$W/aot.out"
+grep -q "check_brand_hit" "$W/u.c" || { echo "FAIL: no region tests a private method's brand"; exit 1; }
+WANT=$(cat "$W/stk.out")
+case "$WANT" in *:40:40000) ;; *) echo "FAIL stk: got '$WANT', want 40 TypeErrors and 40000 counted reads"; exit 1;; esac
+
+for m in stk reg aot; do
+  got=$(cat "$W/$m.out")
+  if [ "$got" != "$WANT" ]; then
+    echo "FAIL $m: got '$got', want '$WANT'"
+    exit 1
+  fi
+  echo "ok   $m ($got)"
+done
+echo "PASS private-region-test"

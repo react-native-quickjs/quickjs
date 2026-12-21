@@ -67,6 +67,7 @@ typedef struct RGuard {
   int npq, pq[4];
 } RGuard;
 static int g_rg_getter;   /* rg_call is expanding an accessor read */
+static int g_rg_qpc;      /* the key of the bundle's records for the next rg_call, when it is not the instruction's pc (a read of a chain) */
 
 unsigned long long qjs_aot_prof_site_calls(const uint8_t dg[16], int next_pc);
 unsigned long long qjs_aot_prof_entries(const uint8_t dg[16]);
@@ -1478,6 +1479,10 @@ typedef struct RWalk {
   int root_pc;            /* the root pc exits resume at (the call pair being expanded), -1 at root level */
 } RWalk;
 
+static int rg_getter_site(const RInst *I, const Q2Insn *in, const char *name);
+static int rg_chain_getter(const RInst *I, const Q2Insn *in, const char *name, int link);
+static int rg_getter_pure(const RInst *I, const Q2Insn *in);
+static int rg_getter_read(RCtx *c, int ii, const Q2Insn *in, const char *name, Q2ValueId recv, Q2ValueId def, char (*rootcur)[40], const Q2Func *root);
 static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root);
 /* Walk an instance; the effects its body took end the caller's stretch (unless the body took none), and the caller's guard rule is back as it was. */
 static int rg_walk_inst(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root) {
@@ -3621,6 +3626,8 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
   FILE *o = c->o;
   Q2Insn supcall;
   Q2ValueId supwin[10];
+  const int qpc = g_rg_qpc ? g_rg_qpc : call->pc;
+  g_rg_qpc = 0;
   if (call->nuse < 2) return rg_fail(c, "pc %d: a call without a receiver", call->pc);
   if (strcmp(method_in, "<super>") == 0) {
     /* `super.m(args)`: a call of the function the super lookup found, on `this`. It is dispatched like `F.call(this, args)` (F a held function, the receiver the first window value), with F the value
@@ -3647,7 +3654,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     }
     return 1;
   }
-  nt = g_rg_fwd && I->cls1 > 0 ? qjs_aot_bundle_class_targets(I->g, call->pc, I->cls1 - 1, tg, RG_MAXT) : qjs_aot_bundle_targets(I->g, call->pc, tg, RG_MAXT);   /* a forwarding constructor is shared by every class Class.create made: the targets are the building object's class's */
+  nt = g_rg_fwd && I->cls1 > 0 ? qjs_aot_bundle_class_targets(I->g, qpc, I->cls1 - 1, tg, RG_MAXT) : qjs_aot_bundle_targets(I->g, qpc, tg, RG_MAXT);   /* a forwarding constructor is shared by every class Class.create made: the targets are the building object's class's */
   { int n_no = 0; for (t = 0; t < nt; t++) if (rg_noinl(tg[t])) n_no++; if (nt > 0 && n_no == nt) nt = 0; }
   if (sup) {
     if (nt != 1 || !rg_trust_on() || getenv("QJS_AOT_REGION_NOSUPER") != NULL) return rg_fail(c, "pc %d: super call with %d targets", call->pc, nt);
@@ -3661,7 +3668,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     return 1;   /* an element carried over a loop edge is parked in the owned list at the pop (rg_pop) */
   }
   if (nt <= 0 && strcmp(method, "call") == 0 && rg_trust_on() && call->win_n >= 1 && call->win_val != NULL && call->ndef >= 1) {
-    nt = qjs_aot_bundle_thru_targets(I->g, call->pc, tg, RG_MAXT);
+    nt = qjs_aot_bundle_thru_targets(I->g, qpc, tg, RG_MAXT);
     thru = nt > 0;
   }
   if (nt <= 0 && rg_cold(I, call)) {
@@ -3725,7 +3732,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       for (pk = 0; pk < pn && pk < 4; pk++)
         if (pkind[pk] == 1 && qjs_aot_unit_has(pcal[pk]))
           { int nt2_ = 0, unk2_ = 0, bi2_ = 0, th2_ = 0; char cl2_[40] = "";
-            int h2_ = qjs_aot_bundle_call_record(I->g, call->pc, &nt2_, &unk2_, &bi2_, &th2_, cl2_, sizeof(cl2_));
+            int h2_ = qjs_aot_bundle_call_record(I->g, qpc, &nt2_, &unk2_, &bi2_, &th2_, cl2_, sizeof(cl2_));
             return rg_fail(c, "pc %d: .%s: the callee is not resolved and the profile saw compiled functions called here (record %d nt=%d unknown=%d builtin=%d)", call->pc, method, h2_, nt2_, unk2_, bi2_); }
   }
   if (nt <= 0) return rg_native_call(c, ii, method, call, resvar, exit_pc);   /* M5: a generic call out of line (region_fn_native.inc) */
@@ -3745,7 +3752,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     /* TRUST: the receiver's classes are the analysis's (each one shape, a global constructor, one target); the dispatch compares the receiver's shape with the
        class shapes the region's init built, and `this` of an arm whose class is known needs no compare at all */
     QjsAotRecvClass cl[32];
-    int nr = g_rg_fwd && I->cls1 > 0 ? qjs_aot_bundle_receivers_for(I->g, call->pc, 2, I->cls1 - 1, cl, 32) : qjs_aot_bundle_receivers(I->g, call->pc, 2, cl, 32), u, n = 0;
+    int nr = g_rg_fwd && I->cls1 > 0 ? qjs_aot_bundle_receivers_for(I->g, qpc, 2, I->cls1 - 1, cl, 32) : qjs_aot_bundle_receivers(I->g, qpc, 2, cl, 32), u, n = 0;
     /* a receiver that is one object a constant path names (`Color.prototype.multiplyScalar(...)`, a namespace of functions) and is no class with a global constructor: the static-method form below */
     if (nr == 1 && nt == 1 && !rg_cls_ok(c, &cl[0]) && !(getenv("QJS_AOT_REGION_CRECV") != NULL && getenv("QJS_AOT_REGION_CRECV")[0] == '0')) {
       char pn0[4][40];
@@ -3785,7 +3792,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       /* the method's candidates for this class: one, or an override and what it overrides when the analysis cannot order them; the init binds the one the
          class's prototype chain finds (an arm per candidate, the others never taken) */
       if (cl[u].ntargets == 1 && cl[u].target != NULL) { cand[0] = cl[u].target; nc = 1; }
-      else nc = qjs_aot_bundle_class_targets(I->g, call->pc, cl[u].site, cand, RG_MAXT);
+      else nc = qjs_aot_bundle_class_targets(I->g, qpc, cl[u].site, cand, RG_MAXT);
       if (nc <= 0) return rg_fail(c, "pc %d: .%s: receiver class %s has no resolved method", call->pc, method, cl[u].label);
       k = rg_cls_add(c, cl[u].site, rg_clctor(c, &cl[u]), cl[u].nfields, !cl[u].one_shape);
       if (k < 0) return rg_fail(c, "pc %d: .%s: class %s is not in the class table", call->pc, method, rg_clctor(c, &cl[u]));
@@ -3849,7 +3856,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
     }
   } else {
     QjsAotRecvClass cl[32];
-    int nr = rg_trust_on() && !thru ? qjs_aot_bundle_receivers(I->g, call->pc, 2, cl, 8) : -1, ok = nr > 0 && nr <= RG_MAXT, u;
+    int nr = rg_trust_on() && !thru ? qjs_aot_bundle_receivers(I->g, qpc, 2, cl, 8) : -1, ok = nr > 0 && nr <= RG_MAXT, u;
     for (u = 0; ok && u < nr; u++) {
       int w;
       if (cl[u].ntargets != 1 || cl[u].target == NULL || cl[u].escapes || !cl[u].one_shape || !rg_clctor(c, &cl[u])[0]) ok = 0;
@@ -4255,6 +4262,46 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
 #include "region_fn_bit.inc"
 #include "region_fn_native.inc"
 #include "region_fn_var.inc"
+/* Whether the read of `name` at `in` is an accessor read: the bundle resolves it to functions, and the profile did not see a data slot there. */
+static int rg_getter_site(const RInst *I, const Q2Insn *in, const char *name) {
+  const JSAotGenFunc *tg[2];
+  return rg_trust_on() && getenv("QJS_AOT_REGION_NOGETTER") == NULL && I->g != NULL && qjs_aot_bundle_targets(I->g, in->pc, tg, 2) >= 1 && !rg_prof_data_read(I, in, name);
+}
+/* Whether read `link` (QJS_AOT_PC_LINK1/2) of the chained read `in` is an accessor read. */
+static int rg_chain_getter(const RInst *I, const Q2Insn *in, const char *name, int link) {
+  const JSAotGenFunc *tg[2];
+  return rg_trust_on() && getenv("QJS_AOT_REGION_NOGETTER") == NULL && I->g != NULL && qjs_aot_bundle_targets(I->g, in->pc | link, tg, 2) >= 1 && !rg_prof_data_read(I, in, name);
+}
+/* Whether every getter the chain's first read may run only reads variables and private fields and returns: an exit at the second read resumes at the instruction and runs the getter again. */
+static int rg_getter_pure(const RInst *I, const Q2Insn *in) {
+  const JSAotGenFunc *tg[8];
+  int n = qjs_aot_bundle_targets(I->g, in->pc | QJS_AOT_PC_LINK1, tg, 8), t, k, ok = n >= 1;
+  for (t = 0; t < n && ok; t++) {
+    Q2Func q;
+    memset(&q, 0, sizeof(q));
+    if (q2_build(tg[t], &q) < 0 || !q.ok) { q2_free(&q); return 0; }
+    for (k = 0; k < q.ninsns && ok; k++)
+      switch (q.insns[k].rop) {
+        case ROP_load_this: case ROP_get_var_ref: case ROP_var_ref_check: case ROP_get_private: case ROP_move: case ROP_move_s: case ROP_move_xfer: case ROP_return: break;
+        default: ok = 0; if (getenv("QJS_AOT_REGION_WHY")) { char rn[48]; e_rop_name((uint16_t)q.insns[k].rop, rn, sizeof(rn)); fprintf(stderr, "why: getter %s has %s: not run again by an exit\n", tg[t]->name, rn); }
+      }
+    q2_free(&q);
+  }
+  return ok;
+}
+/* The accessor read `def = recv.name` of instruction `in`: a method call with no arguments (the same dispatch, expansion and exits; an exit resumes at this read). */
+static int rg_getter_read(RCtx *c, int ii, const Q2Insn *in, const char *name, Q2ValueId recv, Q2ValueId def, char (*rootcur)[40], const Q2Func *root) {
+  Q2Insn gs = *in;
+  char rv[48];
+  int r;
+  gs.rop = ROP_call_method; gs.nuse = 2; gs.use[0] = recv; gs.use[1] = recv;
+  gs.win_n = 0; gs.win_val = NULL; gs.ndef = 1; gs.def[0] = def;
+  snprintf(rv, sizeof(rv), "%sv%d", c->in[ii]->pfx, (int)def);
+  g_rg_getter = 1;
+  r = rg_call(c, ii, name, &gs, rootcur, root, in->pc, rv);
+  g_rg_getter = 0;
+  return r;
+}
 static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root) {
   RInst *I = c->in[ii];
   const Q2Func *fn = &I->q;
@@ -4681,6 +4728,13 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             int vf_ = -1, vk_ = rg_virt_at(c, I, -1, 1, nm, &vf_);
             if (vk_ >= 0) { char dd_[40]; rg_virt_dst(I, dv, dd_, sizeof(dd_)); rg_virt_get(c, o, vk_, vf_, dd_, I->self, rg_tyof(I, dv)); if (dv2 >= 0) fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self); break; }
           }
+          if (!lf0_ && dv2 >= 0 && rg_getter_site(I, in, nm)) {
+            /* `this.name` is an accessor: the getter is called on `this`, as for any read the bundle resolves to getters */
+            if (c->emit) fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, I->self);
+            rg_self_alias(c, I, dv2);
+            if (!rg_getter_read(c, ii, in, nm, in->def[1], in->def[0], rootcur, root)) return 0;
+            break;
+          }
           /* after a store a read may not exit (the exit would redo the store); a read of `this` in an instance a dispatch made has its position from the shape the
              dispatch chose (no lookup, nothing that can fail), and a trusted read is a constant offset */
           {
@@ -4741,7 +4795,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         case ROP_get_field_chain: case ROP_get_field_chain_own: {
           /* d0 = recv.a1 (a field), d1 = d0.a2 (a method read that the call right after uses) */
           char n1[40], n2[40];
-          int call_idx = -1, j, glob_ = 0, disp1_ = 0;
+          int call_idx = -1, j, glob_ = 0, disp1_ = 0, g1_, g2_;
           RDisp d1_, d2_;
           if (dv < 0 || dv2 < 0 || u0 < 0 || !rg_atom(in, n1, sizeof(n1))) return rg_fail(c, "pc %d: get_field_chain", in->pc);
           {
@@ -4750,7 +4804,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             for (a = 0; a < in->narg; a++) if (in->arg[a].kind == 'a' && seen++ == 1) qjs_aot_bundle_atom_name((uint32_t)in->arg[a].val, n2, sizeof(n2));
             if (!n2[0]) return rg_fail(c, "pc %d: get_field_chain second name", in->pc);
           }
-          if (rg_trust_on()) {
+          /* either read may be an accessor read; the first one's getter is then run again by an exit at the second, so it has to have no effect */
+          g1_ = rg_chain_getter(I, in, n1, QJS_AOT_PC_LINK1) && rg_getter_pure(I, in);
+          g2_ = rg_chain_getter(I, in, n2, QJS_AOT_PC_LINK2);
+          if (!g1_ && rg_trust_on()) {
             char pn_[4][40];
             int pnn_ = 0, q_;
             if (rg_cpath(fn, dv, pn_, &pnn_)) {
@@ -4760,7 +4817,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               glob_ = 1;
             }
           }
-          if (!glob_) {
+          if (!glob_ && !g1_) {
             /* `G.F.m(...)`: the first read is a global constant (a function the region reads from the facts' table), as in the plain get_field case */
             const Q2Insn *rd_ = (int32_t)u0 >= 0 && (int32_t)u0 < fn->nvalues && fn->values[u0].insn >= 0 ? &fn->insns[fn->values[u0].insn] : NULL;
             if (rd_ != NULL && rd_->rop == ROP_get_global && rg_trust_on() && !rg_is_thru_recv(fn, rg_base(fn, (Q2ValueId)dv))) {
@@ -4779,8 +4836,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               glob_ = 1;
             }
           }
-          if (!glob_ && rg_trust_on() && !rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_))) disp1_ = rg_disp_plan(c, I, in, n1, 0, 0, &d1_);   /* T13 */
+          if (!glob_ && !g1_ && rg_trust_on() && !rg_trust_field_n(I, in, 0, n1, tmp_, sizeof(tmp_))) disp1_ = rg_disp_plan(c, I, in, n1, 0, 0, &d1_);   /* T13 */
           if (glob_) {
+          } else if (g1_) {
+            g_rg_qpc = in->pc | QJS_AOT_PC_LINK1;
+            if (!rg_getter_read(c, ii, in, n1, in->use[0], in->def[0], rootcur, root)) return 0;
           } else if (disp1_) {
             char val_[40], dst_[40];
             snprintf(val_, sizeof(val_), "%sv%d", I->pfx, u0);
@@ -4818,7 +4878,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           call_idx = rg_find_call(fn, B, k, dv2);
           if (call_idx >= 0 && rg_cid_site(c, I, call_idx, n2)) { snprintf(I->mname[dv2], 40, "%s", n2); I->mpc[dv2] = in->pc; call_idx = -1; }   /* dispatched on the callee: the second read is made here */
           /* when a call follows, an exit before it resumes at this read, which needs its operand register as it was (the result may share the register) */
-          if (I->cur != NULL && call_idx < 0) {
+          if (I->cur != NULL && call_idx < 0 && !g2_) {
             int reg = fn->values[dv].reg;
             if (reg >= 0 && reg < 256) snprintf(I->cur[reg], 40, "%sv%u", I->pfx, (unsigned)dv);
           }
@@ -4827,7 +4887,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             /* a chain of two field reads: the second is an ordinary read on the first's result */
             char pc2_[4][40];
             int pcn2_ = 0;
-            if (rg_trust_on() && rg_cpath(fn, dv2, pc2_, &pcn2_)) {
+            if (g2_) {
+              g_rg_qpc = in->pc | QJS_AOT_PC_LINK2;
+              if (!rg_getter_read(c, ii, in, n2, in->def[0], in->def[1], rootcur, root)) return 0;
+            } else if (rg_trust_on() && rg_cpath(fn, dv2, pc2_, &pcn2_)) {
               int q2_ = rg_cp_add(c, pc2_, pcn2_);
               if (q2_ < 0) return rg_fail(c, "pc %d: too many constant paths", in->pc);
               if (c->emit) { char cpt_[64]; fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, rg_cp_text(c, q2_, cpt_, sizeof(cpt_)));  snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv2); rg_inv_add(c, tmp_); }
@@ -4881,24 +4944,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           char nm[40];
           int call_idx = -1, j;
           if (dv < 0 || u0 < 0 || !rg_atom(in, nm, sizeof(nm))) return rg_fail(c, "pc %d: get_field", in->pc);
-          if ((in->rop == ROP_get_field || in->rop == ROP_get_field_own) && rg_trust_on() && getenv("QJS_AOT_REGION_NOGETTER") == NULL && I->g != NULL) {
-            /* an accessor read the bundle resolves to getter functions: the getter is called with the receiver as `this`, as a method call with no arguments (the same dispatch, expansion and exits; the exit
-               resumes at this read) */
-            const JSAotGenFunc *tgx_[2];
-            if (qjs_aot_bundle_targets(I->g, in->pc, tgx_, 2) >= 1 && !rg_prof_data_read(I, in, nm)) {
-              Q2Insn gs_;
-              char rv_[48];
-              int r_;
-              gs_ = *in;
-              gs_.rop = ROP_call_method; gs_.nuse = 2; gs_.use[0] = in->use[0]; gs_.use[1] = in->use[0];
-              gs_.win_n = 0; gs_.win_val = NULL; gs_.ndef = 1; gs_.def[0] = in->def[0];
-              snprintf(rv_, sizeof(rv_), "%sv%d", I->pfx, (int)in->def[0]);
-              g_rg_getter = 1;
-              r_ = rg_call(c, ii, nm, &gs_, rootcur, root, in->pc, rv_);
-              g_rg_getter = 0;
-              if (!r_) return 0;
-              break;
-            }
+          if ((in->rop == ROP_get_field || in->rop == ROP_get_field_own) && rg_getter_site(I, in, nm)) {
+            /* an accessor read the bundle resolves to getter functions: the getter is called with the receiver as `this` */
+            if (!rg_getter_read(c, ii, in, nm, in->use[0], in->def[0], rootcur, root)) return 0;
+            break;
           }
           if (I->wrap && (in->rop == ROP_get_field2 || (I->wrap == 2 && in->rop == ROP_get_field))) { if (c->emit) fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the wrapper's `.apply` read: the forward proves it is the builtin */\n", I->pfx, dv); break; }
           if (c->emit && (in->rop == ROP_get_field || in->rop == ROP_get_field_own || in->rop == ROP_get_private)) {

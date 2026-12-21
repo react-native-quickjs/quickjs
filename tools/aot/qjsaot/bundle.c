@@ -2041,7 +2041,7 @@ static int literal_store_name(const BFn *F, int ii, Q2ValueId v) {
 /* one instruction */
 static int getter_model_on(void) { static int on = -1; if (on < 0) on = getenv("QJS_AOT_BUNDLE_NOGETTER") == NULL; return on; }
 /* The getters a read of `name` on `recv` may run: for each receiver site, the functions kept under `get:name` on its prototype chain are called with the receiver as `this`, and their result is the read's. */
-static void link_getters(const BInst *I, const Q2Insn *in, int recv, int dst, int inloop, const char *nm) {
+static void link_getters(const BInst *I, const Q2Insn *in, int recv, int dst, int inloop, const char *nm, int link) {
   char gn[48];
   int gname, s;
   BCall *cs = NULL;
@@ -2066,6 +2066,13 @@ static void link_getters(const BInst *I, const Q2Insn *in, int recv, int dst, in
           link_target(I, in, fs, 1, recv, 0, dst, inloop, cs);
           g_this_site = -1;
           if (R->collect) { rcv_add(I->fn, in->pc, recv, 0); rt_add(I->fn, in->pc, s, R->st[fs].fn); }
+          if (link && R->collect) {
+            /* a chained read: the same call recorded under this read's own key, so the two reads can be told apart */
+            BCall *cl = note_call(I->fn, in->pc | link, in->rop, inloop, nm);
+            link_target(I, in, fs, 1, recv, 0, dst, inloop, cl);
+            rcv_add(I->fn, in->pc | link, recv, 0);
+            rt_add(I->fn, in->pc | link, s, R->st[fs].fn);
+          }
         }
         break;
       }
@@ -2327,7 +2334,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (!g_x_nodst2 && (in->rop == ROP_get_field2 || in->rop == ROP_get_field2_own) && dst2 >= 0) nd_flow(dst2, recv);   /* the receiver copy a method call takes as its `this` */
       read_field(dst, recv, bn_name(nm), I->fn, in->pc);
-      if (in->rop == ROP_get_field || in->rop == ROP_get_field_own) link_getters(I, in, recv, dst, inloop, nm);
+      if (in->rop == ROP_get_field || in->rop == ROP_get_field_own) link_getters(I, in, recv, dst, inloop, nm, 0);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), recv);
       mark_flags(recv, SF_RECV);
       break;
@@ -2336,7 +2343,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       nd_flow(dst2, I->thisn);
       read_field(dst, I->thisn, bn_name(nm), I->fn, in->pc);
-      if (in->rop == ROP_get_this_field) link_getters(I, in, I->thisn, dst, inloop, nm);
+      if (in->rop == ROP_get_this_field) link_getters(I, in, I->thisn, dst, inloop, nm, 0);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), I->thisn);
       mark_flags(I->thisn, SF_RECV);
       break;
@@ -2346,7 +2353,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) { int fv_ = local_fwd(I, in, slot); nd_flow(dst2, fv_ >= 0 ? vnode(I, (Q2ValueId)fv_) : locnode(I, slot)); }   /* the object copy a method call takes as its `this` */
       read_field(dst, locnode(I, slot), bn_name(nm), I->fn, in->pc);
-      if (dst2 < 0) link_getters(I, in, locnode(I, slot), dst, inloop, nm);
+      if (dst2 < 0) link_getters(I, in, locnode(I, slot), dst, inloop, nm, 0);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), locnode(I, slot));
       mark_flags(locnode(I, slot), SF_RECV);
       break;
@@ -2355,7 +2362,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       if (!bn_atom(in, NULL, nm, sizeof(nm), 0)) { nd_cls(dst, K_UNK); nd_site(dst, 0); break; }
       if (dst2 >= 0) nd_flow(dst2, argnode(I, (int)in->arg[1].val));
       read_field(dst, argnode(I, (int)in->arg[1].val), bn_name(nm), I->fn, in->pc);
-      if (dst2 < 0) link_getters(I, in, argnode(I, (int)in->arg[1].val), dst, inloop, nm);
+      if (dst2 < 0) link_getters(I, in, argnode(I, (int)in->arg[1].val), dst, inloop, nm, 0);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(nm), argnode(I, (int)in->arg[1].val));
       break;
     }
@@ -2366,11 +2373,11 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         nd_cls(dst, K_UNK); nd_site(dst, 0); nd_cls(dst2, K_UNK); nd_site(dst2, 0); break;
       }
       read_field(dst, in->nuse >= 1 ? vnode(I, in->use[0]) : R->sink_node, bn_name(nm), I->fn, in->pc);
-      if (in->nuse >= 1) link_getters(I, in, vnode(I, in->use[0]), dst, inloop, nm);
+      if (in->nuse >= 1) link_getters(I, in, vnode(I, in->use[0]), dst, inloop, nm, QJS_AOT_PC_LINK1);
       if (R->collect && in->nuse >= 1) acc_add(I->fn, in->pc, 0, bn_name(nm), vnode(I, in->use[0]));
       mid = dst; /* the second read's receiver is the first read's destination (operand 5 is unused) */
       read_field(dst2, mid, bn_name(n2), I->fn, in->pc);
-      link_getters(I, in, mid, dst2, inloop, n2);
+      link_getters(I, in, mid, dst2, inloop, n2, QJS_AOT_PC_LINK2);
       if (R->collect) acc_add(I->fn, in->pc, 0, bn_name(n2), mid);
       break;
     }
