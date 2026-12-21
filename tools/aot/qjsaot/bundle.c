@@ -41,7 +41,7 @@ static void report_mshapes(FILE *f);
    running program must still guard (an assignment to `F.prototype` before the first
    construct of F), the report says so. Nothing here changes generated code. */
 
-enum { K_UNDEF = 1, K_NULL = 2, K_BOOL = 4, K_INT = 8, K_INTOV = 16, K_DBL = 32, K_NUM = 64, K_STR = 128, K_OBJ = 256, K_UNK = 512 };
+enum { K_UNDEF = 1, K_NULL = 2, K_BOOL = 4, K_INT = 8, K_INTOV = 16, K_DBL = 32, K_NUM = 64, K_STR = 128, K_OBJ = 256, K_UNK = QJS_AOT_KCLS_UNK };
 #define K_NUMERIC (K_INT | K_DBL | K_NUM | K_INTOV)
 
 #define BN_W 32

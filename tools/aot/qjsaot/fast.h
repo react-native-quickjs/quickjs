@@ -14,6 +14,8 @@ void qjs_aot_bundle_init(JSContext *ctx, const JSAotGenFunc *funcs, int n);
 int qjs_aot_bundle_report(const char *path);
 int qjs_aot_bundle_field(const JSAotGenFunc *g, int pc, int kind, int *slot, unsigned *cls, int *is_add);
 int qjs_aot_bundle_field_named(const JSAotGenFunc *g, int pc, int kind, const char *name, int *slot, unsigned *cls, int *is_add);
+/* the class bit of a value kind the analysis does not know (K_UNK of bundle.c) */
+#define QJS_AOT_KCLS_UNK 512u
 int qjs_aot_bundle_cls_plain(unsigned cls);
 int qjs_aot_bundle_cls_object(unsigned cls);
 int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap);

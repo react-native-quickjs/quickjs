@@ -1714,7 +1714,7 @@ static int rg_trust_field_n(const RInst *I, const Q2Insn *in, int write, const c
   }
   snprintf(buf, cap, "%du * QJS_AOT_SIZEOF_JSPROPERTY", ps_);
   g_rg_plain = 0;
-  g_rg_cls = 512u;
+  g_rg_cls = QJS_AOT_KCLS_UNK;
   g_rg_chk = 1; g_rg_chk_nc = 1; g_rg_chk_km = 0;
   g_rg_priv = 1; g_rg_priv_slot = ps_; g_rg_priv_wr = write;
   return 1;
