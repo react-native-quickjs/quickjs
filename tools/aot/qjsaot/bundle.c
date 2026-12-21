@@ -4557,7 +4557,31 @@ int qjs_aot_bundle_global_writes(const char *name) {
   if (g_gw == NULL && gw_build() != 0) return qjs_aot_bundle_global_writes_scan(name);
   { GwSlot *sl = gw_slot(name, 0); return sl ? sl->n : 0; }
 }
-/* 1 if closure variable `slot` of `g` resolves to a single-instance owner cell (no eval/with/arguments)
+static int blk_in_loop(const Q2Func *q, int target) {
+  int i, sp = 0, n = q->nblocks;
+  uint8_t *vis;
+  int *stk;
+  if (target < 0 || target >= n) return 1;
+  vis = calloc((size_t)n, 1);
+  stk = malloc((size_t)n * sizeof(int));
+  if (!vis || !stk) { free(vis); free(stk); return 1; }
+  for (i = 0; i < q->blocks[target].nsucc; i++) {
+    int s = q->blocks[target].succ_block[i];
+    if (s == target) { free(vis); free(stk); return 1; }
+    if (s >= 0 && s < n && !vis[s]) { vis[s] = 1; stk[sp++] = s; }
+  }
+  while (sp > 0) {
+    int b = stk[--sp];
+    for (i = 0; i < q->blocks[b].nsucc; i++) {
+      int s = q->blocks[b].succ_block[i];
+      if (s == target) { free(vis); free(stk); return 1; }
+      if (s >= 0 && s < n && !vis[s]) { vis[s] = 1; stk[sp++] = s; }
+    }
+  }
+  free(vis); free(stk);
+  return 0;
+}
+/* 1 if closure variable `slot` of `g` resolves to a single-chain owner cell (no eval/with/arguments)
    that is const or has at most one non-looping write across the owner and all closures in the bundle. */
 int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot) {
   int fn = -1, cfn = -1, isarg = -1, idx = -1, is_const = 0;
@@ -4574,7 +4598,17 @@ int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot) {
   }
   if (fn < 0) return 0;
   if (!vref_cell(fn, slot, 0, &cfn, &isarg, &idx)) return 0;
-  if (cfn < 0 || cfn >= g_bnfuncs || !g_bfn[cfn].ok || g_bfn[cfn].ncreat != 0) return 0;
+  if (cfn < 0 || cfn >= g_bnfuncs || !g_bfn[cfn].ok) return 0;
+  {
+    int cur = cfn, dep;
+    for (dep = 0; dep < 6; dep++) {
+      if (g_bfn[cur].ncreat == 0) break;
+      if (g_bfn[cur].ncreat != 1) return 0;
+      cur = g_bfn[cur].creat[0];
+      if (cur < 0 || cur >= g_bnfuncs || !g_bfn[cur].ok) return 0;
+    }
+    if (dep == 6) return 0;
+  }
   {
     const Q2Func *cq = &g_bfn[cfn].q;
     for (k = 0; k < cq->ninsns; k++) {
@@ -4615,7 +4649,7 @@ int qjs_aot_bundle_closure_immutable(const JSAotGenFunc *g, int slot) {
         }
       }
     }
-    if (!is_const && writes == 1 && write_block != 0) return 0;
+    if (!is_const && writes == 1 && blk_in_loop(cq, write_block)) return 0;
   }
   for (i = 0; i < g_bnfuncs; i++) {
     if (!g_bfn[i].ok) continue;

@@ -135,19 +135,22 @@
             /* For bindings never written via var_ref in the bundle (const or module-init bindings), keep the pinned JSObject* and skip q2_vref_get after the first read.
                Otherwise cache the last object seen at this site via q2_fh_hold to skip rg_own_dup, the owned list slot, and rg_own_free. */
             if (qjs_aot_bundle_closure_immutable(I->g, slot_) && getenv("QJS_AOT_REGION_NOVRCONST") == NULL) {
-              fprintf(o, "        { static JSObject *vc_;\n"
-                         "          if (__builtin_expect(vc_ != NULL, 1)) {\n"
+              fprintf(o, "        { static JSObject *vc_, *vc_co_;\n"
+                         "          JSObject *co_ = ");
+              rg_cellfn(o, I, is_root);
+              fprintf(o, ";\n"
+                         "          if (__builtin_expect(co_ == vc_co_ && vc_ != NULL, 1)) {\n"
                          "            %sv%d = JS_MKPTR(JS_TAG_OBJECT, vc_);\n"
                          "          } else {\n"
-                         "            JSValue t_ = q2_vref_get(", I->pfx, dv);
-              rg_cellfn(o, I, is_root);
-              fprintf(o, ", %d);\n"
+                         "            JSValue t_ = q2_vref_get(co_, %d);\n"
                          "            if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED || rgon_ >= RG_OWNCAP, 0)) goto %s;\n"
                          "            %sv%d = t_;\n"
                          "            rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, t_);\n"
-                         "            if (JS_VALUE_GET_TAG(t_) == JS_TAG_OBJECT)\n"
+                         "            if (JS_VALUE_GET_TAG(t_) == JS_TAG_OBJECT) {\n"
                          "              vc_ = q2_fh_hold(ctx, t_, &vc_);\n"
-                         "          } }\n", slot_, xl, I->pfx, dv);
+                         "              vc_co_ = q2_fh_hold(ctx, JS_MKPTR(JS_TAG_OBJECT, co_), &vc_co_);\n"
+                         "            }\n"
+                         "          } }\n", I->pfx, dv, slot_, xl, I->pfx, dv);
             } else if (rg_fc_fixed(I, is_root)) {
               fprintf(o, "        { static JSObject *vc_; static void *vr_;\n"
                          "          JSObject *co_ = ");
