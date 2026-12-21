@@ -5554,10 +5554,16 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                  a property array that has to grow is the engine's to grow, and the add leaves the region */
               /* the room the engine's shape reaches (rg_stack_room) is passed as a constant: the allocation's fill is then unrolled (another room takes the general form) */
               char kr_[24] = "";
-              if (getenv("QJS_AOT_NOINLALLOC") == NULL && getenv("QJS_AOT_REGION_NOKROOM") == NULL) snprintf(kr_, sizeof kr_, ", %uu", rg_stack_room(K));
+              unsigned ccap_ = rg_cons_cap(K), kroom_ = rg_stack_room(K);
+              if (ccap_ > kroom_ && ccap_ <= 31u) {
+                unsigned r_ = kroom_ ? kroom_ : 2u;
+                while (r_ < ccap_) r_ *= 2u;
+                if (r_ <= 31u) kroom_ = r_;
+              }
+              if (getenv("QJS_AOT_NOINLALLOC") == NULL && getenv("QJS_AOT_REGION_NOKROOM") == NULL) snprintf(kr_, sizeof kr_, ", %uu", kroom_);
               fprintf(o, "        { JSValue t_ = %s(ctx, rgc_s_%s_%d, %du%s);\n"
                          "          if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n",
-                      getenv("QJS_AOT_NOINLALLOC") != NULL ? "qjs_aot_new_from_shape_cap" : kr_[0] ? "q2_new_from_shape_k" : "q2_new_from_shape_cap", c->hex, ki, rg_cons_cap(K), kr_, xl, rel_, ki);
+                      getenv("QJS_AOT_NOINLALLOC") != NULL ? "qjs_aot_new_from_shape_cap" : kr_[0] ? "q2_new_from_shape_k" : "q2_new_from_shape_cap", c->hex, ki, ccap_, kr_, xl, rel_, ki);
             }
             else if (c->emit) {
               fprintf(o, "        { JSValue t_; int rc_ = qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(rgc_f_%s_%d), &t_, %du);\n"
