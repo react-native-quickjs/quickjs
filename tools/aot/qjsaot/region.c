@@ -153,9 +153,16 @@ int region_layout_for(char (*names)[40], int nn);
 typedef struct RCls { int site; char ctor[48]; int nn; char names[32][40]; int need_layout, nolay; int nsh; QjsAotClassShapes ms; } RCls;
 /* The inline slots a constructed object is given: its construction-walk fields and the fields its class gains after (the profile's late adds), 0 when there are none. A size hint for the allocation. */
 static unsigned rg_cons_cap(const RCons *K) {
+  extern int qjs_aot_prof_ctor_max_props(const uint8_t dg[16]);
   char late[24][40];
-  int nl;
+  int nl, pm;
   if (getenv("QJS_AOT_REGION_NOCAP") != NULL) return 0;
+  pm = (K->tg != NULL && getenv("QJS_AOT_NOSLACK") == NULL) ? qjs_aot_prof_ctor_max_props(K->tg->digest) : 0;
+  if (pm > K->nn) {
+    int cap_lim = getenv("QJS_AOT_SLACKMAX") ? atoi(getenv("QJS_AOT_SLACKMAX")) : 31;
+    if (pm > cap_lim) pm = cap_lim;
+    if (pm > K->nn) return (unsigned)pm;
+  }
   nl = K->site > 0 ? qjs_aot_bundle_class_late_names(K->site, late, 24) : qjs_aot_bundle_late_count_by_fields((char (*)[40])K->names, K->nn);
   return nl > 0 ? (unsigned)(K->nn + nl) : 0u;
 }

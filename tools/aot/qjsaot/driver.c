@@ -424,7 +424,40 @@ typedef struct {
      predicates only (a site with an `S` record carries them in its ProfSite). */
   struct ProfAOnly { int site; unsigned long long own, add, oth; } *aonly;
   int naonly, capaonly;
+  uint64_t ctor_sh;
 } ProfEntry;
+typedef struct ProfXfr { uint64_t from, to; int slot; uint64_t hits; } ProfXfr;
+static ProfXfr *g_prof_xfr;
+static int g_prof_nxfr, g_prof_capxfr;
+static void prof_add_xfr(ProfEntry *e, const char *s) {
+  const char *p = s;
+  while ((p = strstr(p, " x")) != NULL) {
+    unsigned long long fr = 0, to = 0, hits = 0;
+    int sl = -1;
+    const char *eq;
+    p += 2;
+    if (*p < '0' || *p > '9') continue;
+    eq = p;
+    while (*eq >= '0' && *eq <= '9') eq++;
+    if (*eq != '=') continue;
+    if (sscanf(eq + 1, "%llu:%llu:%d:%llu", &fr, &to, &sl, &hits) == 4 && sl >= 0) {
+      if (sl == 0 && e->ctor_sh == 0 && fr != 0) e->ctor_sh = fr;
+      if (g_prof_nxfr == g_prof_capxfr) {
+        int nc = g_prof_capxfr ? g_prof_capxfr * 2 : 256;
+        ProfXfr *nx = realloc(g_prof_xfr, sizeof(*nx) * (size_t)nc);
+        if (!nx) return;
+        g_prof_xfr = nx;
+        g_prof_capxfr = nc;
+      }
+      g_prof_xfr[g_prof_nxfr].from = fr;
+      g_prof_xfr[g_prof_nxfr].to = to;
+      g_prof_xfr[g_prof_nxfr].slot = sl;
+      g_prof_xfr[g_prof_nxfr].hits = hits;
+      g_prof_nxfr++;
+    }
+    p = eq + 1;
+  }
+}
 
 /* The parsed profile (for call-site specialisation) and the current function's
    entry, set by emit_func; `g_site_next` hands out one AOT site id per emitted
@@ -1385,6 +1418,7 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
       if (p && po && pa && pt && getenv("QJS_AOT_NOAREC") == NULL) {
         int site = (int)strtol(p + 5, NULL, 10), j;
         ProfSite *ps = NULL;
+        prof_add_xfr(e, line + 2);
         j = pidx_find((int)(e - arr), 5, site);
         if (j >= 0) ps = &e->sites[j];
         if (!ps) {
@@ -3108,6 +3142,38 @@ int qjs_aot_prof_site_proto(const uint8_t dg[16], int site) {
 
 /* A read site whose recorded shapes (two or more, or a saturated set) all put the atom at one slot, and whose fills installed own slots:
    the slot, for a read by position. 0 when the profile says otherwise or says nothing. QJS_AOT_NO_ATOMSLOT=1 turns it off. */
+int qjs_aot_prof_ctor_max_props(const uint8_t dg[16]) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  uint64_t q[512], slot_hits[32], root_hits = 0;
+  int qh = 0, qt = 0, i, k, max_slot = -1;
+  const char *mp = getenv("QJS_AOT_SLACKPCT");
+  int min_pct = mp ? atoi(mp) : 5;
+  if (!e || e->ctor_sh == 0 || g_prof_nxfr == 0) return 0;
+  memset(slot_hits, 0, sizeof(slot_hits));
+  q[qt++] = e->ctor_sh;
+  while (qh < qt) {
+    uint64_t u = q[qh++];
+    for (i = 0; i < g_prof_nxfr; i++) {
+      if (g_prof_xfr[i].from != u) continue;
+      if (g_prof_xfr[i].slot == 0 && u == e->ctor_sh) root_hits += g_prof_xfr[i].hits;
+      if (g_prof_xfr[i].slot >= 0 && g_prof_xfr[i].slot < 31)
+        slot_hits[g_prof_xfr[i].slot] += g_prof_xfr[i].hits;
+      if (g_prof_xfr[i].to != 0 && qt < 512) {
+        int seen = 0;
+        for (k = 0; k < qt; k++) if (q[k] == g_prof_xfr[i].to) { seen = 1; break; }
+        if (!seen) q[qt++] = g_prof_xfr[i].to;
+      }
+    }
+  }
+  for (i = 0; i < 31; i++) {
+    if (slot_hits[i] == 0) continue;
+    if (root_hits == 0 || min_pct <= 0 || slot_hits[i] * 100u >= root_hits * (uint64_t)min_pct)
+      max_slot = i;
+  }
+  if (max_slot < 0) return 0;
+  return max_slot + 1 > 31 ? 31 : max_slot + 1;
+}
+
 int qjs_aot_prof_site_atom_slot(const uint8_t dg[16], int site, int *slot) {
   const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
   int i, k;
@@ -8592,7 +8658,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    unsigned char *p;\n"
         "    unsigned i;\n"
         "#ifdef Q2_REGION_YOUNG\n"
-        "    p = q2_yalloc(ctx, sh, kr);\n"
+        "    p = kr <= 4u ? q2_yalloc(ctx, sh, kr) : 0;\n"
         "    if (__builtin_expect(p == 0, 0))\n"
         "#endif\n"
         "    p = q2_alloc_plain(ctx, sh, kr);\n"
