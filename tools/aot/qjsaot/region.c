@@ -2437,6 +2437,13 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
     if (d->nuse < 1 || !rg_cpath(fn, (int)d->use[0], out, n) || *n >= 4) return 0;
     return rg_atom(d, out[(*n)++], 40);
   }
+  if (d->rop == ROP_get_private && d->nuse >= 3) {
+    /* a static private field (uses: d, obj, key) the bundle sees no store to: a link like a public one, named by its `#name` */
+    char pn_[40];
+    if (!qjs_aot_bundle_private_name(fn->g, d->pc, pn_, sizeof(pn_)) || qjs_aot_bundle_private_written(pn_) || !rg_cpath(fn, (int)d->use[1], out, n) || *n >= 4) return 0;
+    snprintf(out[(*n)++], 40, "%s", pn_);
+    return 1;
+  }
   if ((d->rop == ROP_get_field_chain || d->rop == ROP_get_field_chain_own) && d->nuse >= 1 && d->ndef >= 2) {
     if (!rg_cpath(fn, (int)d->use[0], out, n) || *n >= 4) return 0;
     if (!rg_atom_n(d, 0, out[(*n)++], 40)) return 0;
@@ -2696,8 +2703,11 @@ static int rg_field_init_vals(const RInst *I, const Q2Insn *in, RFInit *fi) {
                 if (d0_ < 0) { ok = 0; break; }
                 if (q.insns[d0_].rop == ROP_get_global) { fi->cslot[k] = -1; break; }
                 if (q.insns[d0_].rop == ROP_get_var_ref) { fi->cslot[k] = q.insns[d0_].narg >= 2 ? (int)q.insns[d0_].arg[1].val : -1; if (fi->cslot[k] < 0) ok = 0; break; }
-                if (q.insns[d0_].nuse < 1) { ok = 0; break; }
-                b0_ = rg_base(&q, q.insns[d0_].use[0]);
+                {
+                  int ou_ = q.insns[d0_].rop == ROP_get_private ? 1 : 0;   /* the object operand of the link */
+                  if (q.insns[d0_].nuse <= ou_) { ok = 0; break; }
+                  b0_ = rg_base(&q, q.insns[d0_].use[ou_]);
+                }
               }
             }
             fi->npath[k] = pn_;
@@ -2726,7 +2736,7 @@ static int rg_field_init_vals(const RInst *I, const Q2Insn *in, RFInit *fi) {
         break;
       }
       case ROP_load_undefined: case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const:
-      case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own:
+      case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own: case ROP_get_private:
         /* a constant, or a link of a constant path, is only a defined field's value (checked at the define and below) */
         break;
       case ROP_get_var_ref: case ROP_load_this: case ROP_return_undefined: case ROP_move: case ROP_move_s: case ROP_local_uninit: case ROP_special_object: case ROP_branch_s: case ROP_var_ref_check: break;
@@ -2746,7 +2756,7 @@ static int rg_field_init_vals(const RInst *I, const Q2Insn *in, RFInit *fi) {
         case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const:
           if (!((x->rop == ROP_define_field && u == 1) || (x->rop == ROP_define_private && u == 3)) && x->rop != ROP_move && x->rop != ROP_move_s) ok = 0;
           break;
-        case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own:
+        case ROP_get_global: case ROP_get_field: case ROP_get_field_own: case ROP_get_field2: case ROP_get_field2_own: case ROP_get_private:
           /* a link feeds the next link or the definition (a field read's value is never a call's callee or an operand of anything else here) */
           if (!((x->rop == ROP_define_field && u == 1) || (x->rop == ROP_define_private && u == 3)) && !((x->rop == ROP_get_field || x->rop == ROP_get_field_own || x->rop == ROP_get_field2 || x->rop == ROP_get_field2_own) && u == 0) &&
               x->rop != ROP_move && x->rop != ROP_move_s) ok = 0;
@@ -6184,12 +6194,17 @@ static void rg_emit_init(RCtx *c) {
   /* init failures and the entries the fallback (the speculative body, aot_fs_) served instead of the region; QJS_AOT_STATS=1 prints them at exit */
   fprintf(o, "static uint32_t rg_ifail_%s, rg_byp_%s;\nstatic JSValue aot_fs_%s(JSContext *, JSRegRun *, JSValue *, uint32_t);\n", h, h, h);
   fprintf(o, "static void __attribute__((destructor)) rg_ifail_print_%s(void) { if (getenv(\"QJS_AOT_STATS\") != NULL && (rg_ifail_%s || rg_byp_%s)) fprintf(stderr, \"aot region %s init-failures=%%u tries=%%u initialised=%%u bypassed-entries=%%u\\n\", rg_ifail_%s, (unsigned)rg_itry_%s, (unsigned)rg_ini_%s, rg_byp_%s); }\n", h, h, h, h, h, h, h, h);
+  /* the atom of property `name` of obj (a new reference); a `#name` is the one private field of that name obj has, 0 when none or several */
+  fprintf(o, "static JSAtom rg_pa_%s(JSContext *ctx, JSValue obj, const char *name)\n{\n  JSPropertyEnum *t; uint32_t n, i; JSAtom a = 0; int m = 0;\n", h);
+  fprintf(o, "  if (name[0] != '#') return JS_NewAtom(ctx, name);\n  if (JS_GetOwnPropertyNames(ctx, &t, &n, obj, JS_GPN_PRIVATE_MASK) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n");
+  fprintf(o, "  for (i = 0; i < n; i++) { const char *s = JS_AtomToCString(ctx, t[i].atom); if (s != NULL && strcmp(s, name) == 0) { if (++m == 1) a = JS_DupAtom(ctx, t[i].atom); } JS_FreeCString(ctx, s); }\n");
+  fprintf(o, "  JS_FreePropertyEnum(ctx, t, n);\n  if (m != 1) { JS_FreeAtom(ctx, a); return 0; }\n  return a;\n}\n");
   /* an own plain data property, no code run */
   fprintf(o, "static int rg_dat_%s(JSContext *ctx, JSValue obj, const char *name, JSValue *out)\n{\n  JSPropertyDescriptor d; JSAtom a; int r;\n", h);
-  fprintf(o, "  if (!JS_IsObject(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = JS_NewAtom(ctx, name); r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n");
+  fprintf(o, "  if (!JS_IsObject(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n", h);
   fprintf(o, "  JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter);\n  if ((d.flags & JS_PROP_GETSET) || JS_VALUE_GET_TAG(d.value) == JS_TAG_UNINITIALIZED) { JS_FreeValue(ctx, d.value); return 0; }   /* a binding in its temporal dead zone: the init fails, the generic body raises the ReferenceError */\n  *out = d.value;\n  return 1;\n}\n");
   /* a fact that obj.name stays val */
-  fprintf(o, "static int rg_kx_%s(JSContext *ctx, JSValue obj, const char *name, JSValue val)\n{\n  JSAtom a; JSAotFact *k_;\n  obj = qjs_aot_global_holder(ctx, obj, name);\n  a = JS_NewAtom(ctx, name); k_ = qjs_aot_fact_new(ctx, obj, JS_UNDEFINED, 0, &a, 0);\n", h);
+  fprintf(o, "static int rg_kx_%s(JSContext *ctx, JSValue obj, const char *name, JSValue val)\n{\n  JSAtom a; JSAotFact *k_;\n  obj = qjs_aot_global_holder(ctx, obj, name);\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; k_ = qjs_aot_fact_new(ctx, obj, JS_UNDEFINED, 0, &a, 0);\n", h, h);
   /* a fact that expects the value of a global binding must hear about direct writes of that binding (compiled and interpreted global stores): the atom goes on the watch list */
   fprintf(o, "  int ok = k_ != NULL && qjs_aot_fact_expect(ctx, k_, a, val) == 0 && qjs_aot_fact_validate(ctx, k_) == 1%s;\n  if (ok) qjs_aot_fact_depend64(k_, &rg_fw_%s, 1);\n  JS_FreeAtom(ctx, a);\n  return ok;\n}\n",
           getenv("QJS_AOT_REGION_NOGWATCH") != NULL ? "" :

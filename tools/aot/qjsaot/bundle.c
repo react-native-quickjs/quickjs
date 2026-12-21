@@ -208,7 +208,7 @@ typedef struct BRun {
 static BRun *R;
 static void bn_run_ix_reset(void);
 static void ev_add(int inst, int pc, int blk, int site, int name, int callee, const struct BSet *this_set);
-static void privtab_set(const JSAotGenFunc *g, int pc, int name);
+static void privtab_set(const JSAotGenFunc *g, int pc, int name, int put);
 static int g_cur_inst = -1;
 static int g_dbg_events;
 static void cls_str_fwd(unsigned c, char *out, size_t n);
@@ -2722,7 +2722,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         if (cnt_ == 1 && R->st[only_].kind == SK_OBJ && R->st[only_].label[0] == '#' && R->st[only_].owner == -1) pname = bn_name(R->st[only_].label);
       }
       if (R->collect && R->pts && getenv("QJS_AOT_BUNDLE_PRIVDBG") != NULL) { char sl_[200] = "-"; set_str_fwd(R, &R->nd[keyn].pts, sl_, sizeof(sl_), 4); fprintf(stderr, "priv: %s pc %d rop %d key cls=%u [%s] -> %s\n", fn_name(I->fn), in->pc, (int)in->rop, R->nd[keyn].cls, sl_, g_bn_names[pname]); }
-      if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, pname);
+      if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, pname, put);
       if (get) read_field(dst, recv, pname, I->fn, in->pc);
       else {
         write_field(recv, pname, valn, I->fn, in->pc, blk);
@@ -2742,7 +2742,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
         int recv = vnode(I, in->use[0]), bname;
         snprintf(bn_, sizeof(bn_), "#<brand:%d:%d>", I->fn, in->pc);
         bname = bn_name(bn_);
-        if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, bname);
+        if (R->pts) privtab_set(g_bfn[I->fn].g, in->pc, bname, 0);
         write_field(recv, bname, R->undef_node, I->fn, in->pc, blk);
         if (R->collect) WF->wn[bname >> 6] |= 1ull << (bname & 63);
         mark_flags(recv, SF_RECV);
@@ -4333,12 +4333,20 @@ int qjs_aot_bundle_cls_object(unsigned cls) { return cls == K_OBJ; }
 
 /* The name of an atom, for the generated text. */
 /* the field a private-name instruction reads or writes, by the private name's description (the last run's) */
-static struct { const JSAotGenFunc *g; int pc, name; } g_privtab[8192];
+static struct { const JSAotGenFunc *g; int pc, name, put; } g_privtab[8192];
 static int g_nprivtab;
-static void privtab_set(const JSAotGenFunc *g, int pc, int name) {
+static void privtab_set(const JSAotGenFunc *g, int pc, int name, int put) {
   int i;
-  for (i = 0; i < g_nprivtab; i++) if (g_privtab[i].g == g && g_privtab[i].pc == pc) { g_privtab[i].name = name; return; }
-  if (g_nprivtab < 8192) { g_privtab[g_nprivtab].g = g; g_privtab[g_nprivtab].pc = pc; g_privtab[g_nprivtab].name = name; g_nprivtab++; }
+  for (i = 0; i < g_nprivtab; i++) if (g_privtab[i].g == g && g_privtab[i].pc == pc) { g_privtab[i].name = name; g_privtab[i].put = put; return; }
+  if (g_nprivtab < 8192) { g_privtab[g_nprivtab].g = g; g_privtab[g_nprivtab].pc = pc; g_privtab[g_nprivtab].name = name; g_privtab[g_nprivtab].put = put; g_nprivtab++; }
+}
+/* Whether the bundle has a `obj.#name = v` that may store to a private field called `name` (a store whose name is not known counts, as does a full table). */
+int qjs_aot_bundle_private_written(const char *name) {
+  int i;
+  if (g_nprivtab >= 8192) return 1;
+  for (i = 0; i < g_nprivtab; i++)
+    if (g_privtab[i].put && (strcmp(g_bn_names[g_privtab[i].name], name) == 0 || strcmp(g_bn_names[g_privtab[i].name], "#private") == 0)) return 1;
+  return 0;
 }
 int qjs_aot_bundle_private_name(const JSAotGenFunc *g, int pc, char *out, size_t cap) {
   int i;
