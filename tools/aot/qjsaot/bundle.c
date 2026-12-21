@@ -3817,6 +3817,21 @@ static int bundle_prepare(void) {
     for (k = 0; k < g_bfn[i].q.ninsns; k++) {
       const Q2Insn *in = &g_bfn[i].q.insns[k];
       int a, ch;
+      if (in->rop == ROP_define_class || in->rop == ROP_define_class_computed) {
+        /* a class's constructor is the function template staged next to its heritage: the define_class creates it, as a make_closure creates its child */
+        const Q2Func *q_ = &g_bfn[i].q;
+        int vv_ = in->win_n >= 2 && in->win_val != NULL ? (int)in->win_val[1] : -1, hop_;
+        for (hop_ = 0; hop_ < 4 && vv_ >= 0 && vv_ < q_->nvalues && q_->values[vv_].insn >= 0; hop_++) {
+          const Q2Insn *d_ = &q_->insns[q_->values[vv_].insn];
+          if (d_->rop == ROP_load_const) {
+            for (a = 0; a < d_->narg; a++)
+              if (d_->arg[a].kind == 'c') { if ((ch = fn_of_closure(g_bfn[i].g, (int)d_->arg[a].val)) >= 0) g_made[ch] = 1; break; }
+            break;
+          }
+          if ((d_->rop == ROP_move || d_->rop == ROP_move_xfer || d_->rop == ROP_move_s) && d_->nuse > 0) vv_ = (int)d_->use[0]; else break;
+        }
+        continue;
+      }
       if (in->rop != ROP_make_closure) continue;
       for (a = 0; a < in->narg && in->arg[a].kind != 'c'; a++) {}
       if (a < in->narg && (ch = fn_of_closure(g_bfn[i].g, (int)in->arg[a].val)) >= 0) g_made[ch] = 1;
