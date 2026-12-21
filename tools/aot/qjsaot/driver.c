@@ -9490,7 +9490,11 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      if (JS_VALUE_GET_TAG(t->v[k]) == JS_TAG_UNINITIALIZED) return 0;\n"
         "      *out = t->v[k]; *ent = t->e[k]; return 1;\n"
         "    }\n"
-        "  return q2_lmt_fill(ctx, t, sh, atom, out, ent);\n"
+        "  {\n"
+        "    JSValue ov_; const void *ev_;\n"
+        "    if (q2_lmt_fill(ctx, t, sh, atom, &ov_, &ev_)) { *out = ov_; *ent = ev_; return 1; }\n"
+        "    return 0;\n"
+        "  }\n"
         "}\n");
     /* A named read of a name plain objects of the site's shapes do not have (`config.key` on a config without one, `v.length ===
        undefined` on an object): the shapes for which qjs_aot_shape_absent said the name is on neither the object nor its prototype
