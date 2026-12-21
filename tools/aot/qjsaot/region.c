@@ -1821,47 +1821,51 @@ static int rg_base(const Q2Func *fn, Q2ValueId v) {
   return (int)v;
 }
 
-static int rg_val_is_bool(const Q2Func *fn, int v) {
+static int rg_val_prop_d(const Q2Func *fn, int v, int nonref, int depth) {
   int bv = rg_base(fn, (Q2ValueId)v), di;
   const Q2Insn *d;
   if (bv < 0 || bv >= fn->nvalues) return 0;
   di = fn->values[bv].insn;
-  if (di < 0 || di >= fn->ninsns) return 0;
-  d = &fn->insns[di];
-  switch (d->rop) {
-    case ROP_load_true: case ROP_load_false:
-    case ROP_not: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte:
-    case ROP_eq: case ROP_neq: case ROP_strict_eq: case ROP_strict_neq:
-      return 1;
-    case ROP_unary:
-      return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
-             d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
-    default:
-      return 0;
+  if (di >= 0 && di < fn->ninsns) {
+    d = &fn->insns[di];
+    switch (d->rop) {
+      case ROP_load_true: case ROP_load_false:
+      case ROP_not: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte:
+      case ROP_eq: case ROP_neq: case ROP_strict_eq: case ROP_strict_neq:
+        return 1;
+      case ROP_load_undefined: case ROP_load_null:
+      case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32:
+        return nonref;
+      case ROP_unary:
+        return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
+               d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
+      default:
+        return 0;
+    }
   }
+  /* Follow a block parameter back through its incoming edge arguments. */
+  if (depth < 3 && fn->values[bv].block >= 0 && fn->values[bv].block < fn->nblocks) {
+    const Q2Block *B = &fn->blocks[fn->values[bv].block];
+    int p, pi = -1, k, seen = 0;
+    for (p = 0; p < B->nparams; p++) if ((int)B->param_val[p] == bv) { pi = p; break; }
+    if (pi < 0 || B->npreds <= 0) return 0;
+    for (k = 0; k < B->npreds; k++) {
+      const Q2Block *P = &fn->blocks[B->preds[k]];
+      int e;
+      for (e = 0; e < P->nsucc; e++) {
+        if (P->succ_block[e] != fn->values[bv].block) continue;
+        if (P->edge_arg == NULL || P->edge_arg[e] == NULL || pi >= P->nedge_args[e]) return 0;
+        if (!rg_val_prop_d(fn, (int)P->edge_arg[e][pi], nonref, depth + 1)) return 0;
+        seen = 1;
+      }
+    }
+    return seen;
+  }
+  return 0;
 }
 
-static int rg_val_is_nonref(const Q2Func *fn, int v) {
-  int bv = rg_base(fn, (Q2ValueId)v), di;
-  const Q2Insn *d;
-  if (bv < 0 || bv >= fn->nvalues) return 0;
-  di = fn->values[bv].insn;
-  if (di < 0 || di >= fn->ninsns) return 0;
-  d = &fn->insns[di];
-  switch (d->rop) {
-    case ROP_load_undefined: case ROP_load_null:
-    case ROP_load_true: case ROP_load_false:
-    case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32:
-    case ROP_not: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte:
-    case ROP_eq: case ROP_neq: case ROP_strict_eq: case ROP_strict_neq:
-      return 1;
-    case ROP_unary:
-      return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
-             d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
-    default:
-      return 0;
-  }
-}
+static int rg_val_is_bool(const Q2Func *fn, int v) { return rg_val_prop_d(fn, v, 0, 0); }
+static int rg_val_is_nonref(const Q2Func *fn, int v) { return rg_val_prop_d(fn, v, 1, 0); }
 
 /* TRUST: a read of `.name` whose receiver classes hold it at different slots (u.strength over the constraint classes): the receiver's shape is compared with
    the class shapes bound at init and the slot is that class's; a receiver of no listed class leaves. Returns 0 when the receivers are not all classes of the
