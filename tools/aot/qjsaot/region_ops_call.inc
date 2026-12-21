@@ -1,5 +1,6 @@
 /* region.c fragment, included inside the emit switch of region_emit1: call and call_method. */
-        case ROP_call: {
+        case ROP_call:
+        rg_plain_call: {
           /* TRUST: a plain call `f(args)` of a function value (a global read each time): out of line, as an out-of-line method call (the values the
              frames still use are held, the result is held, the word is tested after it) with `this` undefined */
           char xo[32];
@@ -35,7 +36,7 @@
                function whose code is that function's compiled code) */
             int idg_ = !cpok_ && vbc_ == NULL && rg_trust_on() && rg_prof_on() && getenv("QJS_AOT_REGION_NOIDCALL") == NULL;
             if (idg_) { pn_ = 1; snprintf(pg_[0], sizeof(pg_[0]), "%s", npt_ == 1 && ptg_[0] != NULL && ptg_[0]->name[0] ? ptg_[0]->name : "<fn>"); }
-            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && (cpok_ || idg_) && pn_ >= 1 && pn_ <= 4 &&
+            if (mthis_ == NULL && getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && (cpok_ || idg_) && pn_ >= 1 && pn_ <= 4 &&
                 ptg_[0]->func_kind == 0 && ((ptg_[0]->light_var_count == 0 && ptg_[0]->ctl_count == 0) || (ptg_[0]->ctl_count >= 1 && ptg_[0]->ctl_count <= 2 && ptg_[0]->light_var_count <= 16 && ptg_[0]->var_count <= 16 && ptg_[0]->reg_count + ptg_[0]->var_count + ptg_[0]->arg_count <= 250 && getenv("QJS_AOT_REGION_NOTRYINL") == NULL)) && I->depth < 12) {
               inl_ = 1;
               for (a_ = ii; a_ >= 0 && inl_; a_ = c->in[a_]->par) { if (c->in[a_]->g == ptg_[0]) inl_ = 0; if (a_ == 0) break; }
@@ -143,10 +144,10 @@
               char csln_[48] = "";
               int cs_ = qjs_aot_cs_site(c->hex, in->pc, phx_);
               if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
-              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = q2_call_entry(%sv%d, (const void *)aot_f_%s) ? aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%sv%d), JS_UNDEFINED, av_, %d) : JS_Call(ctx, %sv%d, JS_UNDEFINED, %d, av_);\n#else\n",
-                      phx_, csln_, I->pfx, u0, phx_, phx_, I->pfx, u0, in->win_n, I->pfx, u0, in->win_n);
+              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = q2_call_entry(%sv%d, (const void *)aot_f_%s) ? aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(%sv%d), %s, av_, %d) : JS_Call(ctx, %sv%d, %s, %d, av_);\n#else\n",
+                      phx_, csln_, I->pfx, u0, phx_, phx_, I->pfx, u0, mthis_ != NULL ? mthis_ : "JS_UNDEFINED", in->win_n, I->pfx, u0, mthis_ != NULL ? mthis_ : "JS_UNDEFINED", in->win_n);
             }
-            fprintf(o, "        { JSValue r_ = JS_Call(ctx, %sv%d, JS_UNDEFINED, %d, av_);\n", I->pfx, u0, in->win_n);
+            fprintf(o, "        { JSValue r_ = JS_Call(ctx, %sv%d, %s, %d, av_);\n", I->pfx, u0, mthis_ != NULL ? mthis_ : "JS_UNDEFINED", in->win_n);
             if (phx_[0]) fprintf(o, "#endif\n");
             rg_emit_uncap(c, ii, o);
             fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n");
@@ -229,6 +230,15 @@
           if (callee < 0 || u1 < 0 || in->ndef < 1) return rg_fail(c, "pc %d: a call of a shape the region does not know", in->pc);
           /* a call the profile never made (a class constructor's call of its field initialiser, in a class without fields): the region leaves there */
           if (I->mname[callee][0] == 0 && rg_cold(I, in)) { if (c->emit) fprintf(o, "        goto %s; /* call: never executed in the profile */\n", xl); break; }
+          if (I->mname[callee][0] == 0) {
+            /* a callee that is no method read but that the bundle names (a private method, held in a closure cell): the value called with this receiver */
+            const JSAotGenFunc *mtg_[2];
+            if (rg_trust_on() && in->ndef >= 1 && dv >= 0 && qjs_aot_bundle_targets(I->g, in->pc, mtg_, 2) == 1) {
+              snprintf(mthisb_, sizeof(mthisb_), "%sv%d", I->pfx, u1);
+              mthis_ = mthisb_;
+              goto rg_plain_call;
+            }
+          }
           if (I->mname[callee][0] == 0) {
             char rn_[48] = "?";
             int di_ = (int32_t)callee >= 0 && callee < fn->nvalues ? fn->values[callee].insn : -1;

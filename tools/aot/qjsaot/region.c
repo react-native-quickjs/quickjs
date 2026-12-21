@@ -4320,6 +4320,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       g_rg_curg = I->g;
       int dv = in->ndef >= 1 ? (int)in->def[0] : -1, dv2 = in->ndef >= 2 ? (int)in->def[1] : -1;
       int u0 = in->nuse >= 1 ? (int)in->use[0] : -1, u1 = in->nuse >= 2 ? (int)in->use[1] : -1;
+      const char *mthis_ = NULL;   /* a method call whose callee is no method read, made as a plain call with this receiver */
+      char mthisb_[40];
       int xpc, np_ = 0, pj_;
       /* a private field is keyed by the class's private symbol, which the class shape the init builds carries (the symbol is read from the constructor's closure); QJS_AOT_REGION_PRIVATE=0 leaves private accesses to the generic body */
       if ((in->rop == ROP_get_private || in->rop == ROP_put_private) && getenv("QJS_AOT_REGION_PRIVATE") != NULL && getenv("QJS_AOT_REGION_PRIVATE")[0] == '0' && !rg_cold(I, in))
@@ -5726,6 +5728,21 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (c->emit && K->direct && !K->esc && !K->stack) rg_emit_filled(c, o, ki);   /* a stack object is checked against the claims when (if) it migrates */
             if (c->emit) fprintf(o, "        %sv%d = rn_%d;\n", I->pfx, dv, ki);
           }
+          break;
+        }
+        case ROP_check_brand: {
+          /* the brand of a private method on the receiver, by the engine's own test: a receiver without it exits before the check, which then raises the TypeError */
+          int d_;
+          if (u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: check_brand operands", in->pc);
+          if (c->emit) fprintf(o, "        if (__builtin_expect(!qjs_aot_check_brand_hit(ctx, %sv%d, %sv%d), 0)) goto %s;\n", I->pfx, u0, I->pfx, u1, xl);
+          for (d_ = 0; d_ < in->nredef; d_++) {
+            int reg_ = in->redef_reg[d_];
+            if (!c->emit) continue;
+            if (I->cur == NULL || reg_ < 0 || reg_ >= 256 || !I->cur[reg_][0]) return rg_fail(c, "pc %d: check_brand redefines a register the region has no value for", in->pc);
+            rg_redef_copy(o, I, in, d_, I->cur[reg_]);
+          }
+          for (d_ = 0; d_ < in->nredef && I->cur != NULL; d_++)
+            if (in->redef_reg[d_] >= 0 && in->redef_reg[d_] < 256) snprintf(I->cur[in->redef_reg[d_]], 40, "%sv%u", I->pfx, (unsigned)in->redef_val[d_]);
           break;
         }
         case ROP_put_global: {
