@@ -1821,6 +1821,48 @@ static int rg_base(const Q2Func *fn, Q2ValueId v) {
   return (int)v;
 }
 
+static int rg_val_is_bool(const Q2Func *fn, int v) {
+  int bv = rg_base(fn, (Q2ValueId)v), di;
+  const Q2Insn *d;
+  if (bv < 0 || bv >= fn->nvalues) return 0;
+  di = fn->values[bv].insn;
+  if (di < 0 || di >= fn->ninsns) return 0;
+  d = &fn->insns[di];
+  switch (d->rop) {
+    case ROP_load_true: case ROP_load_false:
+    case ROP_not: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte:
+    case ROP_eq: case ROP_neq: case ROP_strict_eq: case ROP_strict_neq:
+      return 1;
+    case ROP_unary:
+      return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
+             d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
+    default:
+      return 0;
+  }
+}
+
+static int rg_val_is_nonref(const Q2Func *fn, int v) {
+  int bv = rg_base(fn, (Q2ValueId)v), di;
+  const Q2Insn *d;
+  if (bv < 0 || bv >= fn->nvalues) return 0;
+  di = fn->values[bv].insn;
+  if (di < 0 || di >= fn->ninsns) return 0;
+  d = &fn->insns[di];
+  switch (d->rop) {
+    case ROP_load_undefined: case ROP_load_null:
+    case ROP_load_true: case ROP_load_false:
+    case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32:
+    case ROP_not: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte:
+    case ROP_eq: case ROP_neq: case ROP_strict_eq: case ROP_strict_neq:
+      return 1;
+    case ROP_unary:
+      return d->sub == REG_UN_LNOT || d->sub == REG_UN_IS_UNDEFINED ||
+             d->sub == REG_UN_IS_NULL || d->sub == REG_UN_IS_UNDEFINED_OR_NULL;
+    default:
+      return 0;
+  }
+}
+
 /* TRUST: a read of `.name` whose receiver classes hold it at different slots (u.strength over the constraint classes): the receiver's shape is compared with
    the class shapes bound at init and the slot is that class's; a receiver of no listed class leaves. Returns 0 when the receivers are not all classes of the
    table that add the field unconditionally. */
@@ -3147,7 +3189,7 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
       char px_[12];
       unsigned vn_;
       if (!A->cur[reg][0]) continue;
-      if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) continue;
+      if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && ((kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) || rg_val_is_nonref(&A->q, (int)vn_))) continue;
       if (rg_held_name(c, A->cur[reg], 0)) continue;   /* a reference the call cannot drop: the root's frame, the region's own construct or owned call result, an inlined result of those */
       if (getenv("QJS_AOT_REGION_OWNSTAT") != NULL && c->emit) {
         /* a temporary per-site counter: the generator names the site, the unit counts its executions and prints them at exit */
@@ -3182,7 +3224,7 @@ static int rg_borrow_live(RCtx *c, int ii, const Q2Insn *in) {
       char px_[12];
       unsigned vn_;
       if (!A->cur[reg][0]) continue;
-      if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) continue;
+      if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && ((kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) || rg_val_is_nonref(&A->q, (int)vn_))) continue;
       /* a value held unboxed (an int32 or a double local) is no reference: no release can free what it names. Counted as borrowed, the
          counter of every loop made each store in it park its old value. */
       if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && (int)vn_ < A->q.nvalues && rg_ty_num(A, (int)vn_)) continue;
@@ -5895,6 +5937,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           rg_opnd(I, a, &ao_);
           if (ao_.ty == RT_I32) snprintf(xs_, sizeof(xs_), "(%s != 0)", ao_.s); else snprintf(xs_, sizeof(xs_), "(%s != 0 && %s == %s)", ao_.s, ao_.s, ao_.s);
           fprintf(o, "        if (%s %s) { %s goto %sB%d; } else { %s goto %sB%d; }\n", xs_, last->rop == ROP_branch_if ? "!= 0" : "== 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
+        } else if (rg_val_is_bool(&I->q, a)) {
+          fprintf(o, "        if (JS_VALUE_GET_INT(%sv%d) %s) { %s goto %sB%d; } else { %s goto %sB%d; }\n", I->pfx, a, last->rop == ROP_branch_if ? "!= 0" : "== 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
         } else {
         /* a branch on a value: JS truthiness for a boolean or an int (its payload), an object (true), null and undefined (false), a double (not 0
            and not NaN), a flat string (not empty); a rope or anything else leaves. Direct if/else chain avoids the 16-entry tag jump table. */
