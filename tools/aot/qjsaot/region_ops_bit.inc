@@ -69,6 +69,9 @@
             fprintf(o, "        { JSValue t_, w_[%d];\n", in->win_n > 0 ? in->win_n : 1);
             for (kw_ = 0; kw_ < in->win_n; kw_++) fprintf(o, "          w_[%d] = %sv%u;\n", kw_, I->pfx, (unsigned)in->win_val[kw_]);
             if (rg_knockbuild()) fprintf(o, "          if (__builtin_expect(qjs_aot_array_from(ctx, w_, getenv(\"QJS_AOT_REGION_NOOBJLIT\") ? 0 : %d, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", in->win_n, xl);
+            else if (in->win_n == 0 && rg_push_room(I, in, dv) > 0)
+              /* an empty array the function pushes to: the elements the profile saw it receive get room in the object */
+              fprintf(o, "          t_ = qjs_aot_new_array_inline(ctx, %du); if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", rg_push_room(I, in, dv), xl);
             else fprintf(o, "          if (__builtin_expect(qjs_aot_array_from(ctx, w_, %d, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", in->win_n, xl);
             fprintf(o, "          %s; rn_%d = t_; %sv%d = t_; }\n", rel_, ki_, I->pfx, dv);
           }

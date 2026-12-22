@@ -2973,6 +2973,31 @@ static int rg_cons(RCtx *c, int inst, int pc) {
   return c->ncons++;
 }
 
+/* The elements an empty array made at `mk` (value `dv`) receives from the pushes of its function, on average over the profiled run and at most RG_PUSH_ROOM: the pushes
+   the profile counted, over the function's entries. 0 when the array is made in a loop (its count is not the entries') or nothing is pushed to it. */
+#define RG_PUSH_ROOM 16
+int qjs_aot_prof_callees(const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4], unsigned long long hits[4]);
+static unsigned rg_push_room(const RInst *I, const Q2Insn *mk, int dv) {
+  extern unsigned long long qjs_aot_prof_site_calls(const uint8_t dg[16], int next_pc);
+  extern unsigned long long qjs_aot_prof_entries(const uint8_t dg[16]);
+  unsigned long long pushed = 0, ent;
+  int k;
+  if (I->g == NULL || I->curloop || mk->own != 0 || getenv("QJS_AOT_REGION_NOPUSHROOM") != NULL) return 0;
+  ent = qjs_aot_prof_entries(I->g->digest);
+  if (ent == 0) return 0;
+  for (k = 0; k < I->q.ninsns; k++) {
+    const Q2Insn *x = &I->q.insns[k];
+    char callee[4][33];
+    unsigned long long hits[4];
+    int kind[4], n = 0;
+    if (x->rop != ROP_call_method || x->nuse < 2 || (int)x->use[1] != dv || x->win_n != 1) continue;
+    if (!qjs_aot_prof_callees(I->g->digest, x->next, &n, callee, kind, hits) || n != 1 || kind[0] != 2 || strcmp(callee[0], "js_array_push:0") != 0) continue;
+    pushed += qjs_aot_prof_site_calls(I->g->digest, x->next);
+  }
+  pushed = (pushed + ent - 1) / ent;
+  return pushed > RG_PUSH_ROOM ? RG_PUSH_ROOM : (unsigned)pushed;
+}
+
 /* `arr.push(x)` with no resolved target: the builtin, on an array in the engine's plain form (the helper tests it: initial array shape, length == count,
    standard array prototype), where Array.prototype.push is the builtin by a fact of the region's word. The helper writes nothing unless it succeeds, and
    its growth path runs no JavaScript, so a miss leaves before any effect. */
