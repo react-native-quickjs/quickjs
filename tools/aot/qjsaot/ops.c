@@ -246,6 +246,14 @@ static int e_pm_index(int site) {
     if (g_pm_site[i] == site) return i;
   return -1;
 }
+static int e_group_multi(int g);
+/* The shape test of a value on the edge into a loop whose accesses rely on it: the test of the group's accesses. */
+static const char *e_hoist_shape_test(int g, const char *recv) {
+  static char t[160];
+  if (e_group_multi(g)) snprintf(t, sizeof(t), "q2_shape_ne(%s, gsh%d) && !E_MGC%d(%s)", recv, g, g, recv);
+  else snprintf(t, sizeof(t), "q2_shape_ne(%s, gsh%d)", recv, g);
+  return t;
+}
 static int e_pm_flagged(unsigned id) { return g_pm_flag != NULL && id < (unsigned)g_pm_flag_n && g_pm_flag[id]; }
 static void e_slot_off(char *out, size_t n, int g, int site);
 static int e_group_layout(int g);
@@ -4125,6 +4133,7 @@ static void e_store_typed_def(FILE *f, const Q2Func *fn, const Q2Insn *in, const
    followed by a change of the epoch. */
 static int e_cell_entry_valid(int g, int site) {
   int z;
+  if (g_e_facts != NULL && g_e_group_used != NULL && g >= 0 && g < g_e_facts->ngroups && g_e_group_used[g] && g_e_facts->groups[g].multi) return 1;
   if (!g_e_epoch_skip || g_e_facts == NULL || g < 0 || g >= g_e_facts->ngroups || g_e_group_used == NULL) return 0;
   if (!g_e_group_used[g] || g_e_facts->groups[g].own) return 0;
   for (z = 0; z < g_e_facts->nsites; z++)
@@ -6356,9 +6365,9 @@ static void e_emit_arm(
               f,
               "      { JSValue _th = %s;\n"
               "        if (__builtin_expect(JS_VALUE_GET_TAG(_th) != JS_TAG_OBJECT ||\n"
-              "            q2_shape_ne(_th, gsh%d), 0)) E_GOTO(vx, %d); }\n",
+              "            %s, 0)) E_GOTO(vx, %d); }\n",
               g_e_fl ? "this_obj" : "*(JSValue *)((uint8_t *)f + QJS_AOT_OFF_REGRUN_THIS_OBJ)",
-              g_e_facts->hoist_grp[q], hb->start_pc);
+              e_hoist_shape_test(g_e_facts->hoist_grp[q], "_th"), hb->start_pc);
           g_e_n_hoist++;
           continue;
         }
@@ -6371,9 +6380,11 @@ static void e_emit_arm(
           e_arr_region_start_grp(f, rv, rv, fl, g_e_facts->hoist_grp[q]);
         } else if (g_e_types != NULL && rv < (Q2ValueId)g_e_types->nvalues &&
             g_e_types->lb[rv] == E_LB_TAG) {
+          char hv_[24];
+          snprintf(hv_, sizeof(hv_), "v%u", (unsigned)rv);
           fprintf(
-              f, "      if (__builtin_expect(q2_shape_ne(v%u, gsh%d), 0)) E_GOTO(vx, %d);\n",
-              (unsigned)rv, g_e_facts->hoist_grp[q], hb->start_pc);
+              f, "      if (__builtin_expect(%s, 0)) E_GOTO(vx, %d);\n",
+              e_hoist_shape_test(g_e_facts->hoist_grp[q], hv_), hb->start_pc);
         } else {
           fprintf(f, "      E_GOTO(vx, %d);\n", hb->start_pc);
         }
@@ -16499,8 +16510,9 @@ static int e_group_ret(int g) {
 
 /* A group whose shape the entry does not read from the cache cells: a copied callee's
    (set where its guard runs) and a contracted one (its layout's shape). */
+static int e_group_multi(int g) { return g_e_facts != NULL && g >= 0 && g < g_e_facts->ngroups && g_e_facts->groups[g].multi != 0; }
 static int e_entry_skip(int g) {
-  return g_e_facts->groups[g].own || e_group_layout(g) != 0;
+  return g_e_facts->groups[g].own || e_group_layout(g) != 0 || e_group_multi(g);
 }
 
 /* The byte offset of `site`'s field in a receiver of group `g`'s shape: a constant
@@ -16516,6 +16528,13 @@ static int e_site_const_slot_at(int g, int site, int need_flag) {
   const uint8_t *dg;
   if (g_e_glay_fn == NULL || g_e_facts == NULL || g_e_group_used == NULL || e_group_layout(g) != 0) return -1;
   if (g < 0 || g >= g_e_facts->ngroups || !g_e_group_used[g] || g_e_facts->groups[g].own) return -1;
+  if (e_group_multi(g)) {
+    int ms[4];
+    dg = e_site_dg(g_e_glay_fn, site, &osite);
+    if (dg == NULL || !qjs_aot_prof_site_slots(dg, osite, g_e_facts->groups[g].multi, ms, 4) || ms[0] < 0)
+      e_fatal("a site of a group of several shapes has no one slot", NULL);
+    return ms[0];
+  }
   if (need_flag && !e_cell_entry_valid(g, site)) return -1;
   for (z = 0; z < g_e_facts->nsites; z++)
     if (g_e_facts->sites[z].site == site) hot = g_e_facts->sites[z].hot;
@@ -16566,6 +16585,17 @@ static void e_group_test(
   /* `skip` 2: the receiver was loaded from a slot that promises an object of this layout or
      null, so only its tag is tested. */
   if (skip == 2 && e_group_layout(g) == 0 && e_group_ret(g) == 0) skip = 0;
+  /* A group of several shapes: the receiver has the shape the body last met, or another one of the group's table, or it leaves. */
+  if (e_group_multi(g)) {
+    if (skip) {
+      snprintf(out, n, "0");
+      g_e_n_skip++;
+    } else {
+      snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && !E_MGC%d(%s))", recv, g, g, recv);
+      g_e_n_shape++;
+    }
+    return;
+  }
   /* A contracted group's shape is the layout's, held by the unit: the receiver's
      shape alone decides, and no cell is consulted. */
   if (e_group_layout(g) != 0) {
@@ -21791,10 +21821,31 @@ static void e_emit_entry_fill(FILE *f, const Q2Func *fn, int ng) {
     fprintf(f, "        q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n"
                "        q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF); } }\n");
 }
+/* The table of a group of several shapes, and the lookup of a shape that is not the last one met. */
+static void e_group_multi_decl(FILE *f, int g) {
+  const EGroup *gr = &g_e_facts->groups[g];
+  int q;
+  fprintf(f, "    static Q2Lmt mg%d; const void *gsh%d = mg%d.k[mg%d.n & 3] != NULL ? mg%d.k[mg%d.n & 3] : E_NO_SHAPE;\n", g, g, g, g, g, g);
+  fprintf(f, "    static const uint32_t mga%d[%d] = {", g, gr->nsites);
+  for (q = 0; q < gr->nsites; q++) {
+    int ao = e_site_atom_off(gr->sites[q]);
+    if (ao < 0) e_fatal("a site of a group of several shapes has no name", NULL);
+    fprintf(f, "%s%du", q ? ", " : "", ao);
+  }
+  fprintf(f, "}, mgo%d[%d] = {", g, gr->nsites);
+  for (q = 0; q < gr->nsites; q++)
+    fprintf(f, "%s%uu", q ? ", " : "", (unsigned)e_site_const_slot_at(g, gr->sites[q], 0) | (e_group_site_write(gr, q) ? 0x80000000u : 0u));
+  fprintf(f, "};\n");
+}
 static void e_grc_macros(FILE *f, int define) {
   int g, ng = g_e_facts != NULL && g_e_group_used != NULL ? g_e_facts->ngroups : 0;
   for (g = 0; g < ng; g++)
-    if (e_group_recap(g)) {
+    if (g_e_group_used[g] && e_group_multi(g)) {
+      if (define)
+        fprintf(f, "#define E_MGC%d(r_) ({ const void *s_ = q2_shape_of(r_); if (s_ != NULL) { if (s_ != mg%d.k[0] && s_ != mg%d.k[1]) s_ = q2_mg_fill(ctx, &mg%d, s_, ecb, mga%d, mgo%d, %d); if (s_ != NULL) gsh%d = s_; } s_ != NULL; })\n",
+                g, g, g, g, g, g, g_e_facts->groups[g].nsites, g);
+      else fprintf(f, "#undef E_MGC%d\n", g);
+    } else if (e_group_recap(g)) {
       if (define) e_group_recap_macro(f, g);
       else fprintf(f, "#undef E_GRC%d\n", g);
     } else if (e_group_missfill(g)) {
@@ -22396,6 +22447,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           if (e_facts_site_proto(g_e_facts, gr0->sites[q0]) == 2)
             fprintf(f, "    int pci%d = (int)QJS_AOT_REG_IC_NONE;\n", gr0->sites[q0]);
       }
+      for (g = 0; g < ng; g++)
+        if (g_e_group_used[g] && e_group_multi(g)) e_group_multi_decl(f, g);
       /* The validation of the cells is done again only when a cache entry has changed since it
          last passed for this bytecode. */
       int ngu = 0, ngf = 0, npci = 0, gi, qq;

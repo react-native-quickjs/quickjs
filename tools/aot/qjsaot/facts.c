@@ -698,6 +698,7 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
   ESiteInfo *sites = NULL;
   EGroup *groups = NULL;
   int64_t *gshape = NULL;
+  uint64_t (*gset)[4] = NULL;
 
   for (i = 0; i < fn->ninsns; i++) {
     const Q2Insn *in = &fn->insns[i];
@@ -744,8 +745,23 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
     if (ns >= 2 && ns <= 4 && qjs_aot_prof_site_own(dg, osite) &&
         (sites[k].write || getenv("QJS_AOT_NOMULTIRECV") != NULL || !qjs_aot_prof_site_multirecv(dg, osite)) &&
         !qjs_aot_prof_unexecuted(dg, in->opc)) {
-      sites[k].poly = 1; /* served by the polymorphic cache, not grouped */
-      continue;
+      /* Shapes that all hold the field in one slot make a group like one shape does: a receiver of any of them is read at the same offset, so a test
+         that finds one of them serves every later access of the group on that receiver. */
+      int sl[4], a, same = sites[k].hot && sites[k].own == 0 && fn->g->func_kind == 0 && getenv("QJS_AOT_NOMULTIGROUP") == NULL &&
+                           qjs_aot_prof_site_slots(dg, osite, ns, sl, 4) && sl[0] >= 0;
+      for (a = 1; same && a < ns; a++) same = sl[a] == sl[0];
+      if (!same) {
+        sites[k].poly = 1; /* served by the polymorphic cache, not grouped */
+        continue;
+      }
+      for (a = 0; a < ns; a++) {
+        int c;
+        for (c = a + 1; c < ns; c++)
+          if (shapes[c] < shapes[a]) { uint64_t x = shapes[a]; shapes[a] = shapes[c]; shapes[c] = x; }
+      }
+      for (j = 0; j < ng; j++)
+        if (groups[j].multi == ns && memcmp(gset[j], shapes, sizeof(shapes[0]) * (size_t)ns) == 0) { g = j; break; }
+      goto grouped;
     }
     if (ns != 1) continue; /* never filled, or too many shapes: no group */
     if (!sites[k].write && getenv("QJS_AOT_NOMULTIRECV") == NULL && qjs_aot_prof_site_multirecv(dg, osite)) continue; /* the receivers vary: the one recorded shape would exit for the rest */
@@ -765,21 +781,29 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
     if (sites[k].proto != 0 && fn->g->func_kind != 0 && getenv("QJS_AOT_COROHOT") == NULL) sites[k].hot = 0;
     if (qjs_aot_prof_unexecuted(dg, in->opc)) continue;
     for (j = 0; j < ng; j++) {
-      if (gshape[j] == (int64_t)shapes[0] && groups[j].own == sites[k].own) {
+      if (groups[j].multi == 0 && gshape[j] == (int64_t)shapes[0] && groups[j].own == sites[k].own) {
         g = j;
         break;
       }
     }
+    ns = 0;
+  grouped:
     if (g == E_GROUP_NONE) {
       EGroup *q = realloc(groups, sizeof(*q) * (size_t)(ng + 1));
       int64_t *s2;
+      uint64_t (*s4)[4];
       if (q == NULL) goto oom;
       groups = q;
+      s4 = realloc(gset, sizeof(*s4) * (size_t)(ng + 1));
+      if (s4 == NULL) goto oom;
+      gset = s4;
+      memcpy(gset[ng], shapes, sizeof(shapes));
       s2 = realloc(gshape, sizeof(*s2) * (size_t)(ng + 1));
       if (s2 == NULL) goto oom;
       gshape = s2;
       gshape[ng] = (int64_t)shapes[0];
-      groups[ng].shape = (int64_t)shapes[0];
+      groups[ng].shape = ns == 0 ? (int64_t)shapes[0] : -1;
+      groups[ng].multi = ns;
       groups[ng].own = sites[k].own;
       groups[ng].first_site = sites[k].site;
       groups[ng].nsites = 0;
@@ -803,6 +827,7 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
   f->groups = groups;
   f->ngroups = ng;
   free(gshape);
+  free(gset);
   return 0;
 oom:
   free(sites);
@@ -811,6 +836,7 @@ oom:
     free(groups);
   }
   free(gshape);
+  free(gset);
   return -1;
 }
 

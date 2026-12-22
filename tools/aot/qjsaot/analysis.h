@@ -85,6 +85,7 @@ typedef struct EGroup {
   int own;        /* 0, or the copied callee (1-based) whose sites these are */
   int64_t shape;  /* the profile's shape id (an address in the profiled process) */
   int first_site; /* the site whose cell is read first at entry */
+  int multi;      /* 0, or how many shapes the profile saw at every site: all of them hold each site's field in one slot */
   int nsites;
   int *sites;
 } EGroup;
