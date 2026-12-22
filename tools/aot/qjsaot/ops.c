@@ -10180,11 +10180,12 @@ static int emit_inl_nested_call(
     fprintf(f, "        goto cd_%d;\n    }\n", in->pc);
   } else if ((nb > 0 || aa || getenv("QJS_AOT_NOFLNATIVE") == NULL) && getenv("QJS_AOT_NOINLGENERIC") == NULL) {
     /* An inlined body calls any other function through the engine as well, with the record and the published window its candidates use: a callee that
-       is gated, or a twin the unit does not bind, costs the call and not the exit of the whole body. (Not for a `.call` site: it has a different receiver.) */
+       is gated, or a twin the unit does not bind, costs the call and not the exit of the whole body. At a `X.call(...)` site the callee is the builtin and X its receiver, as in the
+       source: a site with more functions than it has candidates calls the others here. */
     int any_thru = 0;
     for (k = 0; k < n && k < 4; k++)
       if (NC_OK(k) && kind[k] == 4) any_thru = 1;
-    if (!any_thru) {
+    if (!any_thru || getenv("QJS_AOT_NOTHRUGENERIC") == NULL) {
       char pushg[512], ip_[512] = "", a0_[80], a1_[80];
       if (n == 1 && kind[0] == 2 && !aa) {
         snprintf(a0_, sizeof(a0_), "(%s)[0]", winp);
