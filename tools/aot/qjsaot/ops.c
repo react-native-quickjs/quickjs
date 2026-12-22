@@ -21881,9 +21881,11 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
   osr_n = 0;
   g_e_osr_loop = 0;
   g_e_osr_res_n = 0;
-  if (!g_e_fl && !g_e_inl && fn->g->ctl_count == 0 && !e_nosr_on()) {
+  if (!g_e_fl && !g_e_inl && !e_nosr_on() && (fn->g->ctl_count == 0 || (fn->g->func_kind != E_FUNC_NORMAL && getenv("QJS_AOT_NOCTLRESUME") == NULL))) {
     int ib;
-    osr_n = e_loop_headers(fn, osr_blk, osr_pc, 16);   /* (the arrays hold 64: the rest are suspension and rejoin entries) */
+    /* A suspended frame keeps its control records (an open for-of, a try) with their count, and the engine puts them back before the body is entered at the
+       resume point; a loop header is entered from a running interpreter, only in a function without any. */
+    osr_n = fn->g->ctl_count == 0 ? e_loop_headers(fn, osr_blk, osr_pc, 16) : 0;   /* (the arrays hold 64: the rest are suspension and rejoin entries) */
     for (ib = 0; ib < osr_n; ib++) osr_ypc[ib] = -1;
     g_e_osr_res_n = 0;
     /* A generator or async function is resumed at the instruction after each suspension,
@@ -23193,8 +23195,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       if (!(g_e_fl && lowered_to == blk->first_insn && e_cold_cut(fn, &fn->insns[lowered_to])))
         e_fl_block("unlowered", &fn->insns[lowered_to]);
       /* the unconditional start of the function (the entry block and the blocks that follow it with one successor each) hands off: every call would enter
-         compiled code only to leave at once */
-      if (!g_e_fl && !g_e_inl && !g_e_spec_fb && e_nogeneric()) {
+         compiled code only to leave at once. (A generator parks at its start and is entered again at its suspension points, where it has any.) */
+      if (!g_e_fl && !g_e_inl && !g_e_spec_fb && e_nogeneric() && (g_e_osr_res_n == 0 || getenv("QJS_AOT_NOCTLRESUME") != NULL)) {
         int cb_ = 0, steps_ = 0;
         while (steps_++ <= fn->nblocks) {
           if (cb_ == b) { g_e_body_stub = 1; break; }
