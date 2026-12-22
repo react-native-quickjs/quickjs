@@ -307,6 +307,7 @@ typedef struct {
 typedef struct {
   int pc;
   int n;
+  unsigned long long count; /* the calls the site made, those of callees the table had no room for included */
   ProfCallee c[PROF_MAX_CALLEES];
 } ProfCallSite;
 /* A `X.apply(thisArg, array)` site's X (a `callee=apply:` record). */
@@ -1210,6 +1211,11 @@ static ProfEntry *parse_profile(const char *path, int *pn) {
             cs = &e->callsites[e->ncallsites++];
             memset(cs, 0, sizeof(*cs));
             cs->pc = pc;
+          }
+          {
+            const char *ct_ = strstr(line, " count=");
+            unsigned long long n_ = ct_ != NULL ? strtoull(ct_ + 7, NULL, 10) : 0;
+            if (n_ > cs->count) cs->count = n_;
           }
           /* The same callee can appear on more than one line (one per proto
              or per argc range): keep the highest hit count. */
@@ -3337,6 +3343,42 @@ int qjs_aot_prof_copy_cold(const uint8_t dg[16], int pc) {
   return e != NULL && n >= 0 && e->entries >= 1024 && (unsigned long long)n * 1024 < e->entries;
 }
 
+/* The run records the first callees of a site; one that comes later has its calls in the site's count only. Where a full table holds less than half of a site's calls, and one
+   function that no site lists was entered as often as the rest (to one in a hundred), that function takes the place of the least used entry. A guess: every use of a callee tests
+   the function at run time. */
+static void prof_lost_callees(ProfEntry *arr, int n) {
+  int i, j, k, q;
+  if (getenv("QJS_AOT_NOLOSTCALLEE") != NULL) return;
+  for (i = 0; i < n; i++)
+    for (j = 0; j < arr[i].ncallsites; j++) {
+      ProfCallSite *cs = &arr[i].callsites[j];
+      unsigned long long sum = 0, rest;
+      int lo = 0, found = -1, many = 0;
+      if (cs->n < PROF_MAX_CALLEES) continue;
+      for (k = 0; k < cs->n; k++) { sum += cs->c[k].hits; if (cs->c[k].hits < cs->c[lo].hits) lo = k; }
+      if (cs->count < 1024 || sum * 2 >= cs->count) continue;
+      rest = cs->count - sum;
+      for (k = 0; k < n && !many; k++) {
+        char hx[33];
+        int listed = 0, a, b;
+        if (arr[k].entries + rest / 100 < rest || arr[k].entries > rest + rest / 100) continue;
+        for (q = 0; q < 16; q++) snprintf(hx + 2 * q, 3, "%02x", arr[k].digest[q]);
+        for (a = 0; a < n && !listed; a++)
+          for (b = 0; b < arr[a].ncallsites && !listed; b++)
+            for (q = 0; q < arr[a].callsites[b].n; q++)
+              if (arr[a].callsites[b].c[q].kind == 1 && strcmp(arr[a].callsites[b].c[q].digest, hx) == 0) listed = 1;
+        if (listed) continue;
+        if (found >= 0) many = 1;
+        found = k;
+      }
+      if (found < 0 || many) continue;
+      cs->c[lo].kind = 1;
+      cs->c[lo].cproto = 0;
+      for (q = 0; q < 16; q++) snprintf(cs->c[lo].digest + 2 * q, 3, "%02x", arr[found].digest[q]);
+      cs->c[lo].hits = rest;
+    }
+}
+
 /* Every callee one call site saw, up to PROF_MAX_CALLEES, for polymorphic call
    dispatch. Returns the count (0 when the function or pc has no call record)
    and fills the parallel arrays; `hex[k]` is 33 bytes and is empty for a C or
@@ -4441,6 +4483,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         return 1;
       }
     }
+    if (prof != NULL) prof_lost_callees(prof, nprof);
     g_prof = prof;
     g_nprof = nprof;
     /* Decide the contracted layouts here, before any helper or body is emitted,
