@@ -6301,7 +6301,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         fprintf(o, "        if (%sgs == %d) { %s goto %sB%d; } else { %s goto %sB%d; }\n", I->pfx, B->succ_pc[0], edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
       } else if (last != NULL && last->op == Q2_OP_BRANCH_CMP && B->nsucc == 2) {
         const char *cmp = rg_subop(last->sub);
-        int a = (int)last->use[0], bb = (int)last->use[1];
+        int a = (int)last->use[0], bb = last->nuse >= 2 ? (int)last->use[1] : -1;
         char xl2[32];
         rg_xlabel(c, rg_xit_x(c, ii, last->pc), last->pc, I->pfx, xl2, sizeof(xl2));
         if (cmp == NULL && (last->sub & 0x3f) == REG_BIN_AND && last->nuse >= 2) {
@@ -6309,6 +6309,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           fprintf(o, "        { if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT || JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s;\n", I->pfx, a, I->pfx, bb, xl2);
           fprintf(o, "          if ((JS_VALUE_GET_INT(%sv%d) & JS_VALUE_GET_INT(%sv%d)) %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n", I->pfx, a, I->pfx, bb,
                   (last->sub & 0x40) ? "== 0" : "!= 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
+        } else if (cmp == NULL && ((last->sub & 0x3f) == REG_BIN_IS_UNDEF || (last->sub & 0x3f) == REG_BIN_IS_NOT_UNDEF) && last->nuse >= 1) {
+          /* a fused strict compare with undefined: the operand's tag is the whole test, and a value typed as a number never is undefined */
+          int neg_ = ((last->sub & 0x3f) == REG_BIN_IS_NOT_UNDEF) != ((last->sub & 0x40) != 0);
+          if (rg_ty_num(I, a)) fprintf(o, "        if (%d) { %s goto %sB%d; } else { %s goto %sB%d; }\n", neg_, edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
+          else fprintf(o, "        if (JS_VALUE_GET_TAG(%sv%d) %s JS_TAG_UNDEFINED) { %s goto %sB%d; } else { %s goto %sB%d; }\n", I->pfx, a, neg_ ? "!=" : "==", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
         } else {
         if (cmp == NULL || last->nuse < 2) return rg_fail(c, "pc %d: a compare-branch of kind %d", last->pc, last->sub);
         if (last->rop == ROP_inc_branch_lt || last->rop == ROP_inc_branch_lt_s) {
