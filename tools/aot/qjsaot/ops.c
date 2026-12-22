@@ -8479,6 +8479,15 @@ static int emit_pk_region_write(
 /* An element read the profile saw only on plain objects: the receiver is an object (never a string), no JS array was recorded at the pc (the profile
    keeps the storage kind of every array receiver) and no typed array. Its keys are property names, so the array and string lowering misses on
    every execution. */
+static int e_fl_engine_read(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, Q2ValueId rv, Q2ValueId dv, int dreg, const char *cond,
+                            const char *read);
+/* Whether the key of a frameless or inline element read may be a symbol: the profile saw a key of no other class it tells apart. */
+static int e_fl_symkey(const Q2Func *fn, const Q2Insn *in) {
+  Q2ValueId kv;
+  if (!(g_e_fl || g_e_inl) || in->rop != ROP_get_element || in->own != 0 || in->nuse < 2 || e_must_exit(fn, in) || getenv("QJS_AOT_NOSYMKEY") != NULL) return 0;
+  kv = in->use[1];
+  return (unsigned)kv < (unsigned)fn->nvalues && fn->values[kv].has_prof && (fn->values[kv].ptypes & Q2_T_SYMBOL) != 0;
+}
 static int e_elem_plain_object(const Q2Func *fn, const Q2Insn *in) {
   int i;
   Q2ValueId av;
@@ -8845,7 +8854,7 @@ static int emit_typed_elem_read(
   if (role == NULL || role->control != E_CF_NONE || role->nuse != 2) return 0;
   if (in->ndef < 1 || in->nuse < 2) return 0;
   /* A frameless body leaves at a miss (it cannot run the generic access), so a keyed read of a plain object would leave on every execution. */
-  if (g_e_fl && getenv("QJS_AOT_ELEMPLAIN_OFF") == NULL && e_elem_plain_object(fn, in)) {
+  if (g_e_fl && getenv("QJS_AOT_ELEMPLAIN_OFF") == NULL && !e_fl_symkey(fn, in) && e_elem_plain_object(fn, in)) {
     e_fl_block("a keyed read of a plain object", in);
     return 0;
   }
@@ -8898,6 +8907,12 @@ static int emit_typed_elem_read(
       snprintf(sk, sizeof(sk), " ||\n          q2_forin_read(ctx, v%u, v%u, &_e) ||\n"
                "          q2_kc_read(ctx, v%u, v%u, _kc, &_e)",
                (unsigned)av, (unsigned)kv, (unsigned)av, (unsigned)kv);
+      if (e_fl_symkey(fn, in)) {
+        /* a symbol: an own data property through the site's slot guess */
+        size_t n_ = strlen(sk);
+        fprintf(f, "      static int32_t sks_ = -1;\n");
+        snprintf(sk + n_, sizeof(sk) - n_, " ||\n          q2_priv_read(ctx, v%u, v%u, &sks_, &_e)", (unsigned)av, (unsigned)kv);
+      }
     }
     fprintf(
         f,
@@ -8933,9 +8948,20 @@ static int emit_typed_elem_read(
     }
   }
   fprintf(f, "      } else {\n");
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * 16, kb);
-  if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+  {
+    int er = 0;
+    if (t->lb[kv] == E_LB_TAG && e_fl_symkey(fn, in)) {
+      /* a symbol on the chain, in a proxy, behind a getter or absent: the engine reads it, and the body goes on */
+      char cond[120], rd[200];
+      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(v%u) == JS_TAG_SYMBOL", (unsigned)av, (unsigned)kv);
+      snprintf(rd, sizeof(rd), "JSAtom a_ = JS_ValueToAtom(ctx, v%u); _o = JS_GetProperty(ctx, v%u, a_); JS_FreeAtom(ctx, a_);", (unsigned)kv, (unsigned)av);
+      er = e_fl_engine_read(f, fn, in, t, cur, av, dv, dreg, cond, rd);
+    }
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * 16, kb);
+    if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+    if (er) fprintf(f, "        }\n");
+  }
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
   if (cur != NULL) cur[dreg] = dv;
@@ -17464,6 +17490,24 @@ static int e_fl_getter_arm(
   fprintf(f, "%s", popr);
   fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
   fprintf(f, "        if (_r > 0) {\n");
+  g_e_inl_dirty = 1;
+  e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "          ");
+  if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
+  e_emit_group_recheck(f, fn, in, cur);
+  fprintf(f, "        } else {\n");
+  return 1;
+}
+
+/* A read a frameless or inline body gives to the engine (`read`, which sets _o) where `cond` holds, as a safepoint of the body: the live values and `rv` rooted, a record for the
+   backtrace. Emits `if (the engine read it) { result } else {` and returns 1 (the caller closes the brace after its miss), or 0 with nothing emitted. */
+static int e_fl_engine_read(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, Q2ValueId rv, Q2ValueId dv, int dreg, const char *cond,
+                            const char *read) {
+  int resslot = -1, dead;
+  if (e_must_exit(fn, in) || dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
+  dead = e_def_dead(in, dv);
+  if (!e_fl_sp_begin(f, fn, in, t, cur, rv, dv, &resslot)) return 0;
+  fprintf(f, "        _r = 0;\n        if (%s) { %s _r = JS_IsException(_o) ? -1 : 1; }\n%s", cond, read, e_fl_sp_pop());
+  fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n        if (_r > 0) {\n", g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;");
   g_e_inl_dirty = 1;
   e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "          ");
   if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
