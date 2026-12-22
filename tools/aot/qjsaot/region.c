@@ -136,7 +136,7 @@ typedef struct RGlob { char g[40], f[40]; int obj; } RGlob;   /* obj: the value 
 
 /* A construct (`new F(args)` of a global F) in the region: the object is owned by the region (`rn_K`) until it returns or leaves. */
 #define RG_MAXC 256
-typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
+typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell, somepath; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
    kvis: the container's aliases (instance, value) the analysis followed, for the reads of `cfield` that would hand out the child */
 
 /* TRUST: a class of the region (AOT-REDESIGN.md, the class table): the allocation site, its constructor's global, and its fields in add order. At the region's first
@@ -1787,6 +1787,23 @@ static int rg_dominates(RInst *I, int a, int b) {
   }
   for (i = 0; b != a && i < fn->nblocks; i++) { b = I->idom[b]; if (b < 0 || I->idom[b] == b) return b == a; }
   return b == a;
+}
+/* Whether every path through the constructor of `K` that reaches a return passes the block being walked in `I` (the constructor's own instance, or one it calls on the
+   object): such stores, met in this order, are made in this order on every path. */
+static int rg_every_path(RCtx *c, const RCons *K, RInst *I) {
+  int d, i;
+  for (d = 0; d < 16; d++) {
+    const Q2Func *fn = &I->q;
+    for (i = 0; i < fn->nrpo; i++) {
+      const Q2Block *B = &fn->blocks[fn->rpo[i]];
+      if (B->ninsns < 1) return 0;
+      if (fn->insns[B->first_insn + B->ninsns - 1].rop != ROP_return && fn->insns[B->first_insn + B->ninsns - 1].rop != ROP_return_undefined) continue;
+      if (!rg_dominates(I, I->curb, fn->rpo[i])) return 0;
+    }
+    if (I->par < 0 || I->par == K->inst) return I->par == K->inst;
+    I = c->in[I->par];
+  }
+  return 0;
 }
 /* Whether an instruction leaves every object's shape as it was: it only computes on values, reads a local or a plain stored slot, or stores into a slot that already exists. A field access is judged by
    its emitter (it confirms through rg_verify); everything else (a call, an add or delete of a property, a generic read that may run a getter) is not. */
@@ -5320,6 +5337,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               if (c->emit) return rg_fail(c, "pc %d: .%s was not seen by the first pass", in->pc, nm);
               if (K->nn >= 32 || strlen(nm) >= sizeof(K->names[0])) return rg_fail(c, "pc %d: too many fields in a constructed object", in->pc);
               snprintf(K->names[K->nn++], sizeof(K->names[0]), "%s", nm);
+              if (!rg_every_path(c, K, I)) K->somepath = 1;
             }
             if (K->esc) return rg_fail(c, "pc %d: .%s is stored by the constructor after the object was seen", in->pc, nm);
             K->seen |= 1u << ni;
@@ -6024,7 +6042,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               K->direct = K->site > 0 && getenv("QJS_AOT_REGION_NODIRECT") == NULL;
               for (jn = 0; K->direct && jn < K->nn; jn++) if (!qjs_aot_bundle_site_field_name(K->site, jn, fn_, sizeof(fn_)) || strcmp(fn_, K->names[jn]) != 0) K->direct = 0;
               if (K->direct && qjs_aot_bundle_site_field_name(K->site, K->nn, fn_, sizeof(fn_))) K->direct = 0;
-              if (!K->direct && getenv("QJS_AOT_REGION_NODIRECT") == NULL && K->nn > 0 && K->site <= 0) K->direct = 1;
+              if (!K->direct && getenv("QJS_AOT_REGION_NODIRECT") == NULL && K->nn > 0 && K->site <= 0 && !K->somepath) K->direct = 1;   /* no field list to compare with: every field is stored on every path */
               if (K->esc && !K->direct) return rg_fail(c, "pc %d: the object of new %s is seen while it is built and is not made in its final shape", in->pc, gn);
               /* a field the prototype chain holds a default for: a direct object is made with the default in its slot (the learn binds the value, a fact on the property keeps it), so a read before the
                  store gives the default and the store replaces it; the engine's define over a default is the same as over nothing */
