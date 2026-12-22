@@ -7770,6 +7770,18 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      return 1;\n"
         "    }\n"
         "  }\n"
+        /* an object equals only itself: the element with its pointer. A slot with no element is passed while Array.prototype has no element of
+           its own (the context's flag, tested above, covers Object.prototype). */
+        "  if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT &&\n"
+        "      *(const uint32_t *)(*(const unsigned char *const *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE) + QJS_AOT_OFF_JSSHAPE_PROTO) + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) == 0) {\n"
+        "    const void *vp = JS_VALUE_GET_PTR(v);\n"
+        "#define Q2_IOF_(j_) if (__builtin_expect(JS_VALUE_GET_PTR(vals[i + (j_)]) == vp, 0) && JS_VALUE_GET_TAG(vals[i + (j_)]) == JS_TAG_OBJECT) { *out = JS_MKVAL(JS_TAG_INT, (int32_t)(i + (j_))); return 1; }\n"
+        "    for (i = 0; i + 4 <= count; i += 4) { Q2_IOF_(0) Q2_IOF_(1) Q2_IOF_(2) Q2_IOF_(3) }\n"
+        "    for (; i < count; i++) { Q2_IOF_(0) }\n"
+        "#undef Q2_IOF_\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, -1);\n"
+        "    return 1;\n"
+        "  }\n"
         "  for (i = 0; i < count; i++) {\n"
         "    JSValue el = vals[i];\n"
         "    if (JS_VALUE_GET_TAG(el) == JS_TAG_UNINITIALIZED) return 0;\n"
