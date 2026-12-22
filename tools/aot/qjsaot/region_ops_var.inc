@@ -113,8 +113,11 @@
           if (cellq_ >= 0 && rg_fc_fixed(I, is_root)) rg_fc_add(c, I, slot_, cellq_);
           if (cellq_ < 0 && rg_fc_fixed(I, is_root) && rg_fc_undef(I, slot_, dv)) rg_fc_add(c, I, slot_, -2);
           if (c->emit && rg_only_private_key(fn, (Q2ValueId)dv)) {
-            /* a private name read only to key the private accesses: they name their field, so the symbol is not read (no reference is taken) */
-            fprintf(o, "        %sv%d = JS_UNDEFINED;   /* the private name of cell %d: only the keyed accesses use it, and they name the field */\n", I->pfx, dv, slot_);
+            /* a private name read only to key the private accesses: the symbol borrowed from its cell (no reference is taken; the accesses name their field, but an exit hands this register
+               to the interpreter, which reads the field by it) */
+            fprintf(o, "        %sv%d = q2_vref_get(", I->pfx, dv);
+            rg_cellfn(o, I, is_root);
+            fprintf(o, ", %d);\n", slot_);
           } else if (c->emit && cellq_ < 0 && rg_fc_ok(c, I, slot_, -2)) {
             /* a const cell the profile only saw empty (a class without fields: its field initialiser is never called): the init checked it holds undefined */
             fprintf(o, "        %sv%d = JS_UNDEFINED;   /* const cell %d, checked by the init */\n", I->pfx, dv, slot_);
