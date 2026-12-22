@@ -3203,6 +3203,21 @@ int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc) {
   return 1;
 }
 
+/* Whether a read site saw a receiver of a shape with no prototype and no property: what every proxy has. */
+int qjs_aot_prof_site_proxy(const uint8_t dg[16], int site) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i, k;
+  if (!e) return 0;
+  for (i = 0; i < e->nsites; i++) {
+    if (e->sites[i].site != site) continue;
+    for (k = 0; k < e->sites[i].nshapes && k < PROF_MAX_SHAPES; k++) {
+      const ProfShape *sh = prof_shape_by_id((int)e->sites[i].shape[k]);
+      if (sh != NULL && sh->proto == 4 && sh->nfields == 0) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Whether every fill of a read site was a read from the direct prototype. */
 int qjs_aot_prof_site_proto(const uint8_t dg[16], int site) {
   const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;

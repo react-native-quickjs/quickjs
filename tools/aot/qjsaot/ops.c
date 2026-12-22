@@ -17280,6 +17280,17 @@ static int e_fl_getter_site(const Q2Func *fn, const Q2Insn *in, int site) {
   dg = e_site_dg(fn, site, &osite);
   return dg != NULL && qjs_aot_prof_site_absent(dg, osite, in->pc) && qjs_aot_bundle_getter_atom((uint32_t)in->arg[2].val);
 }
+/* Whether a frameless or inline read may meet a proxy, which no cache holds: the profile saw a receiver of the shape every proxy has at the site, or ran the site without
+   ever filling its cache, in a program that names Proxy. Such a read is made by the engine, the traps included, instead of leaving the body at every call. */
+int qjs_aot_prof_site_proxy(const uint8_t dg[16], int site);
+int qjs_aot_bundle_names(const char *name);
+static int e_fl_proxy_site(const Q2Func *fn, const Q2Insn *in, int site) {
+  int osite;
+  const uint8_t *dg;
+  if (!(g_e_fl || g_e_inl) || in->own != 0 || in->arg[2].kind != 'a' || in->arg[2].off < 0 || getenv("QJS_AOT_NOPROXYREAD") != NULL) return 0;
+  dg = e_site_dg(fn, site, &osite);
+  return dg != NULL && (qjs_aot_prof_site_proxy(dg, osite) || (qjs_aot_prof_site_absent(dg, osite, in->pc) && qjs_aot_bundle_names("Proxy")));
+}
 
 /* The trivial-getter read of a frameless or inline body (`get x() { return this._x; }` on a prototype): the receiver's shape and the
    field's slot learned for the site, as the framed body reads them (see qjs_aot_get_getter_fill). Runs no JavaScript. Emits
@@ -17397,9 +17408,9 @@ static int e_fl_getter_arm(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
   const char *excret = g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;";
   const char *popr = e_fl_sp_pop();
-  int resslot = -1, dead;
+  int resslot = -1, dead, getter = e_fl_getter_site(fn, in, site) && getenv("QJS_AOT_NOFLGETTER") == NULL, proxy = e_fl_proxy_site(fn, in, site);
 
-  if (e_must_exit(fn, in) || !e_fl_getter_site(fn, in, site) || getenv("QJS_AOT_NOFLGETTER") != NULL) return 0;
+  if (e_must_exit(fn, in) || (!getter && !proxy)) return 0;
   if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
   dead = e_def_dead(in, dv);
   /* rooted: every TAG value live at the read, the receiver among them (the getter's `this` is borrowed from it) */
@@ -17410,6 +17421,8 @@ static int e_fl_getter_arm(
   }
   /* The getter: a compiled function some `get` of the name runs is called directly (its inline body when it is a leaf), any other through
      the engine. QJS_AOT_NOGETTERDIRECT=1 calls every one through the engine. */
+  if (!getter) fprintf(f, "        (void)gp_%d; _r = 0;\n", in->pc);
+  else {
   fprintf(f,
           "        { JSObject *g_ = qjs_aot_getter_of(ctx, v%u, qjs_aot_ld_u32(ecb + %d), &gp_%d);\n"
           "          _r = 0;\n"
@@ -17441,8 +17454,14 @@ static int e_fl_getter_arm(
   }
   fprintf(f,
           "            if (!_r) _r = qjs_aot_getter_invoke(ctx, caller_f, g_, v%u, &_o);\n"
-          "          } }\n%s",
-          (unsigned)rv, popr);
+          "          } }\n",
+          (unsigned)rv);
+  }
+  if (proxy)
+    fprintf(f,
+            "        if (!_r && JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT) { _o = JS_GetProperty(ctx, v%u, qjs_aot_ld_u32(ecb + %d)); _r = JS_IsException(_o) ? -1 : 1; }\n",
+            (unsigned)rv, (unsigned)rv, in->arg[2].off);
+  fprintf(f, "%s", popr);
   fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
   fprintf(f, "        if (_r > 0) {\n");
   g_e_inl_dirty = 1;
