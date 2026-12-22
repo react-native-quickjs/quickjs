@@ -11256,6 +11256,24 @@ int qjsaot_driver_main(int argc, char **argv) {
         for (li = 0; li < nc; li++)
           fprintf(f, "%s%du", li ? "," : "", (unsigned)cand[li].nfields);
         fprintf(f, "};\n");
+        /* the property storage an instance reaches (it doubles from two), 0 when the profile saw no more than the engine learns by itself
+           from the first constructs, or more than an object can hold in place */
+        fprintf(f, "static const uint8_t q2_layout_room[Q2_LAYOUT_COUNT] = {");
+        for (li = 0; li < nc; li++) {
+          uint8_t dg_[16];
+          int mp_ = 0, sz_ = 2, bi;
+          if (cand[li].proto == 1 && getenv("QJS_AOT_NOCTORROOM") == NULL) {
+            for (bi = 0; bi < 16; bi++) {
+              unsigned v = 0;
+              sscanf(cand[li].digest + bi * 2, "%2x", &v);
+              dg_[bi] = (uint8_t)v;
+            }
+            mp_ = qjs_aot_prof_ctor_max_props(dg_);
+          }
+          while (sz_ < mp_) sz_ *= 2;
+          fprintf(f, "%s%d", li ? "," : "", mp_ > 4 && sz_ <= 31 ? sz_ : 0);
+        }
+        fprintf(f, "};\n");
         fprintf(f, "static const int q2_layout_proto[Q2_LAYOUT_COUNT] = {");
         for (li = 0; li < nc; li++)
           fprintf(f, "%s%d", li ? "," : "", cand[li].proto);
@@ -11388,6 +11406,10 @@ int qjsaot_driver_main(int argc, char **argv) {
             "    if (q2_layout_proto[i] != 1 || q2_layout_state[i] != 0 ||\n"
             "        memcmp(q2_layout_digest[i], digest, 16) != 0)\n"
             "      continue;\n"
+            "    { /* every construct of the class, the interpreter's included, gives the object room for the fields it gains later */\n"
+            "      unsigned char *cb_ = *(unsigned char **)((unsigned char *)JS_VALUE_GET_PTR(fn) + QJS_AOT_OFF_OBJECT_FUNC_BYTECODE);\n"
+            "      if (cb_[QJS_AOT_OFF_FNBC_INST_INLINE_CAP] < q2_layout_room[i]) cb_[QJS_AOT_OFF_FNBC_INST_INLINE_CAP] = q2_layout_room[i];\n"
+            "    }\n"
             "    if (q2_layout_path[i][0]) {\n"
             "      /* a class of a shared digest: its row is built against the closure its path names (own data properties only) */\n"
             "      uint8_t dg2[16];\n"
