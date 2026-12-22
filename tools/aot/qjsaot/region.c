@@ -2107,6 +2107,16 @@ static int rg_add_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, RA
   if (why) fprintf(stderr, "why: %s pc %d .%s: store into class %s: %d shape arms, %d adds\n", I->g->name, in->pc, name, K->ctor, a->n, nadd);
   return 1;
 }
+/* A store dispatched on its profile's shapes whose receiver can also be an object of the class that has not gained the field yet (the profile names the shapes that hold it):
+   the adds of the plan, tried when no profiled shape matches. */
+static int rg_disp_adds(RCtx *c, RInst *I, const Q2Insn *in, const char *name, RAdd *a) {
+  int j, n = 0;
+  if (getenv("QJS_AOT_REGION_NODISPADD") != NULL || !rg_add_plan(c, I, in, name, a)) return 0;
+  for (j = 0; j < a->n; j++)
+    if (a->kind[j] == 2) { a->kind[n] = 2; a->sh[n] = a->sh[j]; a->slot[n] = a->slot[j]; a->to[n] = a->to[j]; n++; }
+  a->n = n;
+  return n > 0;
+}
 /* Whether every shape the profile saw at the read is an object holding `name` as an own data slot: the read is of a field (not an accessor the analysis resolves), and the
    profile dispatch serves it */
 static int rg_prof_data_read(const RInst *I, const Q2Insn *in, const char *name) {
@@ -4678,8 +4688,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       I->curidx = idx;
       /* T13: an op that may add or delete a field ends the stretch of the shape tests; a store of a field the profile shapes of its site all hold is a slot store and keeps it */
       if (in->rop == ROP_put_field || in->rop == ROP_put_field_xfer) {
-        RDisp wd_; char wn_[40]; int keep_ = 0;
-        if (!I->fresh && rg_atom(in, wn_, sizeof(wn_))) { g_disp_quiet = 1; keep_ = rg_disp_plan(c, I, in, wn_, 0, 1, &wd_); g_disp_quiet = 0; }
+        RDisp wd_; RAdd wa_; char wn_[40]; int keep_ = 0;
+        if (!I->fresh && rg_atom(in, wn_, sizeof(wn_))) { g_disp_quiet = 1; keep_ = rg_disp_plan(c, I, in, wn_, 0, 1, &wd_) && !rg_disp_adds(c, I, in, wn_, &wa_); g_disp_quiet = 0; }
         if (!keep_) { c->dsx_ep++; if (c->emit && rg_rmemo_on()) fprintf(o, "        rggen_++;   /* put_field */\n"); }
       } else if (!rg_neutral_in(is_root, in->rop)) {
         c->dsx_ep++;
@@ -5327,7 +5337,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           char nm[40];
           RDisp wd_;
           RAdd ad_;
-          int wdisp_ = 0;
+          int wdisp_ = 0, wadd_ = 0;
           if (u0 < 0 || u1 < 0 || !rg_atom(in, nm, sizeof(nm))) return rg_fail(c, "pc %d: put_field", in->pc);
           if (I->fresh && I->cons > 0 && rg_is_this(fn, u0)) {
             /* a field of the object this region is constructing: nothing else can see it, so the store is no effect (an exit discards the object), and it is made
@@ -5370,6 +5380,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           }
           if (rg_trust_on() && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) wdisp_ = rg_disp_plan(c, I, in, nm, 0, 1, &wd_);
           if (!wdisp_ && rg_trust_on() && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_)) && rg_add_plan(c, I, in, nm, &ad_)) wdisp_ = 2;
+          if (wdisp_ == 1 && !wd_.byname && in->rop != ROP_put_private && rg_disp_adds(c, I, in, nm, &ad_)) wadd_ = 1;
           if (wdisp_) g_rg_cls = wdisp_ == 2 ? (512u | 32u | 64u) : wd_.cls;   /* the kinds the field may hold, for the narrowing of a double store */
           if (!wdisp_ && rg_trust_on() && strcmp(nm, "length") == 0 && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) {
             if (c->emit) {
@@ -5399,12 +5410,29 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             char val[40], off[96];
             if (!wdisp_ && qq < 0 && !rg_trust_field(I, in, 1, tmp_, sizeof(tmp_))) return rg_fail(c, "pc %d: .%s has no verified position", in->pc, nm);
             snprintf(val, sizeof(val), "%sv%d", I->pfx, u0);
+            if (wadd_) {
+              /* the add of the field, reached from the dispatch below when no profiled shape matches: the whole store is made here */
+              char xm_[32], xc2[32], xg2[32], xp2[32], vb_[48];
+              int xi2_ = rg_xit(c, ii, xpc);
+              wadd_ = 1 + c->npbl++;
+              rg_xlabel(c, xi2_, in->pc, "disp-miss", xm_, sizeof(xm_));
+              rg_xlabel(c, xi2_, in->pc, "store-oldlay", xc2, sizeof(xc2));
+              rg_xlabel(c, xi2_, in->pc, "store-grow", xg2, sizeof(xg2));
+              rg_xlabel(c, xi2_, in->pc, "store-proto", xp2, sizeof(xp2));
+              snprintf(vb_, sizeof(vb_), "%sv%d", I->pfx, u1);
+              fprintf(o, "        if (0) { rga_%d:;\n", wadd_ - 1);
+              rg_add_off(c, val, &ad_, xm_);
+              fprintf(o, "        if (__builtin_expect(q2_is_proto(%s), 0)) goto %s;\n        if (__builtin_expect(Q2_ENTERS_LAYOUT((const unsigned char *)sh_), 0)) goto %s;\n        Q2_YPRO(ctx, %s);\n", val, xp2, xc2, val);
+              rg_add_swap(c, val, xg2);
+              fprintf(o, "        { JSValue sa_ = %s, *sp_ = q2_slotp(%s, off_); q2_dup_p(sa_); *sp_ = sa_; Q2_ADD_FILLED(ctx, %s, nsh_); }\n        goto rgas_%d; }\n", vb_, val, val, wadd_ - 1);
+            }
             /* an add (a shape change) promotes a nursery receiver first, so the swap counts its edges; a store into a nursery cell's existing slot is uncounted (below) */
             if (wdisp_ == 2 || getenv("QJS_AOT_REGION_NOYOUNG") != NULL) fprintf(o, "        {\n        /* a nursery receiver is promoted first: this store counts its edges */\n        Q2_YPRO(ctx, %s);\n", val);
             else fprintf(o, "        {\n");
             if (wdisp_) {
               char xd_[32];
-              rg_xlabel(c, rg_xit(c, ii, xpc), in->pc, "disp-miss", xd_, sizeof(xd_));
+              if (wadd_) snprintf(xd_, sizeof(xd_), "rga_%d", wadd_ - 1);
+              else rg_xlabel(c, rg_xit(c, ii, xpc), in->pc, "disp-miss", xd_, sizeof(xd_));
               if (wdisp_ == 2) rg_add_off(c, val, &ad_, xd_);
               else rg_disp_off(c, I, val, rg_base(fn, (Q2ValueId)u0), &wd_, xd_);
               snprintf(off, sizeof(off), "off_");
@@ -5468,6 +5496,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             rg_store_release(c, ii, in);
             fprintf(o, same_ ? "        } } }\n" : "        } }\n");
             }
+            if (wadd_) { fprintf(o, "        rgas_%d:;\n", wadd_ - 1); c->dsx_ep++; }   /* the add's shape is in no test's record: the next access tests again */
           }
           break;
         }
@@ -6408,6 +6437,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         /* a back edge polls (the root's and an inlined function's): a handler may run anything, so a poll that ran one leaves the region */
         if (fn->rpo_pos != NULL && fn->rpo_pos[B->succ_block[0]] <= fn->rpo_pos[b]) {
           int xi = rg_xit_x(c, ii, fn->blocks[B->succ_block[0]].start_pc);
+          const char *ph_ = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL && (c->ool || rg_any_construct(c)) ? "Q2_POLL_HITD" : "Q2_POLL_HIT";
           if (rg_trust_on() && getenv("QJS_AOT_REGION_POLLEXIT") == NULL)
             /* TRUST: the poll is served here and the loop goes on (a long-running region left at its first poll would run the rest generic); an
                interrupt leaves with its exception */
@@ -6437,7 +6467,6 @@ static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv,
     return;
   }
   if (name[0] != '#') { fprintf(o, "    at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, name); fprintf(o, ");\n"); return; }
-          const char *ph_ = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL && (c->ool || rg_any_construct(c)) ? "Q2_POLL_HITD" : "Q2_POLL_HIT";
   if (fs) { fprintf(o, "    rg_dbg_nm = "); rg_cstr(o, name); fprintf(o, ";\n"); }
   fprintf(o, "    at_[%d] = (uint32_t)rg_pn(ctx, %s, ", j, fv); rg_cstr(o, name); fprintf(o, ");\n");
   fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init private name %s of %s\\n\", rg_dbg_nm, rg_dbg_cls);" : "");
