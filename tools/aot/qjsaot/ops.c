@@ -7107,6 +7107,18 @@ static int e_spread_site(const Q2Func *fn, int pc);
 static int e_op_reg(const Q2Insn *x, int a);
 
 static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int reg);
+/* `new T(x)` in the body's own code, where T was one typed array constructor and one argument was given. */
+static int e_ta_ctor_site(const Q2Func *fn, const Q2Insn *in) {
+  char callee[4][33];
+  unsigned long long hits[4];
+  int kind[4], n = 0;
+  if (in->rop != ROP_construct || in->own != 0 || in->ndef < 1 || in->narg < 5 || in->win_n != 1 || in->win_reg < 0 || dest_off(fn, in) < 0 ||
+      getenv("QJS_AOT_NOTACTOR") != NULL)
+    return 0;
+  if (!qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits) || n != 1 || kind[0] != 2) return 0;
+  return strncmp(callee[0], "js_typed_array_constructor:", 27) == 0;
+}
+
 /* The test that runs a builtin call in place, for a call site whose one callee is slice, a removing splice or a one-array concat: text that ends
    before the statement making the ordinary call. Empty for any other site. */
 static void e_arr_inplace_text(char *buf, size_t n_, const char *callee, int na, const char *fnv, const char *recv, const char *a0, const char *a1) {
@@ -7306,6 +7318,15 @@ static int emit_typed_opcall(
                "      ga_r_ = qjs_aot_get_accessor(ctx, f, %s, %s, &ga_%d, fr, %d);\n"
                "      ip_ = ga_r_ > 0 ? code_ + %d : ga_r_ < 0 ? NULL : qjs_aot_step(code_ + %d, fr, f, ctx); }\n",
             in->pc, g_e_acc_recv, g_e_acc_atom, in->pc, dest_off(fn, in), in->next, in->pc);
+  } else if (e_ta_ctor_site(fn, in)) {
+    /* a 32-bit integer array made from an array: written directly when the array is a plain one (q2_ta_from_array) */
+    fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
+               "    { JSValue _o;\n"
+               "      if (!Q2_FORCE_MISS && q2_ta_from_array(ctx, f, AOT_REG(fr, %d), AOT_REG(fr, %d), AOT_REG(fr, %d), &_o)) {\n"
+               "        qjs_aot_set_reg_p(ctx, fr, %d, _o);\n"
+               "        ip_ = code_ + %d;\n"
+               "      } else ip_ = qjs_aot_step(code_ + %d, fr, f, ctx); }\n",
+            (int)in->arg[1].val, (int)in->arg[2].val, in->win_reg * 16, dest_off(fn, in), in->next, in->pc);
   } else if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) {
     /* the rest array is not made here (see e_vrs_compute): its register holds UNINITIALIZED until something outside this body needs it */
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_ = code_ + %d;\n"
