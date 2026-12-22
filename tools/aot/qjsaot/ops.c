@@ -8418,6 +8418,10 @@ int e_rxlen_getlen(const Q2Func *fn, const Q2Insn *in);
    helper is `q2_array_length`, which returns a double in an int range; the result is
    an i32 local (that is the only shape the analysis uses for it). A miss goes to the
    wrapper -- `.length` on a non-array can run a getter. */
+static int e_fl_engine_read(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, Q2ValueId rv, Q2ValueId dv, int dreg, const char *cond,
+                            const char *read);
+int qjs_aot_bundle_names(const char *name);
+uint32_t e_builtin_atom_id(const char *str);
 static int emit_typed_length(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
@@ -8458,7 +8462,16 @@ static int emit_typed_length(
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     fprintf(f, "        E_GOTO(vx, %d);\n", in->pc);
   } else {
+    /* the length of a proxy is the engine's to read */
+    int er = 0;
+    if ((g_e_fl || g_e_inl) && qjs_aot_bundle_names("Proxy") && getenv("QJS_AOT_NOPROXYREAD") == NULL) {
+      char cond[80], rd[120];
+      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT", (unsigned)rv);
+      snprintf(rd, sizeof(rd), "_o = JS_GetProperty(ctx, v%u, %uu);", (unsigned)rv, e_builtin_atom_id("length"));
+      er = e_fl_engine_read(f, fn, in, t, cur, rv, dv, dreg, cond, rd);
+    }
     if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
+    if (er) fprintf(f, "        }\n");
   }
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
@@ -8956,8 +8969,9 @@ static int emit_typed_elem_read(
     int er = 0;
     if (t->lb[kv] == E_LB_TAG && e_fl_symkey(fn, in)) {
       /* a symbol on the chain, in a proxy, behind a getter or absent: the engine reads it, and the body goes on */
-      char cond[120], rd[200];
-      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(v%u) == JS_TAG_SYMBOL", (unsigned)av, (unsigned)kv);
+      char cond[200], rd[200];
+      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) != JS_TAG_NULL && JS_VALUE_GET_TAG(v%u) != JS_TAG_UNDEFINED && JS_VALUE_GET_TAG(v%u) == JS_TAG_SYMBOL", (unsigned)av, (unsigned)av,
+               (unsigned)kv);
       snprintf(rd, sizeof(rd), "JSAtom a_ = JS_ValueToAtom(ctx, v%u); _o = JS_GetProperty(ctx, v%u, a_); JS_FreeAtom(ctx, a_);", (unsigned)kv, (unsigned)av);
       er = e_fl_engine_read(f, fn, in, t, cur, av, dv, dreg, cond, rd);
     }
@@ -15329,8 +15343,8 @@ static int emit_typed_field_chain(
     const uint8_t *dg2 = e_site_dg(fn, s2, &os2_);
     if ((g_e_fl || g_e_inl) && in->own == 0 && in->arg[6].kind == 'a' && in->arg[6].off >= 0 && dg2 != NULL && qjs_aot_prof_site_absent(dg2, os2_, in->pc) &&
         t->lb[d0v] == E_LB_TAG && getenv("QJS_AOT_NOCHAINREAD") == NULL) {
-      char cond[80], rd[160];
-      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT", (unsigned)d0v);
+      char cond[140], rd[160];
+      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) != JS_TAG_NULL && JS_VALUE_GET_TAG(v%u) != JS_TAG_UNDEFINED", (unsigned)d0v, (unsigned)d0v);
       snprintf(rd, sizeof(rd), "_o = JS_GetProperty(ctx, v%u, qjs_aot_ld_u32(ecb + %d));", (unsigned)d0v, in->arg[6].off);
       er2 = e_fl_engine_read(f, fn, in, t, cur, d0v, d1v, d1reg, cond, rd);
     }
@@ -17502,8 +17516,8 @@ static int e_fl_getter_arm(
   }
   if (proxy)
     fprintf(f,
-            "        if (!_r && JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT) { _o = JS_GetProperty(ctx, v%u, qjs_aot_ld_u32(ecb + %d)); _r = JS_IsException(_o) ? -1 : 1; }\n",
-            (unsigned)rv, (unsigned)rv, in->arg[2].off);
+            "        if (!_r && JS_VALUE_GET_TAG(v%u) != JS_TAG_NULL && JS_VALUE_GET_TAG(v%u) != JS_TAG_UNDEFINED) { _o = JS_GetProperty(ctx, v%u, qjs_aot_ld_u32(ecb + %d)); _r = JS_IsException(_o) ? -1 : 1; }\n",
+            (unsigned)rv, (unsigned)rv, (unsigned)rv, in->arg[2].off);
   fprintf(f, "%s", popr);
   fprintf(f, "        if (__builtin_expect(_r < 0, 0)) %s\n", excret);
   fprintf(f, "        if (_r > 0) {\n");
