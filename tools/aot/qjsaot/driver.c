@@ -6361,7 +6361,13 @@ int qjsaot_driver_main(int argc, char **argv) {
            builtin's). A rope, a slice or an indirect string, a non-integer index: 0. */
         /* A string for character access: a flat string as is, a rope whose linearised
            form the engine has memoised (flat on the left, empty on the right) as that flat
-           string. A rope not yet linearised is the engine's, which memoises it. */
+           string. A rope not yet linearised is left to q2_flat_rope, where the engine memoises it. */
+        "static __attribute__((noinline, cold)) int q2_flat_rope(JSContext *ctx, JSValue *v)\n"
+        "{\n"
+        "  if (JS_VALUE_GET_TAG(*v) != JS_TAG_STRING_ROPE || !qjs_aot_rope_flat(ctx, *v)) return 0;\n"
+        "  *v = *(const JSValue *)((const unsigned char *)JS_VALUE_GET_PTR(*v) + QJS_AOT_OFF_ROPE_LEFT);\n"
+        "  return JS_VALUE_GET_TAG(*v) == JS_TAG_STRING;\n"
+        "}\n"
         "static inline __attribute__((always_inline)) int q2_flat_str(JSValue *v)\n"
         "{\n"
         "  const unsigned char *p;\n"
@@ -6381,7 +6387,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{\n"
         "  const unsigned char *p;\n"
         "  uint32_t w0, w1, c;\n"
-        "  if (!q2_flat_str(&s) || a.k != 1) return 0;\n"
+        "  if (a.k != 1 || (!q2_flat_str(&s) && !q2_flat_rope(ctx, &s))) return 0;\n"
         "  p = (const unsigned char *)JS_VALUE_GET_PTR(s);\n"
         "  w0 = *(const uint32_t *)p;\n"
         "  w1 = *(const uint32_t *)(p + 4);\n"
