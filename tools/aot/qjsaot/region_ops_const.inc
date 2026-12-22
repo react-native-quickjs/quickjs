@@ -112,11 +112,13 @@
                 fprintf(o, "          if ((uint32_t)tg_ <= (uint32_t)JS_TAG_UNDEFINED) %sv%d = JS_VALUE_GET_INT(x_) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
                 fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) { double d_ = JS_VALUE_GET_FLOAT64(x_); %sv%d = d_ == 0 || d_ != d_ ? JS_TRUE : JS_FALSE; }\n", P, dv);
                 /* an object is truthy (no code runs) unless it is an HTMLDDA object, which leaves */
-                fprintf(o, "          else if (tg_ == JS_TAG_OBJECT && !Q2_HTMLDDA(ctx)) %sv%d = JS_FALSE; else goto %s; }\n", P, dv, xl);
+                /* a flat string is false when empty */
+                fprintf(o, "          else if (tg_ == JS_TAG_STRING) %sv%d = (*(const uint32_t *)((const unsigned char *)JS_VALUE_GET_PTR(x_) + QJS_AOT_OFF_JSSTRING_LEN_BITS) & 0x7fffffffu) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
+                fprintf(o, "          else if ((tg_ == JS_TAG_OBJECT && !Q2_HTMLDDA(ctx)) || tg_ == JS_TAG_SYMBOL) %sv%d = JS_FALSE; else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_TYPEOF:
                 /* `typeof x`: the name is a predefined atom, whose string the runtime never frees, so the result is borrowed. A number, a string, a boolean, undefined, null and an object are decided
-                   here (an object by its class, which runs nothing); a symbol, a bigint or anything else leaves before the instruction */
+                   here (an object by its class, which runs nothing), anything else by the engine, which runs nothing either */
                 fprintf(o, "          uint32_t ta_;\n"
                            "          if (tg_ == JS_TAG_INT || JS_TAG_IS_FLOAT64(tg_)) ta_ = %uu;\n"
                            "          else if (tg_ == JS_TAG_STRING || tg_ == JS_TAG_STRING_ROPE) ta_ = %uu;\n"
@@ -124,16 +126,16 @@
                            "          else if (tg_ == JS_TAG_UNDEFINED) ta_ = %uu;\n"
                            "          else if (tg_ == JS_TAG_NULL) ta_ = %uu;\n"
                            "          else if (tg_ == JS_TAG_BOOL) ta_ = %uu;\n"
-                           "          else goto %s;\n"
+                           "          else ta_ = qjs_aot_typeof_atom(ctx, x_);\n"
                            "          %sty%d = ta_; %sv%d = q2_atom_str_pre(ctx, ta_); }\n",
                         e_builtin_atom_id("number"), e_builtin_atom_id("string"), e_builtin_atom_id("function"), e_builtin_atom_id("object"), e_builtin_atom_id("undefined"),
-                        e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), xl, P, dv, P, dv);
+                        e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), P, dv, P, dv);
                 break;
               case REG_UN_TYPEOF_IS_UNDEFINED:
-                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 0 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
                 break;
               case REG_UN_TYPEOF_IS_FUNCTION:
-                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = JS_FALSE; else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 2 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
                 break;
             }
           }
