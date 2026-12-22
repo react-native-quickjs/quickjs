@@ -8658,6 +8658,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
         }
         if (best < 0 && hotv_ > 0 && est > RG_HOT_MAXV * lpv) { hotv_ = 0; over_ = 1; continue; }   /* too large even so: the hot callees go too, the least called first, until it fits */
         if (best < 0) break;
+        if (hotv_ > 0 && rent_ > 0 && cnt[best] != ~0ull && cnt[best] >= rent_ && est <= 2l * cap && (long)sub[best] * lpv * 10 > est * 9) break;   /* nearly the whole region, a little over the cap: out of line, it is a call on every entry and leaves an empty caller */
         gone[best] = 1;
         if (g_ncut < 1024) { g_cut[g_ncut++] = c->in[best]->key; cut_any = 1; }
       }
