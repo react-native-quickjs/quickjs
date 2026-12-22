@@ -3267,6 +3267,67 @@ static int rg_lend_text(RCtx *c, int ii, int at, RStr *pre, RStr *post, unsigned
   }
   return n;
 }
+/* Whether the value named `cv` is, on every path that reaches it, the root's `this` or one of its arguments, which the root's caller holds for the region's whole run:
+   no callee can free it. Followed through block parameters, moves, brand tests (which redefine a register with its own value) and an inlined frame's `this`
+   and arguments. `seen` holds the values being tested: one met again round a loop adds no source of its own. */
+static int rg_root_value(RCtx *c, const char *cv, int *seen, int *nseen);
+static int rg_root_value_of(RCtx *c, int n, int m, int *seen, int *nseen) {
+  RInst *A = c->in[n];
+  const Q2Func *q = &A->q;
+  const Q2Insn *d;
+  int k, id = n * 65536 + m;
+  if (m < 0 || m >= q->nvalues) return 0;
+  for (k = 0; k < *nseen; k++) if (seen[k] == id) return 1;
+  if (*nseen >= 1024) return 0;
+  seen[(*nseen)++] = id;
+  if (q->values[m].insn < 0) {
+    int b = q->values[m].block, p = q->values[m].param_of, P, s, got = 0;
+    if (b <= 0 || b >= q->nblocks || p < 0) return 0;
+    for (P = 0; P < q->nblocks; P++)
+      for (s = 0; s < q->blocks[P].nsucc; s++) {
+        if (q->blocks[P].succ_block[s] != b) continue;
+        if (p >= q->blocks[P].nedge_args[s] || !rg_root_value_of(c, n, (int)q->blocks[P].edge_arg[s][p], seen, nseen)) return 0;
+        got = 1;
+      }
+    return got;
+  }
+  if (q->values[m].insn >= q->ninsns) return 0;
+  d = &q->insns[q->values[m].insn];
+  if (d->rop == ROP_move || d->rop == ROP_move_s || d->rop == ROP_move_xfer) return d->nuse >= 1 && rg_root_value_of(c, n, (int)d->use[0], seen, nseen);
+  if (d->rop == ROP_check_brand) {
+    /* the step writes no register: the value is the one its register held before, from an earlier instruction of the block or the block's entry */
+    int reg = q->values[m].reg, b = q->values[m].block, i, j;
+    const Q2Block *B;
+    if (b < 0 || b >= q->nblocks) return 0;
+    B = &q->blocks[b];
+    for (i = q->values[m].insn - 1; i >= B->first_insn; i--) {
+      const Q2Insn *p = &q->insns[i];
+      for (j = 0; j < p->ndef; j++) if (q->values[p->def[j]].reg == reg) return rg_root_value_of(c, n, (int)p->def[j], seen, nseen);
+      for (j = 0; j < p->nredef; j++) if (p->redef_reg[j] == reg) return rg_root_value_of(c, n, (int)p->redef_val[j], seen, nseen);
+    }
+    for (j = 0; j < B->nlive_in; j++) if (B->in_reg[j] == reg) return rg_root_value_of(c, n, (int)B->in_val[j], seen, nseen);
+    return 0;
+  }
+  if (d->rop == ROP_load_this) return n == 0 ? 1 : rg_root_value(c, A->self, seen, nseen);
+  if (d->rop != ROP_get_arg && d->rop != ROP_get_arg2) return 0;
+  for (k = 0; k < q->ninsns; k++) {
+    uint16_t r = q->insns[k].rop;
+    if (r == ROP_put_arg || r == ROP_put_arg_xfer || r == ROP_special_object) return 0;
+  }
+  if (n == 0) return 1;
+  k = d->rop == ROP_get_arg2 && d->ndef >= 2 && d->def[1] == (Q2ValueId)m ? (d->narg >= 4 ? (int)d->arg[3].val : -1) : (d->narg >= 2 ? (int)d->arg[1].val : -1);
+  if (k < 0 || k >= A->nargs) return 0;
+  return rg_root_value(c, A->arg[k], seen, nseen);
+}
+static int rg_root_value(RCtx *c, const char *cv, int *seen, int *nseen) {
+  int n;
+  unsigned m;
+  char px[16];
+  if (strcmp(cv, "f_this") == 0) return 1;
+  if (sscanf(cv, "r%d_v%u", &n, &m) != 2 || n < 0 || n >= c->nin_total || c->in[n] == NULL) return 0;
+  snprintf(px, sizeof(px), "r%d_", n);
+  return strcmp(px, c->in[n]->pfx) == 0 && rg_root_value_of(c, n, (int)m, seen, nseen);
+}
 static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
   RStr live = {0};
   RInst *I = c->in[ii];
@@ -3281,6 +3342,7 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
       if (!A->cur[reg][0]) continue;
       if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && ((kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) || rg_val_is_nonref(&A->q, (int)vn_))) continue;
       if (rg_held_name(c, A->cur[reg], 0)) continue;   /* a reference the call cannot drop: the root's frame, the region's own construct or owned call result, an inlined result of those */
+      { int seen_[1024], nseen_ = 0; if (getenv("QJS_AOT_REGION_NOROOTVALUE") == NULL && rg_root_value(c, A->cur[reg], seen_, &nseen_)) continue; }
       if (getenv("QJS_AOT_REGION_OWNSTAT") != NULL && c->emit) {
         /* a temporary per-site counter: the generator names the site, the unit counts its executions and prints them at exit */
         static int osn_;
