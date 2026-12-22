@@ -48,6 +48,7 @@
               RInst *J_;
               qc_ = idg_ ? 0 : rg_cp_add(c, pg_, pn_);
               if (qc_ < 0) inl_ = 0;
+              if (inl_ && !idg_ && vbc_ == NULL && c->cphd[qc_] && memcmp(c->cpdg[qc_], ptg_[0]->digest, 16) != 0) inl_ = 0;   /* one path, one function */
               if (inl_ && vbc_ != NULL) {
                 /* every expanded call of one bound function is the one body the init checks the function has */
                 if (!c->bnd[vbc_->bnd].hasdg) { memcpy(c->bnd[vbc_->bnd].dg, ptg_[0]->digest, 16); c->bnd[vbc_->bnd].hasdg = 1; }
@@ -112,6 +113,7 @@
                     fprintf(o, "#ifdef Q2_NATIVE_%s\n        if (__builtin_expect(!q2_call_entry(%sv%d, (const void *)aot_f_%s), 0)) goto %s;\n#else\n        goto %s;\n#endif\n", ih_, I->pfx, u0, ih_, xl, xl);
                   }
                   if (c->emit && mthis_ != NULL) fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;   /* a sloppy callee boxes a primitive receiver */\n", mthis_, xl);
+                  if (!c->emit && !idg_ && vbc_ == NULL && !c->cphd[qc_]) { memcpy(c->cpdg[qc_], ptg_[0]->digest, 16); c->cphd[qc_] = 1; }   /* a bound function's body is checked where it is bound */
                   rg_noeff_add(c, I->id, in->pc);   /* the call itself runs nothing the region does not see */
                   if (c->emit) fprintf(o, "    { /* %s() inlined at pc %d */\n", pg_[0], in->pc);
                   if (!rg_walk_inst(c, ci_, rootcur, root)) return 0;

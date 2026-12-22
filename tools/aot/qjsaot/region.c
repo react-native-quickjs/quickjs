@@ -231,6 +231,7 @@ typedef struct RCtx {
   int cpn[RG_MAXCP], ncp;
   int cpk[RG_MAXCP]; int32_t cpv[RG_MAXCP];
   int cpa[RG_MAXCP];   /* a path whose function's `apply` must be the builtin (a forwarder `G.apply(this, arguments)` is expanded as a call of G): facts on the function, its prototype and Function.prototype.apply */
+  uint8_t cpdg[RG_MAXCP][16]; int cphd[RG_MAXCP];   /* a path whose function the region expands at a plain call: the init checks the function it finds is that one, by digest */
   int cpi[RG_MAXCP], cpm[RG_MAXCP];   /* a path that must be the engine's intrinsic (id + 1, magic): Math.sqrt and the like (inlined) */
   /* TRUST, loop-invariant reads: the field names some store of the region writes, whether it changes an array's elements or length, whether it runs
      code out of line (any of which ends invariance); the values found invariant (C names) and the memo slots of the second pass */
@@ -6607,6 +6608,12 @@ static void rg_emit_init(RCtx *c) {
     }
     fprintf(o, "  if (JS_IsObject(cur)) { if ((rgp_o_%s[%d] = q2_fh_hold(ctx, cur, &rgp_o_%s[%d])) == NULL)", h, q, h, q); RG_FAIL_("path hold");
     fprintf(o, "    rgp_%s[%d] = JS_MKPTR(JS_TAG_OBJECT, rgp_o_%s[%d]); } else rgp_%s[%d] = cur;\n  JS_FreeValue(ctx, cur); cur = JS_UNDEFINED;\n", h, q, h, q, h, q);
+    if (c->cphd[q] && getenv("QJS_AOT_REGION_NOPLAINDG") == NULL) {
+      fprintf(o, "  { static const uint8_t pd_[16] = {");
+      for (j = 0; j < 16; j++) fprintf(o, "%s%d", j ? ", " : "", c->cpdg[q][j]);
+      fprintf(o, "}; uint8_t dg_[16]; if (JS_VALUE_GET_TAG(rgp_%s[%d]) != JS_TAG_OBJECT || !qjs_aot_function_digest(rgp_%s[%d], dg_) || memcmp(dg_, pd_, 16) != 0)", h, q, h, q); RG_FAIL_("expanded function");
+      fprintf(o, "  }\n");
+    }
     if (c->cpi[q]) { fprintf(o, "  if (" RG_KN("MATHBUILTIN") " == NULL && !q2_is_intr(rgp_%s[%d], %d, %d))", h, q, c->cpi[q] - 1, c->cpm[q]); RG_FAIL_("path is not the builtin"); }
     if (c->cpa[q]) {
       /* `G.apply(this, arguments)` of a forwarder calls G directly only if the `apply` it reads from G is the builtin: G has no own `apply`, its prototype is Function.prototype, whose `apply` is the engine's;
