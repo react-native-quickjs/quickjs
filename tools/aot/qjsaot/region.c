@@ -9378,7 +9378,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
         fprintf(o, "    rx_%d:;\n%s", i, x->raw);
         continue;
       }
-      fprintf(o, "    rx_%d:;\n    E_EXIT_NOTE_PC(%d, %d, \"%s\");\n", i, fi, x->pc, hex);
+      if (getenv("QJS_AOT_REGION_NOSPENT") != NULL) fprintf(o, "    rx_%d:;\n    E_EXIT_NOTE_PC(%d, %d, \"%s\");\n", i, fi, x->pc, hex);
+      else fprintf(o, "    rx_%d:;\n    if (!e_rg_spent(%d, &rg_ini_%s, &rg_itry_%s)) E_EXIT_NOTE_PC(%d, %d, \"%s\");\n", i, fi, hex, hex, fi, x->pc, hex);
       if (pre_shared && x->t3 != NULL && x->t3pre != NULL) fprintf(o, "    rg_xi_ = %d; goto rx_pre;\n    rxb_%d:;\n", i, i);
       else if (x->t3pre != NULL && x->t3 != NULL) fputs(x->t3pre, o);
       if (getenv("QJS_AOT_FASTSTATS") != NULL) fprintf(o, "    rgx_%s[%d]++; rgxpc_%s[%d] = %d;\n", hex, i, hex, i, x->pc);

@@ -5750,6 +5750,15 @@ int qjsaot_driver_main(int argc, char **argv) {
         "}\n"
         "#define E_EXIT_NOTE_AT(fi, pc_, hex_, op_, why_) do { static const E_NoteD e_nd_ = {(hex_), (op_), (why_), (fi), (pc_)}; e_exit_note_c(&e_nd_); } while (0)\n"
         "#define E_EXIT_NOTE_PC(fi, pc_, hex_) E_EXIT_NOTE_AT(fi, pc_, hex_, \"region\", \"region-exit\")\n"
+        /* A region whose entries keep leaving it is switched off by itself, as one that cannot be initialised is: the function's ordinary
+           compiled body runs in its place, and its own exits are counted from zero. 1 when the exit is not to be counted against the function. */
+        "static int __attribute__((noinline, cold, unused)) e_rg_spent(int fi, uint8_t *ini, uint8_t *itry)\n"
+        "{\n"
+        "  if (*ini == 0) return 1;\n"
+        "  if (e_exi[fi] < e_gate_min() || ((uint64_t)e_exi[fi] + 1) * e_gate_div() <= E_ENTS(fi)) return 0;\n"
+        "  *ini = 0; *itry = 4; e_exi[fi] = 0;\n"
+        "  return 1;\n"
+        "}\n"
         "/* A HAND-OFF is not a deopt: it is the exit at an instruction the spec\n"
         "   body does not lower. Counting them toward the switch-off would turn off\n"
         "   every spec body after 257 calls and every measurement would time the\n"
