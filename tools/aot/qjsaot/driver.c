@@ -3286,7 +3286,11 @@ int qjs_aot_prof_unexecuted(const uint8_t dg[16], int pc) {
   int i;
   if (!e) return 0;
   for (i = 0; i < e->nunused; i++)
-    if (pc >= e->unused[i].lo && pc <= e->unused[i].hi) return 1;
+    if (pc >= e->unused[i].lo && pc <= e->unused[i].hi) {
+      /* functions of the same code share one entry: a range one of them never ran may have run in another, which the counts say */
+      if (e->nrec > 1 && getenv("QJS_AOT_NOSHAREDUSED") == NULL && qjs_aot_prof_pc_exec(dg, pc) > 0) return 0;
+      return 1;
+    }
   return 0;
 }
 
