@@ -201,6 +201,15 @@ static void rx_class32(RX *x, int pc, int ci, char *expr, size_t en)
     snprintf(expr, en, "((rb%d[(%%s) >> 6] >> ((%%s) & 63)) & 1)", k);
     return;
   }
+  if (n > 0 && get_u32(ops + (n - 1) * 8 + 4) - get_u32(ops) < 64) {
+    /* a class whose characters all lie within 64 of its first is one bit test */
+    uint32_t lo = get_u32(ops), c;
+    uint64_t m = 0;
+    for (c = lo; c - lo < 64; c++) if (rx_range32_has(ops, n, c)) m |= (uint64_t)1 << (c - lo);
+    fprintf(o, "  #define RC%d(c_) ((c_) - %uu < 64u && ((0x%llxull >> (((c_) - %uu) & 63)) & 1))\n", k, lo, (unsigned long long)m, lo);
+    snprintf(expr, en, "RC%d(%%s)", k);
+    return;
+  }
   fprintf(o, "  static const uint32_t rw%d[%d] = {", k, n * 2);
   for (i = 0; i < n * 2; i++) fprintf(o, "%s%uu", i ? "," : "", get_u32(ops + i * 4));
   fprintf(o, "};\n  #define RC%d(c_) rx_range32(rw%d, %d, (c_))\n", k, k, n);
@@ -264,6 +273,7 @@ static void rx_run(RX *x, int apc, int alen, int exitpc)
   } else {
     rx_atom_cond(x, apc, "c", cond, sizeof(cond));
     if (x->w == 8) fprintf(o, "    while (p < e) { c = *p; if (!(%s)) break; p++; }\n", cond);
+    else if (x->uni) fprintf(o, "    while (p < e) { const uint8_t *q = p; GET_CHAR(c, q, e, cbuf_type); %sif (!(%s)) break; p = q; }\n", rx_pre(x, apc), cond);
     else fprintf(o, "    while (p < e) { c = *(const uint16_t *)p; %sif (!(%s)) break; p += 2; }\n", rx_pre(x, apc), cond);
   }
   x->nlabels++;
@@ -298,7 +308,7 @@ static void rx_func(RX *x)
   const uint8_t *code = x->code;
   int pc = 0, ent = 11;
   fprintf(o, "static intptr_t rxf_%s_%d(REExecContext *s, uint8_t **capture, const uint8_t *cptr, uint32_t off)\n{\n", x->name, x->w);
-  fprintf(o, "  const int cbuf_type = %d;\n  const bool is_unicode = %d;\n  uint32_t c;\n  const uint8_t *cbuf_end = s->cbuf_end;\n  void *rpc;\n", x->w == 8 ? 0 : 1, x->uni);
+  fprintf(o, "  const int cbuf_type = %d;\n  const bool is_unicode = %d;\n  uint32_t c;\n  const uint8_t *cbuf_end = s->cbuf_end;\n  void *rpc;\n", x->w == 8 ? 0 : x->uni ? 2 : 1, x->uni);
   fprintf(o, "  StackElem *sp = s->stack_buf, *bp = s->stack_buf, *stack_end = s->stack_buf + s->stack_size;\n  (void)is_unicode; (void)c; (void)cbuf_end;\n");
   fprintf(o, "  switch (off) {\n  case 0: goto L0;\n");
   if (x->tgt[ent] && x->len > ent + 1 && code[ent] == REOP_save_start && code[ent + 1] == 0) fprintf(o, "  case %d: goto L%d;\n", ent, ent);
@@ -510,7 +520,7 @@ int rx_emit(FILE *o, const char *name, const uint8_t *bc, size_t len, int want16
   rx_preamble(o);
   x.w = 8; x.ncls = 0; x.nlabels = 0;
   rx_func(&x);
-  *has16 = want16 && !x.uni;
+  *has16 = want16 && (!x.uni || getenv("QJS_AOT_NORXUNI16") == NULL);
   if (*has16) { x.w = 16; x.ncls = 0; x.nlabels = 0; rx_func(&x); }
   free(x.tgt); free(x.skip);
   return 1;
