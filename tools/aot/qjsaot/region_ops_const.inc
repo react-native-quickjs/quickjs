@@ -11,6 +11,10 @@
             /* a name constant: the atom's string, made once at the region's first run and kept for the unit's life (a static the region only borrows), so an inlined callee
                needs no handle on its own pool and the root no per-site load */
             char an_[64];
+            if (c->emit && getenv("QJS_AOT_REGION_NOTYPEOFID") == NULL && !rg_knockbuild() && rg_tyname_const(I, in) != 0) {
+              fprintf(o, "        %sv%d = q2_atom_str_pre(ctx, %uu);\n", I->pfx, dv, rg_tyname_const(I, in));   /* a name typeof answers: always in the atom table */
+              break;
+            }
             if (c->emit) {
               qjs_aot_bundle_atom_name(pidx, an_, sizeof(an_));
               fprintf(o, "        { static JSValue lk_; static JSContext *lkc_;\n"
@@ -121,9 +125,9 @@
                            "          else if (tg_ == JS_TAG_NULL) ta_ = %uu;\n"
                            "          else if (tg_ == JS_TAG_BOOL) ta_ = %uu;\n"
                            "          else goto %s;\n"
-                           "          %sv%d = q2_atom_str(ctx, ta_); if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_UNINITIALIZED, 0)) goto %s; }\n",
+                           "          %sty%d = ta_; %sv%d = q2_atom_str_pre(ctx, ta_); }\n",
                         e_builtin_atom_id("number"), e_builtin_atom_id("string"), e_builtin_atom_id("function"), e_builtin_atom_id("object"), e_builtin_atom_id("undefined"),
-                        e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), xl, P, dv, P, dv, xl);
+                        e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), xl, P, dv, P, dv);
                 break;
               case REG_UN_TYPEOF_IS_UNDEFINED:
                 fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, xl);

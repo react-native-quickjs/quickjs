@@ -690,6 +690,35 @@ static void rg_ty_macro(FILE *o, const RInst *I, int v) {
   else if (t == RT_F64) fprintf(o, "#define %sv%d (qjs_aot_box_num(%sd%d, qjs_aot_fitsi(%sd%d)))\n", I->pfx, v, I->pfx, v, I->pfx, v);
   else if (t == RT_I32) fprintf(o, "#define %sv%d (JS_MKVAL(JS_TAG_INT, %si%d))\n", I->pfx, v, I->pfx, v);
 }
+/* The id of the predefined name a string constant is, when it is one `typeof` answers; 0 for every other instruction. */
+static uint32_t rg_tyname_const(const RInst *I, const Q2Insn *d) {
+  static const char *const N[] = {"number", "string", "boolean", "undefined", "object", "function"};
+  char s_[24];
+  int k;
+  (void)I;
+  if (d == NULL || d->rop != ROP_load_const || d->narg < 3 || d->arg[2].kind != 'c' || d->arg[1].val != REG_CONST_ATOM || !qjs_aot_bundle_atom_name((uint32_t)d->arg[2].val, s_, sizeof(s_))) return 0;
+  for (k = 0; k < 6; k++) if (strcmp(s_, N[k]) == 0) return e_builtin_atom_id(N[k]);
+  return 0;
+}
+static int rg_is_typeof(const Q2Insn *d) { return d != NULL && d->rop == ROP_unary && d->narg > 1 && (int)d->arg[1].val == REG_UN_TYPEOF && d->ndef >= 1; }
+/* An equality whose sides are the answer of a `typeof` or one of the names it answers: both are strings of the atom table, equal when their ids are. The C test of `a == b` in buf; 0 when a side is
+   anything else, or neither is a `typeof`. */
+static int rg_typeof_eq(const RInst *I, int a, int b, char *buf, size_t n) {
+  int side, any = 0;
+  char t_[2][32];
+  if (getenv("QJS_AOT_REGION_NOTYPEOFID") != NULL) return 0;
+  for (side = 0; side < 2; side++) {
+    int v = rg_base(&I->q, (Q2ValueId)(side ? b : a)), di = v >= 0 && v < I->q.nvalues ? I->q.values[v].insn : -1;
+    const Q2Insn *d = di >= 0 && di < I->q.ninsns ? &I->q.insns[di] : NULL;
+    uint32_t id;
+    if (rg_is_typeof(d) && (int)d->def[0] == v) { snprintf(t_[side], sizeof(t_[side]), "%sty%d", I->pfx, v); any = 1; }
+    else if ((id = rg_tyname_const(I, d)) != 0) snprintf(t_[side], sizeof(t_[side]), "%uu", id);
+    else return 0;
+  }
+  if (!any) return 0;
+  snprintf(buf, n, "%s == %s", t_[0], t_[1]);
+  return 1;
+}
 /* A value declared as the JSValue it is, or as its typed local plus the boxed-view macro. */
 static void rg_ty_decl(const RCtx *c, FILE *o, const RInst *I, int v) {
   int t = rg_tyof(I, v);
@@ -697,6 +726,8 @@ static void rg_ty_decl(const RCtx *c, FILE *o, const RInst *I, int v) {
   if (t == RT_F64) { fprintf(o, "    double %sd%d;\n", I->pfx, v); rg_ty_macro(o, I, v); }
   else if (t == RT_I32) { fprintf(o, "    int32_t %si%d;\n", I->pfx, v); rg_ty_macro(o, I, v); }
   else fprintf(o, "    JSValue %sv%d;\n", I->pfx, v);
+  if (I->q.values[v].insn >= 0 && I->q.values[v].insn < I->q.ninsns && rg_is_typeof(&I->q.insns[I->q.values[v].insn]) && (int)I->q.insns[I->q.values[v].insn].def[0] == v)
+    fprintf(o, "    uint32_t %sty%d = 0; (void)%sty%d;   /* the id of the name `typeof` answered */\n", I->pfx, v, I->pfx, v);
 }
 static void rg_ty_undefs(const RCtx *c, FILE *o) {
   int i, v;

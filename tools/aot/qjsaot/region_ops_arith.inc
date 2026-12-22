@@ -10,6 +10,8 @@
             } else {
             /* an equality as a value: two ints compare as ints; the other mixes of numbers, strings, booleans, null, undefined and objects that no code decides are rg_eqv's (an object against a number would run valueOf: it leaves) */
             int strict_ = in->rop == ROP_strict_eq || in->rop == ROP_strict_neq, neg_ = in->rop == ROP_neq || in->rop == ROP_strict_neq;
+            char te_[80];
+            if (rg_typeof_eq(I, u0, u1, te_, sizeof(te_))) { fprintf(o, "        %sv%d = %s(%s) ? JS_TRUE : JS_FALSE;\n", I->pfx, dv, neg_ ? "!" : "", te_); break; }
             fprintf(o, "        { int t_; if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) t_ = JS_VALUE_GET_INT(%sv%d) %s JS_VALUE_GET_INT(%sv%d);\n", I->pfx, u0, I->pfx, u1, I->pfx, u0, rg_cmpop(in->rop), I->pfx, u1);
             fprintf(o, "          else if (rg_eqv(%sv%d, %sv%d, %d, &t_)) t_ = %st_;\n          else goto %s;\n", I->pfx, u0, I->pfx, u1, strict_, neg_ ? "!" : "", xl);
             fprintf(o, "          %sv%d = t_ ? JS_TRUE : JS_FALSE; }\n", I->pfx, dv);

@@ -6242,12 +6242,17 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         if (cmp[1] == '=' && (cmp[0] == '=' || cmp[0] == '!')) {
           /* an equality: two ints compare as ints; two objects are equal when they are the same object (no code runs); a strict equality of an object with anything else is decided by the tags */
           int strict_ = ((last->sub & 0x3f) == REG_BIN_STRICT_EQ || (last->sub & 0x3f) == REG_BIN_STRICT_NEQ);
+          char te_[80];
+          if (rg_typeof_eq(I, a, bb, te_, sizeof(te_)))
+            fprintf(o, "        if ((%s(%s)) %s) { %s goto %sB%d; } else { %s goto %sB%d; }\n", cmp[0] == '!' ? "!" : "", te_, (last->sub & 0x40) ? "== 0" : "!= 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
+          else {
           fprintf(o, "        { int t_; if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) t_ = JS_VALUE_GET_INT(%sv%d) %s JS_VALUE_GET_INT(%sv%d);\n", I->pfx, a, I->pfx, bb, I->pfx, a, cmp, I->pfx, bb);
           fprintf(o, "          else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT) t_ = JS_VALUE_GET_PTR(%sv%d) %s JS_VALUE_GET_PTR(%sv%d);\n", I->pfx, a, I->pfx, bb, I->pfx, a, cmp, I->pfx, bb);
           /* the other mixes of int, boolean, null, undefined and object that no code decides (an object against a number would run valueOf: it leaves) */
           fprintf(o, "          else if (rg_eqv(%sv%d, %sv%d, %d, &t_)) t_ = %st_;\n", I->pfx, a, I->pfx, bb, strict_, cmp[0] == '!' ? "!" : "");
           fprintf(o, "          else goto %s;\n", xl2);
           fprintf(o, "          if (t_ %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n", (last->sub & 0x40) ? "== 0" : "!= 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
+          }
         } else {
         /* two ints compare as ints, any other two numbers as doubles (NaN compares false, as the engine's), anything else leaves */
         fprintf(o, "        { int c_; if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT, 1)) c_ = JS_VALUE_GET_INT(%sv%d) %s JS_VALUE_GET_INT(%sv%d);\n", I->pfx, a, I->pfx, bb, I->pfx, a, cmp, I->pfx, bb);
