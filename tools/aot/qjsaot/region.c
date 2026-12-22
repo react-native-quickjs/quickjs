@@ -6395,7 +6395,7 @@ static void rg_emit_init(RCtx *c) {
   }
   /* functions bound without making the bound function: `bind` of the function is the builtin, the function's prototype, `length` and `name` are as bind reads them, and the body the calls expand is the function's */
   for (q = 0; q < c->nbnd; q++) {
-    fprintf(o, "  { JSValue bf_ = rgp_%s[%d]; int bok_ = JS_IsObject(bf_);\n    fv = bok_ ? JS_GetPropertyStr(ctx, bf_, \"bind\") : JS_UNDEFINED;\n", h, c->bnd[q].cp);
+    fprintf(o, "  { JSValue bf_ = rgp_%s[%d]; int bok_ = JS_IsObject(bf_);\n    fv = bok_ ? rg_rd(ctx, bf_, \"bind\") : JS_UNDEFINED;\n", h, c->bnd[q].cp);
     fprintf(o, "    bok_ = bok_ && qjs_aot_is_function_bind(fv) && rg_fx_%s(ctx, bf_, \"bind\", fv) && qjs_aot_fact_bind_target(ctx, bf_, &rg_fw_%s, 1);\n", h, h);
     if (c->bnd[q].hasdg) {
       int b_;
@@ -6683,6 +6683,12 @@ static void rg_emit_learners(RCtx *c) {
   FILE *out_ = c->o;
   /* the region's set-up reads objects it did not make: a Proxy among them is never read, its traps being code the program would not run here */
   fprintf(out_, "#ifndef RG_GPT_T\n#define RG_GPT_T 1\nstatic JSValue rg_gpt(JSContext *ctx, JSValue v) { return JS_IsProxy(v) ? JS_NULL : JS_GetPrototype(ctx, v); }\n#endif\n");
+  /* obj.name as a read would give it, when a data property of the chain holds it (owned); undefined for an accessor, a Proxy on the way or a binding in its dead zone */
+  fprintf(out_, "#ifndef RG_RD_T\n#define RG_RD_T 1\nstatic JSValue rg_rd(JSContext *ctx, JSValue obj, const char *name)\n{\n  JSValue cur = JS_DupValue(ctx, obj), nx, v = JS_UNDEFINED; JSAtom a = JS_NewAtom(ctx, name); int i;\n"
+                "  for (i = 0; i < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n"
+                "    if (r < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); break; }\n"
+                "    if (r > 0) { JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); if ((d.flags & JS_PROP_GETSET) || JS_VALUE_GET_TAG(d.value) == JS_TAG_UNINITIALIZED) JS_FreeValue(ctx, d.value); else v = d.value; break; }\n"
+                "    nx = rg_gpt(ctx, cur); JS_FreeValue(ctx, cur); cur = nx;\n  }\n  JS_FreeValue(ctx, cur); JS_FreeAtom(ctx, a);\n  return v;\n}\n#endif\n");
   if (getenv("QJS_AOT_REGION_VERIFY") != NULL) {
     fprintf(c->o, "static void rg_vf_%s(JSContext *ctx, JSValue v, const char *name, uint32_t off, int w, int pc, const char *fn)\n{\n", c->hex);
     fprintf(c->o, "  static int n_; const void *sh; uint32_t o2; JSAtom a; int ok;\n  if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT) { if (n_++ < 20) fprintf(stderr, \"verify: %%s pc %%d .%%s: receiver tag %%d\\n\", fn, pc, name, (int)JS_VALUE_GET_TAG(v)); return; }\n");
@@ -6720,8 +6726,8 @@ static void rg_emit_learners(RCtx *c) {
     fprintf(c->o, "static void rg_kfacts_%s(JSContext *ctx)\n{\n  JSValue gv_ = JS_GetGlobalObject(ctx), gh_, dv_, fv_; JSAtom ga_, fa_; JSAotFact *k_; int ok_ = 1; JSValue val_[%d], dvh_[%d];\n  if (rgk_ok_%s) return;\n  rgk_try_%s++;\n", c->hex, c->ngl, c->ngl, c->hex, c->hex);
     for (q = 0; q < c->ngl; q++) {
       fprintf(c->o, "  gh_ = qjs_aot_global_holder(ctx, gv_, "); rg_cstr(c->o, c->gl[q].g); fprintf(c->o, ");\n");
-      fprintf(c->o, "  dv_ = JS_GetPropertyStr(ctx, gh_, "); rg_cstr(c->o, c->gl[q].g);
-      if (c->gl[q].f[0]) { fprintf(c->o, "); fv_ = JS_IsObject(dv_) ? JS_GetPropertyStr(ctx, dv_, "); rg_cstr(c->o, c->gl[q].f); fprintf(c->o, ") : JS_UNDEFINED;\n"); }
+      fprintf(c->o, "  dv_ = rg_rd(ctx, gh_, "); rg_cstr(c->o, c->gl[q].g);
+      if (c->gl[q].f[0]) { fprintf(c->o, "); fv_ = JS_IsObject(dv_) ? rg_rd(ctx, dv_, "); rg_cstr(c->o, c->gl[q].f); fprintf(c->o, ") : JS_UNDEFINED;\n"); }
       else fprintf(c->o, "); fv_ = JS_UNDEFINED;\n");
       fprintf(c->o, "  val_[%d] = fv_;\n  if (ok_ && JS_IsObject(dv_) && %s) {\n", q, c->gl[q].f[0] ? "JS_VALUE_GET_TAG(fv_) == JS_TAG_INT" : "1");
       fprintf(c->o, "    ga_ = JS_NewAtom(ctx, "); rg_cstr(c->o, c->gl[q].g); fprintf(c->o, "); fa_ = JS_NewAtom(ctx, "); rg_cstr(c->o, c->gl[q].f); fprintf(c->o, ");\n");
@@ -6910,11 +6916,11 @@ static void rg_emit_learners(RCtx *c) {
         /* the receiver's class: its prototype is the one the class's constructor (a global) has; the method found must be that class's target */
         fprintf(o, "    { JSValue gv_ = JS_GetGlobalObject(ctx), pr_ = rg_gpt(ctx, recv), c_, p_; uint8_t dg_[16]; t = -1;\n");
         for (t = 0; t < G->ntg; t++) {
-          fprintf(o, "      c_ = JS_GetPropertyStr(ctx, qjs_aot_global_holder(ctx, gv_, ");
+          fprintf(o, "      c_ = rg_rd(ctx, qjs_aot_global_holder(ctx, gv_, ");
           rg_cstr(o, G->cls_ctor[t]);
           fprintf(o, "), ");
           rg_cstr(o, G->cls_ctor[t]);
-          fprintf(o, "); p_ = JS_IsObject(c_) ? JS_GetPropertyStr(ctx, c_, \"prototype\") : JS_UNDEFINED;\n");
+          fprintf(o, "); p_ = JS_IsObject(c_) ? rg_rd(ctx, c_, \"prototype\") : JS_UNDEFINED;\n");
           fprintf(o, "      if (t < 0 && JS_IsObject(p_) && JS_IsObject(pr_) && JS_VALUE_GET_PTR(p_) == JS_VALUE_GET_PTR(pr_)) t = %d;\n", t);
           fprintf(o, "      JS_FreeValue(ctx, p_); JS_FreeValue(ctx, c_);\n");
         }
@@ -8846,11 +8852,11 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       fprintf(o, "    { if (!rgk_ok_%s && rgk_try_%s < 4) rg_kfacts_%s(ctx); if (!rgk_ok_%s) return aot_g_%s(ctx, f, fr, entry_pc); rgc_%d = rgk_%s[%d]; }\n", hex, hex, hex, hex, hex, g, hex, g);
       continue;
     }
-    fprintf(o, "    { JSValue gv_ = JS_GetGlobalObject(ctx), dv_, fv_;\n      dv_ = JS_GetPropertyStr(ctx, qjs_aot_global_holder(ctx, gv_, ");
+    fprintf(o, "    { JSValue gv_ = JS_GetGlobalObject(ctx), dv_, fv_;\n      dv_ = rg_rd(ctx, qjs_aot_global_holder(ctx, gv_, ");
     rg_cstr(o, c->gl[g].g);
     fprintf(o, "), ");
     rg_cstr(o, c->gl[g].g);
-    fprintf(o, "); fv_ = JS_IsObject(dv_) ? JS_GetPropertyStr(ctx, dv_, ");
+    fprintf(o, "); fv_ = JS_IsObject(dv_) ? rg_rd(ctx, dv_, ");
     rg_cstr(o, c->gl[g].f);
     fprintf(o, ") : JS_UNDEFINED;\n      JS_FreeValue(ctx, gv_); JS_FreeValue(ctx, dv_);\n      if (JS_VALUE_GET_TAG(fv_) != JS_TAG_INT) { JS_FreeValue(ctx, fv_); return aot_g_%s(ctx, f, fr, entry_pc); }\n      rgc_%d = fv_; }\n", hex, g);
   }
