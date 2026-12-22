@@ -14922,10 +14922,19 @@ static int emit_tag_cmp_value(
   else
     fprintf(f, "        b%u = c_;\n", (unsigned)dv);
   fprintf(f, "      } else {\n");
+  int er = 0;
+  if (g_e_fl && in->own == 0 && (in->rop == ROP_eq || in->rop == ROP_neq) && getenv("QJS_AOT_NOFLLOOSEEQ") == NULL) {
+    /* an object against a primitive: the engine converts it, and the body goes on */
+    char rd[200];
+    snprintf(rd, sizeof(rd), "_o = qjs_aot_loose_eq(ctx, v%u, v%u);%s", (unsigned)av, (unsigned)bv,
+             in->rop == ROP_neq ? " if (!JS_IsException(_o)) _o = JS_MKVAL(JS_TAG_BOOL, !JS_VALUE_GET_BOOL(_o));" : "");
+    er = e_fl_engine_read(f, fn, in, t, cur, av, dv, dreg, "1", rd);
+  }
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
     fprintf(stderr, "qjsaot: compare at pc %d: the wrapper declined after output\n", in->pc);
     e_fatal("internal inconsistency (see the message above)", NULL);
   }
+  if (er) fprintf(f, "        }\n");
   fprintf(f, "      }\n    }\n");
   cur[dreg] = dv;
   return 1;
