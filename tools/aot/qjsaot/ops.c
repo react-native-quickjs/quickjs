@@ -15319,12 +15319,25 @@ static int emit_typed_field_chain(
             "            v%u = _c1;\n"
             "          } else {\n",
             in->pc, in->pc, in->arg[6].off, (unsigned)d1v);
+  /* A second link no cache cell ever held (a builtin's getter such as a Set's `size`, a proxy) is read by the engine, off the first link's value. */
+  {
+    int os2_, er2 = 0;
+    const uint8_t *dg2 = e_site_dg(fn, s2, &os2_);
+    if ((g_e_fl || g_e_inl) && in->own == 0 && in->arg[6].kind == 'a' && in->arg[6].off >= 0 && dg2 != NULL && qjs_aot_prof_site_absent(dg2, os2_, in->pc) &&
+        t->lb[d0v] == E_LB_TAG && getenv("QJS_AOT_NOCHAINREAD") == NULL) {
+      char cond[80], rd[160];
+      snprintf(cond, sizeof(cond), "JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT", (unsigned)d0v);
+      snprintf(rd, sizeof(rd), "_o = JS_GetProperty(ctx, v%u, qjs_aot_ld_u32(ecb + %d));", (unsigned)d0v, in->arg[6].off);
+      er2 = e_fl_engine_read(f, fn, in, t, cur, d0v, d1v, d1reg, cond, rd);
+    }
   /* Link 2 missed: restore the receiver and hand the whole instruction over. */
   fprintf(f, "          AOT_SET_B(ctx, fr, %d, _rcv);\n", rreg * 16);
   g_e_fl_miss_ok = e_site_vouched(fn, s1) && e_site_vouched(fn, s2);
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
     g_e_fl_miss_ok = 0;
     return 0;
+  }
+  if (er2) fprintf(f, "          }\n");
   }
   if (str_mid) fprintf(f, "          }\n");
   fprintf(f, "        }\n");
