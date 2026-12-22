@@ -516,6 +516,13 @@ static const char *rg_hole_test(RCtx *c, const RInst *I, int dv, const char *xl,
   else snprintf(buf, n, "if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n          ", xl);
   return buf;
 }
+/* What a read of an element does when the array has none there: undefined where the analysis counts undefined among the values read (nothing after the read assumes otherwise), else the exit. */
+int qjs_aot_bundle_may_undef(const JSAotGenFunc *g, int v);
+static int rg_elem_undef(const RInst *I, int dv) {
+  static int off = -1;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NOABSENT") != NULL;
+  return !off && qjs_aot_bundle_may_undef(I->g, dv);
+}
 static int rg_hoist_nomut(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_HOISTNOMUT") != NULL; return v; }
 static int rg_hoist_on(RCtx *c) { static int off = -1; if (off < 0) off = getenv("QJS_AOT_REGION_NOHOIST") != NULL; return !off && rg_inv_on(c); }
 static const char *rg_orig(RCtx *c, const char *nm) {
@@ -5483,7 +5490,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                                /* TRUST: anything but a plain array leaves (a helper call that rejoined would stop the C compiler from reusing loads across it) */
                                rg_trust_on() ? (snprintf(tmp_, sizeof(tmp_), "goto %s;", xl), tmp_) : (snprintf(tmp_, sizeof(tmp_), "{ double len_; if (__builtin_expect(!q2_array_length(ctx, %sv%d, &len_, NULL, NULL), 0)) goto %s; %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)len_); }", I->pfx, u0, xl, I->pfx, dv), tmp_));
           break;
-        case ROP_get_element:
+        case ROP_get_element: {
+          char ab1_[160], ab2_[160];
           if (dv < 0 || u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: get_element", in->pc);
           {
             char dn_[32];
@@ -5535,19 +5543,27 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           }
           /* a dense fast array: one bounds check against the object's count, then the element
              borrowed in place; a hole, a packed or typed array takes the helper */
+          ab1_[0] = ab2_[0] = 0;
+          if (c->emit) {
+            if (rg_elem_undef(I, dv)) {
+              snprintf(ab1_, sizeof(ab1_), "if (!q2_elem_absent(ctx, %sv%d, %sv%d)) goto %s; ", I->pfx, u0, I->pfx, u1, xl);
+              snprintf(ab2_, sizeof(ab2_), "if (q2_elem_absent(ctx, %sv%d, %sv%d)) e_ = JS_UNDEFINED; else ", I->pfx, u0, I->pfx, u1);
+            } else snprintf(ab1_, sizeof(ab1_), "goto %s; ", xl);
+          }
           if (c->emit) fprintf(o, "        { JSValue e_; const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"
                                   "          if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_) && (uint32_t)JS_VALUE_GET_INT(%sv%d) < *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT), 1)) {\n"
                                   "            e_ = (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[(uint32_t)JS_VALUE_GET_INT(%sv%d)];\n"
-                                  "            if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n"
+                                  "            if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) { %se_ = JS_UNDEFINED; }\n"
                                   "          } else if (__builtin_expect(!q2_elem_hit_lz(%sv%d, %sv%d, &e_, 1), 0)) {\n"
                                   /* a string key names a property of a plain object through its shape (a per-site cache of the slot found), with no code run; a
                                      key or receiver the cache does not serve leaves */
                                   "            static Q2KC kc_[Q2_KC_N];\n"
-                                  "            if (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0)) goto %s;\n"
+                                  "            %sif (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0)) goto %s;\n"
                                   "          }\n"
                                   "          %sv%d = e_; }\n",
-                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, xl, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
+                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, ab1_, I->pfx, u0, I->pfx, u1, ab2_, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
           break;
+        }
 #include "region_ops_arith.inc"
 #include "region_ops_call.inc"
         case ROP_get_global: {
@@ -8961,7 +8977,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "  i = (uint32_t)JS_VALUE_GET_INT(k);\n  count = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n");
   fprintf(o, "  if (__builtin_expect(i < count, 1)) {\n    slot = &(*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i];\n");
   fprintf(o, "    if (JS_VALUE_GET_TAG(*slot) == JS_TAG_UNINITIALIZED) return 0;\n    *old = *slot; q2_dup_p(v); *slot = v; return 1;\n  }\n");
-  fprintf(o, "  if (i != count || !q2_array_plain(ctx, p, &count, &lenp) || count >= 0x7fffffffu) return 0;\n");
+  fprintf(o, "  if (i != count) return 0;\n  if (!q2_array_plain(ctx, p, &count, &lenp)) { if (!q2_elem_fill(ctx, arr, i, v)) return 0; *old = JS_UNDEFINED; ++*gen; return 1; }\n  if (count >= 0x7fffffffu) return 0;\n");
   fprintf(o, "  *old = JS_UNDEFINED; ++*gen;\n");
   fprintf(o, "  if (count + 1 > *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_SIZE)) { JSValue o_; return qjs_aot_array_push_slow(ctx, arr, v, &o_); }\n");
   fprintf(o, "  q2_dup_p(v);\n  (*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[count] = v;\n  *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n");

@@ -4874,6 +4874,39 @@ static unsigned take_class(int fi, Q2ValueId v) {
   for (i = 0; i < P.nin; i++) if (P.in[i].fn == fi && P.in[i].live) c |= P.nd[P.in[i].base + (int)v].cls;
   return c;
 }
+static const Q2Insn *take_def(const Q2Func *q, Q2ValueId v);
+/* Whether the program makes arrays longer than their elements in a way its code shows: `Array(n)` with one argument, or a store to a `length`. Only a choice of code: 1 when nothing is known. */
+int qjs_aot_bundle_sized_arrays(void) {
+  static int ans = -1;
+  int fi, k;
+  if (ans >= 0) return ans;
+  if (bundle_prepare() != 0) return 1;
+  ans = 0;
+  for (fi = 0; fi < g_bnfuncs && !ans; fi++) {
+    const Q2Func *q = &g_bfn[fi].q;
+    if (!g_bfn[fi].ok) continue;
+    for (k = 0; k < q->ninsns && !ans; k++) {
+      const Q2Insn *in = &q->insns[k];
+      char nm[16];
+      if ((in->rop == ROP_construct || in->rop == ROP_call) && in->win_n == 1 && in->nuse >= 1) {
+        const Q2Insn *cd = take_def(q, in->use[0]);
+        if (cd != NULL && cd->rop == ROP_get_global && bn_atom(cd, NULL, nm, sizeof(nm), 0) && strcmp(nm, "Array") == 0) ans = 1;
+      } else if ((in->rop == ROP_put_field || in->rop == ROP_put_field_xfer || in->rop == ROP_put_field_cn) && bn_atom(in, NULL, nm, sizeof(nm), 0) && strcmp(nm, "length") == 0) ans = 1;
+    }
+  }
+  return ans;
+}
+/* Whether the analysis counts undefined among what value `v` of `g` can be, in every context it ran the function in: only there may compiled code produce an undefined the program never stored. */
+int qjs_aot_bundle_may_undef(const JSAotGenFunc *g, int v) {
+  int fi, i, seen = 0;
+  if (v < 0 || bundle_prepare() != 0 || (fi = bundle_fn_index(g)) < 0 || !g_bfn[fi].ok || v >= g_bfn[fi].q.nvalues) return 0;
+  for (i = 0; i < P.nin; i++) {
+    if (P.in[i].fn != fi || !P.in[i].live) continue;
+    if (!(P.nd[P.in[i].base + v].cls & (K_UNDEF | K_UNK))) return 0;
+    seen = 1;
+  }
+  return seen;
+}
 static const Q2Insn *take_def(const Q2Func *q, Q2ValueId v) {
   int hop;
   for (hop = 0; hop < 32; hop++) {

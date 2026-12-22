@@ -4789,6 +4789,16 @@ static int e_xs_shape(const char hex[33], const XsCur *c) {
    exception, a suspension, or the generic body's result when the handler went elsewhere). The reload of the defs and the rechecks stay in the body. */
 static int e_t2_enabled(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_T2") != NULL && getenv("QJS_AOT_NO_XS_OUTLINE") == NULL; return v; }
 static void e_emit_ret_g(FILE *f, const char *indent, const char *hex, const char *pcexpr);
+/* The function that runs one instruction a body has no code of its own for: element reads and stores have a short way for an absent element and for filling `new Array(n)` in order. */
+int qjs_aot_bundle_sized_arrays(void);
+static const char *e_step_fn(const Q2Insn *in) {
+  static int off = -1;
+  if (off < 0) off = getenv("QJS_AOT_NOABSENTSTEP") != NULL || !qjs_aot_bundle_sized_arrays();   /* the tests cost every other store that takes the step */
+  if (off || in->next - in->pc != 7) return "qjs_aot_step";
+  if (in->rop == ROP_get_element) return "q2_step_get_el";
+  if (in->rop == ROP_put_element || in->rop == ROP_put_element_xfer) return "q2_step_put_el";
+  return "qjs_aot_step";
+}
 static int e_t2_shape(const char hex[33], int fi, const char *stepfn, const XsCur *c) {
   char key[XS_MAX_VALS * 12 + 64];
   int i, k = 0;
@@ -7196,7 +7206,7 @@ static int emit_typed_opcall(
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
     XsCur c;
     int k, q;
-    const char *stepfn = in->rop == ROP_iter_next ? "qjs_aot_iter_next" : in->rop == ROP_for_in_next ? "qjs_aot_for_in_next" : "qjs_aot_step";
+    const char *stepfn = in->rop == ROP_iter_next ? "qjs_aot_iter_next" : in->rop == ROP_for_in_next ? "qjs_aot_for_in_next" : e_step_fn(in);
     c.n = 0; g_ps_col = &c; g_ps_over = 0;
     e_emit_presync(f, fn, in, t, cur);
     g_ps_col = NULL;
@@ -7293,7 +7303,7 @@ static int emit_typed_opcall(
       "    ip_ = %s(code_ + %d, fr, f, ctx);\n",
       in->rop == ROP_iter_next ? "qjs_aot_iter_next"
       : in->rop == ROP_for_in_next ? "qjs_aot_for_in_next"
-                                   : "qjs_aot_step",
+                                   : e_step_fn(in),
       in->pc);
   fprintf(
       f,
