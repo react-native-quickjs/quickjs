@@ -67,7 +67,7 @@
                   if (q2_build(ptg_[0], &J_->q) < 0 || !J_->q.ok) { q2_free(&J_->q); J_->g = NULL; return rg_fail(c, "pc %d: the callee's IR does not build", in->pc); }
                   J_->g = ptg_[0];
                 }
-                if (rg_has_loop(&J_->q)) inl_ = 0;
+                if (rg_has_loop(&J_->q) && (!c->loopinl || J_->q.nvalues > 400 || getenv("QJS_AOT_REGION_NOPLAINLOOP") != NULL)) inl_ = 0;   /* a small callee with a loop is expanded in place, as a method is; without it the region is tried again */
                 for (ji_ = 0; inl_ && ji_ < J_->q.ninsns; ji_++) {
                   int rp_ = J_->q.insns[ji_].rop;
                   if (mthis_ == NULL && (rp_ == ROP_load_this || rp_ == ROP_get_this_field || rp_ == ROP_get_this_field2)) inl_ = 0;   /* without a receiver, a sloppy callee's `this` is the global object */
