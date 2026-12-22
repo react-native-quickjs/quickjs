@@ -249,7 +249,7 @@ typedef struct RCtx {
   char (*invn)[24]; int ninv, invcap; int nmemo;   /* TRUST: a path whose value the bundle shows is one int constant (the code uses it, the init checks it) */
   /* T13, the per-site profile-set dispatch: the shapes (class table index, ordered field list) the dispatches test against, built at init (rk_dx_); the shape-test CSE: the variable (rgd_N) that
      holds the matched shape of a value, valid while dsx_ep is the epoch it was made in (an op that may add or delete a field, and every block start, moves the epoch on) */
-  struct RDsh { int k, nn; char names[QJS_AOT_SITE_MAXF][40]; char dg[33]; } dsh[48]; int ndsh;
+  struct RDsh { int k, nn; char names[QJS_AOT_SITE_MAXF][40]; char dg[33]; uint8_t acc[QJS_AOT_SITE_MAXF]; /* the fields some access reads or writes by name */ } dsh[48]; int ndsh;
   unsigned dsx_ep; struct { int inst, base; unsigned ep; int var, blk; } dsx[96]; int ndsx; int ndx; int npbl;
   unsigned strintr;   /* the string builtins read in place (1 charCodeAt, 2 charAt): bound at init */
   /* the run-time memo of region-stable receivers: rggen_ moves at every op that may change a shape or run code the region cannot see; a receiver's matched
@@ -2116,6 +2116,7 @@ static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, i
       d->sh[j] = rg_dsh_idx(c, S.proto[j] == 2 ? -1 : RG_KPROF, &S, j);
       if (d->sh[j] < 0) return 0;
       d->slot[j] = S.slot[j];
+      if (S.slot[j] < QJS_AOT_SITE_MAXF) c->dsh[d->sh[j]].acc[S.slot[j]] = 1;
     }
     d->n = S.n;
     d->dcp = -1;
@@ -6469,7 +6470,8 @@ static void rg_emit_init(RCtx *c) {
       /* the binder of the shapes the profile names by constructor digest and ordered fields: the receiver's shape `sh` is the dispatch shape q when its prototype's own
          `constructor` is a function of that digest and the hashed shape that prototype reaches by adding the fields in order is `sh` itself; it is then held (never
          freed or edited in place) and stored. Runs no JS; a dispatch shape is tried a bounded number of times, against shapes of its own field count only (the
-         binder is also asked about receivers of the site's other shapes) */
+         binder is also asked about receivers of the site's other shapes). The profile gives a symbol key by its description: where the object's shape has a symbol,
+         that symbol is the key, unless an access of the region names the field */
       fprintf(o, "static uint8_t rk_pbt_%s[%d];\n", h, c->ndsh);
       fprintf(o, "static __attribute__((noinline, cold)) int rk_pb_%s(JSContext *ctx, const void *sh, const int8_t qs[4])\n{\n", h);
       fprintf(o, "  static const uint8_t dg_[%d][16] = {", c->ndsh);
@@ -6482,9 +6484,10 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "};\n");
       fprintf(o, "  JSObject *P = *(JSObject *const *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROTO); JSValue pv, cv; uint32_t off; uint8_t dg[16]; int i, bound = 0;\n");
       fprintf(o, "  const int cnt_ = *(const int *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n"
+                 "  const unsigned char *pw_ = (const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)((const unsigned char *)sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4;\n"
                  "  static const uint8_t nn_[%d] = {", c->ndsh);
       for (q = 0; q < c->ndsh; q++) fprintf(o, "%s%d", q ? "," : "", c->dsh[q].nn);
-      fprintf(o, "};\n");
+      fprintf(o, "};\n  (void)pw_;\n");
       fprintf(o, "  if (P == NULL) return 0;\n  pv = JS_MKPTR(JS_TAG_OBJECT, P);\n");
       /* a prototype with its own `constructor` names its class by that function's digest; one without (`C.prototype = {...}`, named in the profile by the
          function whose prototype it is) is bound on the shape alone: the class shape built from it and the profile's field names equal to the object's
@@ -6497,6 +6500,14 @@ static void rg_emit_init(RCtx *c) {
         if (D->k != RG_KPROF) continue;
         fprintf(o, "    case %d: { uint32_t at_[%d]; int j_;\n", q, D->nn > 0 ? D->nn : 1);
         for (j = 0; j < D->nn; j++) { fprintf(o, "      at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, D->names[j]); fprintf(o, ");\n"); }
+        { int any_ = 0;
+          for (j = 0; j < D->nn; j++) any_ |= !D->acc[j];
+          if (any_ && getenv("QJS_AOT_REGION_NOSYMKEY") == NULL) {
+            fprintf(o, "      { static const uint8_t ac_[%d] = {", D->nn);
+            for (j = 0; j < D->nn; j++) fprintf(o, "%s%d", j ? "," : "", D->acc[j]);
+            fprintf(o, "};\n        for (j_ = 0; j_ < %d; j_++) { uint32_t a_ = *(const uint32_t *)(pw_ + (size_t)j_ * QJS_AOT_SIZEOF_SHAPE_PROP + QJS_AOT_OFF_SHAPE_PROP_ATOM);\n"
+                       "          if (a_ != at_[j_] && a_ != 0 && !ac_[j_]) { JSValue sv_ = JS_AtomToValue(ctx, (JSAtom)a_); if (JS_VALUE_GET_TAG(sv_) == JS_TAG_SYMBOL) { JS_FreeAtom(ctx, (JSAtom)at_[j_]); at_[j_] = (uint32_t)JS_DupAtom(ctx, (JSAtom)a_); } JS_FreeValue(ctx, sv_); } } }\n", D->nn);
+          } }
         fprintf(o, "      c_ = qjs_aot_class_shape(ctx, pv, at_, %d);\n      for (j_ = 0; j_ < %d; j_++) JS_FreeAtom(ctx, (JSAtom)at_[j_]);\n      break; }\n", D->nn, D->nn);
       }
       fprintf(o, "    default: break;\n    }\n");
