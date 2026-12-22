@@ -1485,6 +1485,7 @@ static int rg_getter_site(const RInst *I, const Q2Insn *in, const char *name);
 static int rg_chain_getter(const RInst *I, const Q2Insn *in, const char *name, int link);
 static int rg_getter_pure(const RInst *I, const Q2Insn *in);
 static int rg_getter_read(RCtx *c, int ii, const Q2Insn *in, const char *name, Q2ValueId recv, Q2ValueId def, char (*rootcur)[40], const Q2Func *root);
+static int rg_has_brand(const RCtx *c);
 static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root);
 /* Walk an instance; the effects its body took end the caller's stretch (unless the body took none), and the caller's guard rule is back as it was. */
 static int rg_walk_inst(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root) {
@@ -2470,7 +2471,7 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
 }
 
 /* The call_method (as an instruction index) whose callee is v, looking after instruction k of block B and on through blocks that follow on one path.
-   Five blocks: `Color.add(Color.multiplyScalar(a, x), Color.multiplyScalar(b, y))` reads .add in one block and calls it after both arguments'
+   32 blocks: `Color.add(Color.multiplyScalar(a, x), Color.multiplyScalar(b, y))` reads .add in one block and calls it after both arguments'
    calls, four block boundaries later. */
 static int rg_find_call(const Q2Func *fn, const Q2Block *B, int k, int v) {
   const Q2Block *T = B;
@@ -5794,7 +5795,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           /* the brand of a private method on the receiver, by the engine's own test: a receiver without it exits before the check, which then raises the TypeError */
           int d_;
           if (u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: check_brand operands", in->pc);
-          if (c->emit) fprintf(o, "        if (__builtin_expect(!qjs_aot_check_brand_hit(ctx, %sv%d, %sv%d), 0)) goto %s;\n", I->pfx, u0, I->pfx, u1, xl);
+          if (c->emit && rg_trust_on() && rg_has_brand(c))
+            fprintf(o, "        if (__builtin_expect(!rg_brand_%s(ctx, %sv%d, %sv%d), 0)) goto %s;\n", c->hex, I->pfx, u0, I->pfx, u1, xl);
+          else if (c->emit) fprintf(o, "        if (__builtin_expect(!qjs_aot_check_brand_hit(ctx, %sv%d, %sv%d), 0)) goto %s;\n", I->pfx, u0, I->pfx, u1, xl);
           for (d_ = 0; d_ < in->nredef; d_++) {
             int reg_ = in->redef_reg[d_];
             if (!c->emit) continue;
@@ -6148,6 +6151,42 @@ static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv,
    receiver, with a fact on every object of the walk), the function X of every `X.call` and the builtin `call` it reaches, the push/pop builtins, the
    constructors of the region's constructs (and their class shapes), and the G.F constants. Nothing is learned from a receiver at run time; a region whose init
    fails runs its generic body. */
+/* The index of class K's one private brand among its fields, -1 when K has none or several (the brand a method requires is then not known from a receiver) */
+static int rg_brand_slot(const RCls *K) {
+  int j, at = -1;
+  for (j = 0; j < K->nn; j++)
+    if (strncmp(K->names[j], "#<brand:", 8) == 0) { if (at >= 0) return -1; at = j; }
+  return at;
+}
+static int rg_has_brand(const RCtx *c) {
+  int k;
+  for (k = 0; k < c->ncls; k++) if (rg_brand_slot(&c->cls[k]) >= 0) return 1;
+  return 0;
+}
+/* A private method's brand test without the engine's two property lookups. The class is bound at init: its prototype, and its shape, which names the prototype's brand
+   at the class's slot. A method whose home object is that prototype requires that brand (a function's home and a home's brand never change), so a receiver with the
+   brand atom at the slot has it. Anything else (another evaluation of the class, a static method, another layout) is the engine's test. Nothing is learned. The home
+   object is the word after the closure variables in the engine's function record; were it elsewhere the comparison would only miss. */
+static void rg_emit_brand(RCtx *c) {
+  FILE *o = c->o;
+  const char *h = c->hex;
+  int k;
+  fprintf(o, "#ifndef RG_BRAND_T\n#define RG_BRAND_T 1\n"
+             "static inline __attribute__((always_inline)) uint32_t rg_atom_at(const void *sh, uint32_t i)\n{\n"
+             "  const unsigned char *pw = (const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)((const unsigned char *)sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4;\n"
+             "  return *(const uint32_t *)(pw + (size_t)i * QJS_AOT_SIZEOF_SHAPE_PROP + QJS_AOT_OFF_SHAPE_PROP_ATOM);\n}\n#endif\n");
+  fprintf(o, "static inline __attribute__((always_inline)) int rg_brand_%s(JSContext *ctx, JSValue o, JSValue f)\n{\n"
+             "  if (__builtin_expect(JS_VALUE_GET_TAG(o) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(f) == JS_TAG_OBJECT, 1)) {\n"
+             "    const void *home = *(void *const *)((const unsigned char *)JS_VALUE_GET_PTR(f) + QJS_AOT_OFF_OBJECT_FUNC_VAR_REFS + sizeof(void *));\n"
+             "    const void *sh = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(o) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+             "    uint32_t n = (uint32_t)*(const int *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n", h);
+  for (k = 0; k < c->ncls; k++) {
+    int at = rg_brand_slot(&c->cls[k]);
+    if (at < 0) continue;
+    fprintf(o, "    if (rk_s_%s[%d] != NULL && home == (const void *)rk_p_%s[%d] && %du < n && rg_atom_at(sh, %du) == rg_atom_at(rk_s_%s[%d], %du)) return 1;\n", h, k, h, k, at, at, h, k, at);
+  }
+  fprintf(o, "  }\n  return qjs_aot_check_brand_hit(ctx, o, f);\n}\n");
+}
 static void rg_emit_init(RCtx *c) {
   FILE *o = c->o;
   const char *h = c->hex;
@@ -6165,6 +6204,7 @@ static void rg_emit_init(RCtx *c) {
   if (any_pop) fprintf(o, "static JSValue rg_pp_%s;\n", h);
   fprintf(o, "static void *rk_s_%s[%d]; static JSObject *rk_p_%s[%d];\n", h, c->ncls > 0 ? c->ncls : 1, h, c->ncls > 0 ? c->ncls : 1);
   if (c->ndsh > 0) fprintf(o, "static void *rk_dx_%s[%d];   /* the shapes the per-site dispatches test against (T13) */\n", h, c->ndsh);
+  if (rg_has_brand(c)) rg_emit_brand(c);
   {
     int any_pb = 0;
     for (q = 0; q < c->ndsh; q++) if (c->dsh[q].k == RG_KPROF) any_pb = 1;

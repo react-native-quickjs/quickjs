@@ -56,7 +56,10 @@ class Vec {
   plus(v) { return this.#plus(v); }
   static plusOf(o) { return o.#plus(++sides); }
 }
-function foreign() { try { Vec.plusOf({}); } catch (e) { if (e instanceof TypeError) return 1; } return 0; }
+/* another class with the same field names and its own brand */
+class Other { #x = 1; #y = 2; #mag() { return 0; } #plus(v) { return v; } len() { return this.#mag() + this.#plus(this.#x + this.#y); } }
+function foreignPlain() { try { Vec.plusOf({}); } catch (e) { if (e instanceof TypeError) return 1; } return 0; }
+function foreignBranded() { try { Vec.plusOf(new Other()); } catch (e) { if (e instanceof TypeError) return 1; } return 0; }
 function vecs() {
   const v = new Vec(3, 4), w = new Vec(6, 8);
   let s = 0, t = "", thrown = 0;
@@ -65,7 +68,7 @@ function vecs() {
     s += x.len() + x.plus(1) + Vec.plusOf(x);
     if (i % 500 === 499) {
       v.set("3"); s += v.len(); t += v.plus(1); v.set(3);
-      thrown += foreign();
+      thrown += foreignPlain() + foreignBranded();
     }
   }
   return [s, t, thrown, sides];
@@ -171,7 +174,7 @@ clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/
 clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-aot" "$W/run.c" "$W/aot.o" "$W/u.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
 "$W/run-aot" "$W/repro-reg.bc" > "$W/aot.out"
 grep -q "#mag() inlined\|<null>() inlined\|() inlined at" "$W/u.c" || { echo "FAIL: no private method is expanded"; exit 1; }
-grep -q "check_brand_hit" "$W/u.c" || { echo "FAIL: no region tests a private method's brand"; exit 1; }
+grep -q "!rg_brand_" "$W/u.c" || { echo "FAIL: no region tests a private method's brand"; exit 1; }
 # the regions run: each is entered, its init succeeds and no entry is bypassed
 QJS_AOT_FASTSTATS=1 "$gen" --out "$W/s.c" --layout-header "$W/s-l.h" --profile "$W/p.qjsprof" \
   --min-calls 100 --min-loop-iters 100 "$W/repro-reg.bc" > "$W/gen-stats.log" 2>&1
