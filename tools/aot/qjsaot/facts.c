@@ -747,7 +747,7 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
         !qjs_aot_prof_unexecuted(dg, in->opc)) {
       /* Shapes that all hold the field in one slot make a group like one shape does: a receiver of any of them is read at the same offset, so a test
          that finds one of them serves every later access of the group on that receiver. */
-      int sl[4], a, same = sites[k].hot && sites[k].own == 0 && fn->g->func_kind == 0 && getenv("QJS_AOT_NOMULTIGROUP") == NULL &&
+      int sl[4], a, same = sites[k].own == 0 && fn->g->func_kind == 0 && getenv("QJS_AOT_NOMULTIGROUP") == NULL &&
                            qjs_aot_prof_site_slots(dg, osite, ns, sl, 4) && sl[0] >= 0;
       for (a = 1; same && a < ns; a++) same = sl[a] == sl[0];
       if (!same) {
