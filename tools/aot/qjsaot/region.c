@@ -3356,6 +3356,20 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
     }
     if (a2 == 0) break;
   }
+  /* The call's own receiver, function and arguments are held for its whole run, dead after it or not: the callee reads them without a reference of its own, and one
+     borrowed from a field would go when the callee drops that field. */
+  if (getenv("QJS_AOT_REGION_NOARGHOLD") == NULL) {
+    int k, n = call->nuse + (call->win_val != NULL ? call->win_n : 0);
+    for (k = 0; k < n; k++) {
+      int v = (int)(k < call->nuse ? call->use[k] : call->win_val[k - call->nuse]), seen_[1024], nseen_ = 0;
+      char nm[32], line[96];
+      if (v < 0 || v >= I->q.nvalues || rg_val_is_nonref(&I->q, v)) continue;
+      snprintf(nm, sizeof(nm), "%sv%d", I->pfx, v);
+      snprintf(line, sizeof(line), "        rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, %s);\n", nm);
+      if (rg_held_name(c, nm, 0) || rg_root_value(c, nm, seen_, &nseen_) || (live.p != NULL && strstr(live.p, line) != NULL)) continue;
+      rs_add(&live, "%s", line);
+    }
+  }
   if (live.p) { fputs(live.p, o); rs_add(&c->ools, "%s", live.p); free(live.p); }
 }
 
