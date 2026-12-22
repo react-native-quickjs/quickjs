@@ -12156,6 +12156,13 @@ static int emit_alloc_op(
       break;
     case ROP_array_from:
       if (in->win_n < 0) return 0;
+      if (in->win_n == 0 && !cp && in->own == 0 && in->ndef == 1) {
+        int room = e_fill_room(fn, in->def[0], in->pc);
+        if (room >= 4) {
+          snprintf(call, sizeof(call), "q2_new_array_room(ctx, %du, &_o)", room);
+          break;
+        }
+      }
       snprintf(call, sizeof(call), "qjs_aot_array_from(ctx, &AOT_REG(fr, %d), %d, &_o)",
                in->win_reg * 16, in->win_n);
       break;
