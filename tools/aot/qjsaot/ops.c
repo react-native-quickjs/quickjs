@@ -2883,7 +2883,7 @@ static int g_e_ax_blk[E_MAX_STUBS];
 /* Audit aid (QJS_AOT_POISON_LOCALS=1): every unit local starts as a recognisable wrong value instead of 0/undefined, so a value that some entry path
    (an OSR entry, a resume) uses without defining it shows up as a wrong result against the interpreter. */
 static int e_poison_locals(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_POISON_LOCALS") != NULL; return v; }
-static int g_e_osr_res[16], g_e_osr_res_n;
+static int g_e_osr_res[64], g_e_osr_res_n;
 /* The blocks a never-run path of the spec body rejoins (see e_cold_cut): the body leaves at the first never-run instruction, the
    interpreter runs the cold path, and the body is entered again at one of these blocks, through its loop-entry code (osr_<pc>). */
 static int g_e_rj[48], g_e_rj_n, g_e_cold_rejoin;
@@ -21699,8 +21699,9 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     for (ib = 0; ib < osr_n; ib++) osr_ypc[ib] = -1;
     g_e_osr_res_n = 0;
     /* A generator or async function is resumed at the instruction after each suspension,
-       with every live register in the frame: those blocks are entries too. */
-    for (ib = 0; ib < fn->ninsns && osr_n < 16; ib++) {
+       with every live register in the frame: those blocks are entries too. A resume point left out runs in the generic body
+       up to the next suspension. */
+    for (ib = 0; ib < fn->ninsns && osr_n < (getenv("QJS_AOT_NOMORERESUME") != NULL ? 16 : 48); ib++) {
       const Q2Insn *si = &fn->insns[ib];
       const ERole *sr = e_roles[si->rop];
       int sb, dup = 0, j;

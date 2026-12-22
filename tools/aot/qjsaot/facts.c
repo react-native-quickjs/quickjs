@@ -759,6 +759,10 @@ static int build_groups(const Q2Func *fn, EFacts *f) {
     } else if (!qjs_aot_prof_site_own(dg, osite)) {
       continue;
     }
+    /* A generator or async function is entered in the middle: a read the profile ran often may lie in a part this run has not come to,
+       and the entry would refuse every resume until it does. Such a function's inherited reads test their own cell where they run. (An
+       own slot is asked of the shape itself when its cell is empty.) */
+    if (sites[k].proto != 0 && fn->g->func_kind != 0 && getenv("QJS_AOT_COROHOT") == NULL) sites[k].hot = 0;
     if (qjs_aot_prof_unexecuted(dg, in->opc)) continue;
     for (j = 0; j < ng; j++) {
       if (gshape[j] == (int64_t)shapes[0] && groups[j].own == sites[k].own) {
