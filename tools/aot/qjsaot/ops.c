@@ -12848,7 +12848,7 @@ static int emit_inl_guard(
     } else {
       /* A callee read through a method table (D1) has its bound entry in `pme<value>`: compare that, as the native-call chain does, and
          the value's own entry only when the table gave none. */
-      char pmpre[128] = "", pmpost[8] = "", codeid[160] = "";
+      char pmpre[160] = "", pmpost[8] = "", codeid[164] = "", noent[200] = "";
       if (e_copy_tiny_pure(fn, in->inlg - 1) && (q2_is_sel(in) || in->xpc >= 0)) {
         const unsigned char *cd = iv->g->code;
         int cn = iv->g->len, q;
@@ -12856,9 +12856,16 @@ static int emit_inl_guard(
         for (q = 0; q < cn; q++) fprintf(f, "%s%u", q ? "," : "", (unsigned)cd[q]);
         fprintf(f, "};\n");
         snprintf(codeid, sizeof(codeid), " || q2_code_is(%s, cbk_%d, %d)", cexp, in->inlg - 1, cn);
+        /* a function with no compiled entry in the unit is still known by its code */
+        snprintf(noent, sizeof(noent), "if (__builtin_expect(!q2_code_is(%s, cbk_%d, %d), 0)) ", cexp, in->inlg - 1, cn);
       }
       if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME && g_pm_flag != NULL && (unsigned)cv < (unsigned)g_pm_flag_n && g_pm_flag[cv]) {
-        snprintf(pmpre, sizeof(pmpre), "pme%u != NULL ? pme%u == (const void *)aot_f_%s : ", (unsigned)cv, (unsigned)cv, callee);
+        /* a callee known by its code has byte-identical twins with entries of their own: the code test applies whatever the table named */
+        snprintf(pmpre, sizeof(pmpre), "%spme%u != NULL ? pme%u == (const void *)aot_f_%s : ", codeid[0] ? "(" : "", (unsigned)cv, (unsigned)cv, callee);
+        if (codeid[0]) {
+          memmove(codeid + 1, codeid, strlen(codeid) + 1);
+          codeid[0] = ')';
+        }
         snprintf(pmpost, sizeof(pmpost), ")");
       } else {
         pmpost[0] = 0;
@@ -12874,10 +12881,10 @@ static int emit_inl_guard(
           "#endif\n"
           "      E_GOTO(vx, %d); }\n"
           "#else\n"
-          "    E_GOTO(vx, %d);\n"
+          "    %sE_GOTO(vx, %d);\n"
           "#endif\n",
           callee, pmpre, e_cc_fnv(fn, in, cexp, callee), cexp, callee, e_cc_ixv(fn, in, cexp, callee), codeid, ")", in->pc, cexp, callee, cexp, cexp, cexp, cexp, cexp, cexp, rexp, in->pc,
-          in->pc);
+          noent, in->pc);
     }
   }
   }
