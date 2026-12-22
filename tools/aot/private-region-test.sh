@@ -2,7 +2,8 @@
 #
 # Private fields, private methods and getters read inside fast regions give the interpreter's answer: a static private field
 # as a field's initial value (also after a static method stores it), chained getter reads, a getter with a side effect
-# run exactly once per read, and a private method called on a foreign object (a TypeError).
+# run exactly once per read, and a private method called on a foreign object (a TypeError). The regions must run: entered,
+# initialised and never bypassed.
 #
 # Checks stack VM, register VM, and AOT.
 #
@@ -38,6 +39,10 @@ class Shape {
   run(o) { return this.#twice(this.mat.gloss) + o.mat.amb + this.counted.gloss + Math.max(this.mat.gloss, o.mat.gloss); }
   static call(o) { return o.#twice(1); }
 }
+/* private names the constructor of the built class does not hold itself: inherited ones, and one only a method uses */
+class Base { #p = null; constructor(p) { this.#p = p; } get p() { return this.#p; } }
+class Sub extends Base { #r = 0; constructor(p, r) { super(p); this.#r = r; } get r() { return this.#r; } }
+class Count { #n = 0; bump(v) { this.#n = this.#n + v; return this.#n; } }
 function run() {
   let s = 0, thrown = 0;
   const a = new Shape(new Mat(3, 1)), b = new Shape(new Mat(5, 2));
@@ -47,6 +52,8 @@ function run() {
     s += a.run(i % 500 === 499 ? odd : b) + Shape.call(a);
     const m = new Mat(i & 3, i & 1);
     s += m.sum();
+    const x = new Sub(i & 7, 2), c = new Count();
+    s += x.p + x.r + c.bump(i & 3);
     if (i % 1000 === 999) {
       Mat.bump();
       try { Shape.call(odd); } catch (e) { if (e instanceof TypeError) thrown++; }
@@ -134,6 +141,15 @@ clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/
 clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-aot" "$W/run.c" "$W/aot.o" "$W/u.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
 "$W/run-aot" "$W/repro-reg.bc" > "$W/aot.out"
 grep -q "check_brand_hit" "$W/u.c" || { echo "FAIL: no region tests a private method's brand"; exit 1; }
+# the regions run: each is entered, its init succeeds and no entry is bypassed
+QJS_AOT_FASTSTATS=1 "$gen" --out "$W/s.c" --layout-header "$W/s-l.h" --profile "$W/p.qjsprof" \
+  --min-calls 100 --min-loop-iters 100 "$W/repro-reg.bc" > "$W/gen-stats.log" 2>&1
+clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/s.c" -o "$W/s.o"
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-stats" "$W/run.c" "$W/aot.o" "$W/s.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+QJS_AOT_STATS=1 "$W/run-stats" "$W/repro-reg.bc" > /dev/null 2> "$W/stats.err"
+grep -q "^region [0-9a-f]* entered [1-9]" "$W/stats.err" || { echo "FAIL: no region is entered"; exit 1; }
+if grep -q "init-failures\|region init" "$W/stats.err"; then echo "FAIL: a region is bypassed"; grep "init" "$W/stats.err" | head -3; exit 1; fi
+
 WANT=$(cat "$W/stk.out")
 case "$WANT" in *:40:40000) ;; *) echo "FAIL stk: got '$WANT', want 40 TypeErrors and 40000 counted reads"; exit 1;; esac
 

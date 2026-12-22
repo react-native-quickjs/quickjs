@@ -6138,8 +6138,9 @@ static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv,
     return;
   }
   if (name[0] != '#') { fprintf(o, "    at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, name); fprintf(o, ");\n"); return; }
-  fprintf(o, "    at_[%d] = (uint32_t)qjs_aot_closure_private_atom(ctx, %s, ", j, fv); rg_cstr(o, name); fprintf(o, ");\n");
-  fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init private name\\n\");" : "");
+  if (fs) { fprintf(o, "    rg_dbg_nm = "); rg_cstr(o, name); fprintf(o, ";\n"); }
+  fprintf(o, "    at_[%d] = (uint32_t)rg_pn(ctx, %s, ", j, fv); rg_cstr(o, name); fprintf(o, ");\n");
+  fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init private name %s of %s\\n\", rg_dbg_nm, rg_dbg_cls);" : "");
 }
 /* TRUST (AOT-REDESIGN.md, the class table; reviewer item 6): everything the region assumes is bound ONCE, by rg_init_HEX at the first entry, and stated as facts
    of the region's word; the fast path then tests the word only. Bound here, in order: the globals read as values (their atoms), the constant paths G.f... (a fact
@@ -6276,6 +6277,32 @@ static void rg_emit_init(RCtx *c) {
   fprintf(o, "  if (name[0] != '#') return JS_NewAtom(ctx, name);\n  if (JS_GetOwnPropertyNames(ctx, &t, &n, obj, JS_GPN_PRIVATE_MASK) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n");
   fprintf(o, "  for (i = 0; i < n; i++) { const char *s = JS_AtomToCString(ctx, t[i].atom); if (s != NULL && strcmp(s, name) == 0) { if (++m == 1) a = JS_DupAtom(ctx, t[i].atom); } JS_FreeCString(ctx, s); }\n");
   fprintf(o, "  JS_FreePropertyEnum(ctx, t, n);\n  if (m != 1) { JS_FreeAtom(ctx, a); return 0; }\n  return a;\n}\n");
+  /* the atom of the private name `name` of an instance of the class `fv` (a new reference). The constructor holds only the names it uses itself, so every constructor of the chain and the
+     functions of each prototype are asked; 0 when none holds the name, or when two hold different names spelled alike */
+  fprintf(o, "#ifndef RG_PN_T\n#define RG_PN_T 1\n"
+             "static int rg_pn_try(JSContext *ctx, JSValue fn, const char *name, JSAtom *a) {\n"
+             "  JSAtom b = qjs_aot_closure_private_atom(ctx, fn, name);\n"
+             "  if (b == 0) return 1;\n"
+             "  if (*a == 0) { *a = b; return 1; }\n"
+             "  int same = *a == b; JS_FreeAtom(ctx, b); return same;\n}\n"
+             "static JSAtom rg_pn(JSContext *ctx, JSValue fv, const char *name) {\n"
+             "  JSValue cur = JS_DupValue(ctx, fv), nx; JSAtom a = 0; int depth, ok = 1;\n"
+             "  for (depth = 0; ok && depth < 8 && JS_IsFunction(ctx, cur); depth++) {\n"
+             "    JSPropertyEnum *t; uint32_t n, i; JSPropertyDescriptor d; JSValue p = JS_UNDEFINED; JSAtom pa = JS_NewAtom(ctx, \"prototype\");\n"
+             "    ok = rg_pn_try(ctx, cur, name, &a);\n"
+             "    if (JS_GetOwnProperty(ctx, &d, cur, pa) > 0) { p = d.value; JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); }\n"
+             "    JS_FreeAtom(ctx, pa);\n"
+             "    if (JS_IsObject(p) && JS_GetOwnPropertyNames(ctx, &t, &n, p, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) >= 0) {\n"
+             "      for (i = 0; ok && i < n; i++) if (JS_GetOwnProperty(ctx, &d, p, t[i].atom) > 0) {\n"
+             "        ok = rg_pn_try(ctx, d.value, name, &a) && rg_pn_try(ctx, d.getter, name, &a) && rg_pn_try(ctx, d.setter, name, &a);\n"
+             "        JS_FreeValue(ctx, d.value); JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); }\n"
+             "      JS_FreePropertyEnum(ctx, t, n);\n"
+             "    }\n"
+             "    JS_FreeValue(ctx, p); nx = JS_GetPrototype(ctx, cur); JS_FreeValue(ctx, cur); cur = nx;\n"
+             "  }\n"
+             "  JS_FreeValue(ctx, cur);\n"
+             "  if (!ok) { JS_FreeAtom(ctx, a); a = 0; }\n"
+             "  return a;\n}\n#endif\n");
   /* an own plain data property, no code run */
   fprintf(o, "static int rg_dat_%s(JSContext *ctx, JSValue obj, const char *name, JSValue *out)\n{\n  JSPropertyDescriptor d; JSAtom a; int r;\n", h);
   fprintf(o, "  if (!JS_IsObject(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n", h);
@@ -6324,7 +6351,7 @@ static void rg_emit_init(RCtx *c) {
   fprintf(o, "      qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); }\n", h, h);
   fprintf(o, "    JS_FreeValue(ctx, cur); cur = nx;\n  }\n  JS_FreeValue(ctx, cur); JS_FreeAtom(ctx, a);\n  return ok;\n}\n");
 
-  fprintf(o, "static int rg_init_%s(JSContext *ctx)\n{\n  JSValue gv = JS_GetGlobalObject(ctx), F = JS_UNDEFINED, P = JS_UNDEFINED, fv = JS_UNDEFINED, cur = JS_UNDEFINED, nx = JS_UNDEFINED;\n  int ok = 0;\n  (void)F; (void)P; (void)fv; (void)cur; (void)nx;\n"
+  fprintf(o, "static int rg_init_%s(JSContext *ctx)\n{\n  JSValue gv = JS_GetGlobalObject(ctx), F = JS_UNDEFINED, P = JS_UNDEFINED, fv = JS_UNDEFINED, cur = JS_UNDEFINED, nx = JS_UNDEFINED;\n  int ok = 0;\n  const char *rg_dbg_nm = \"\", *rg_dbg_cls = \"\"; (void)rg_dbg_nm; (void)rg_dbg_cls;\n  (void)F; (void)P; (void)fv; (void)cur; (void)nx;\n"
              "  /* the unit's teardown releases what an init holds (class shapes, functions) for the runtime it has recorded: a region may be the first holder */\n"
              "  if (q2_cc_rt == NULL) q2_cc_rt = JS_GetRuntime(ctx);\n", h);
   /* globals read as values */
@@ -6377,6 +6404,7 @@ static void rg_emit_init(RCtx *c) {
   for (k = 0; k < c->ncls; k++) {
     const RCls *K = &c->cls[k];
     fprintf(o, "  /* class %s (%d fields) */\n", K->ctor, K->nn);
+    if (fs) fprintf(o, "  rg_dbg_cls = \"%s\";\n", K->ctor);
     {
       /* the class constructor is a global (`Vec`) or a constant path (`NS.Vec`): every link a data property under a watched fact */
       char pt_[48], *seg_[4], *d_;
