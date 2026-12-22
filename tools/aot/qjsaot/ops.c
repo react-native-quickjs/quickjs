@@ -4810,6 +4810,7 @@ int qjs_aot_bundle_sized_arrays(void);
 static const char *e_step_fn(const Q2Insn *in) {
   static int off = -1;
   if (off < 0) off = getenv("QJS_AOT_NOABSENTSTEP") != NULL || !qjs_aot_bundle_sized_arrays();   /* the tests cost every other store that takes the step */
+  if (!off && in->rop == ROP_construct && in->win_n == 1 && in->next - in->pc == 10 && getenv("QJS_AOT_NONEWARRSTEP") == NULL) return "q2_step_new_arr";
   if (off || in->next - in->pc != 7) return "qjs_aot_step";
   if (in->rop == ROP_get_element) return "q2_step_get_el";
   if (in->rop == ROP_put_element || in->rop == ROP_put_element_xfer) return "q2_step_put_el";
