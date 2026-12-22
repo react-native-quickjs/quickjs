@@ -3953,6 +3953,7 @@ static int e_must_exit(const Q2Func *fn, const Q2Insn *in) {
 
 int qjs_aot_prof_site_proto(const uint8_t dg[16], int site);
 int qjs_aot_layout_site(const uint8_t dg[16], int site, int *layout, int *slot);
+void qjs_aot_layout_note_user(const uint8_t dg[16], int layout);
 int qjs_aot_shape_in_layout_family(int shape_id);
 int qjs_aot_shape_in_layout_table(int shape_id);
 int e_facts_poly_op(const Q2Insn *in);
@@ -16488,6 +16489,10 @@ static void e_compute_group_layouts(const Q2Func *fn, int ng) {
       lay = l;
     }
     g_e_glay[g] = lay;
+    if (lay != 0) {
+      int os_;
+      qjs_aot_layout_note_user(e_site_dg(fn, gr->sites[0], &os_), lay);
+    }
     if (lay == 0) {
       int pure = 0, rl = e_facts_group_layout(fn, g_e_facts, g, &pure);
       if (rl != 0 && !pure) g_e_gret[g] = rl;

@@ -2822,6 +2822,41 @@ int qjs_aot_layout_of_ctor(const char hex[33]) {
     }
   return id;
 }
+/* The functions whose compiled bodies test an object against a layout: an object-literal layout is built when one of them is bound. */
+static struct { uint8_t dg[16]; int layout; } *g_layuser;
+static int g_nlayuser, g_clayuser;
+void qjs_aot_layout_note_user(const uint8_t dg[16], int layout) {
+  int i;
+  if (dg == NULL || getenv("QJS_AOT_NOLAYOUTUSER") != NULL) return;
+  for (i = 0; i < g_nlayuser; i++)
+    if (g_layuser[i].layout == layout && memcmp(g_layuser[i].dg, dg, 16) == 0) return;
+  if (g_nlayuser == g_clayuser) {
+    int c = g_clayuser ? g_clayuser * 2 : 64;
+    void *p = realloc(g_layuser, (size_t)c * sizeof(*g_layuser));
+    if (p == NULL) return;
+    g_layuser = p;
+    g_clayuser = c;
+  }
+  memcpy(g_layuser[g_nlayuser].dg, dg, 16);
+  g_layuser[g_nlayuser++].layout = layout;
+}
+static void e_layout_users_emit(FILE *f) {
+  int i, k;
+  fprintf(f, "static const struct { uint8_t dg[16]; uint32_t layout; } q2_layout_user[] = {\n");
+  for (i = 0; i < g_nlayuser; i++) {
+    fprintf(f, "  {{");
+    for (k = 0; k < 16; k++) fprintf(f, "%s0x%02x", k ? "," : "", g_layuser[i].dg[k]);
+    fprintf(f, "}, %du},\n", g_layuser[i].layout);
+  }
+  fprintf(f, "  {{0}, 0u}\n};\n"
+             "static int q2_layout_has_user(uint32_t i)\n"
+             "{\n"
+             "  uint32_t k;\n"
+             "  for (k = 0; k < sizeof(q2_layout_user) / sizeof(q2_layout_user[0]); k++)\n"
+             "    if (q2_layout_user[k].layout == i + 1u) return 1;\n"
+             "  return 0;\n"
+             "}\n");
+}
 int qjs_aot_layout_site(const uint8_t dg[16], int site, int *layout, int *slot) {
   static ELayoutInfo tab[E_LAYOUT_MAX];
   static int ntab = -1;
@@ -11529,6 +11564,7 @@ int qjsaot_driver_main(int argc, char **argv) {
                 "void *q2_layout_chain[Q2_LAYOUT_COUNT][Q2_MAXF + 1];\n"
                 "static uint8_t q2_layout_state[Q2_LAYOUT_COUNT];\n"
                 "static JSRuntime *q2_owner_rt;\n");
+        e_layout_users_emit(f);
         fprintf(f, "static const char *const q2_layout_fields[Q2_LAYOUT_COUNT][Q2_MAXF] = {\n");
         for (li = 0; li < nc; li++) {
           const char **fld = NULL;
@@ -11666,9 +11702,20 @@ int qjsaot_driver_main(int argc, char **argv) {
             "  uint32_t i;\n"
             "  if (!q2_claim(JS_GetRuntime(ctx))) return 0;\n"
             "  for (i = 0; i < Q2_LAYOUT_COUNT; i++)\n"
-            "    if (q2_layout_proto[i] == 2 && q2_layout_state[i] == 0)\n"
+            "    if (q2_layout_proto[i] == 2 && q2_layout_state[i] == 0 && !q2_layout_has_user(i))\n"
             "      q2_build_one(ctx, i, qjs_aot_object_prototype(ctx));\n"
             "  return 0;\n"
+            "}\n"
+            "/* A function is bound: the object-literal layouts it reads are built against the Object.prototype of its own realm. */\n"
+            "void qjs_aot_layouts_build_for(JSContext *ctx, const uint8_t digest[16])\n"
+            "{\n"
+            "  uint32_t k;\n"
+            "  for (k = 0; k < sizeof(q2_layout_user) / sizeof(q2_layout_user[0]); k++) {\n"
+            "    uint32_t i = q2_layout_user[k].layout;\n"
+            "    if (i == 0 || q2_layout_proto[i - 1u] != 2 || q2_layout_state[i - 1u] != 0 || memcmp(q2_layout_user[k].dg, digest, 16) != 0) continue;\n"
+            "    if (!q2_claim(JS_GetRuntime(ctx))) return;\n"
+            "    q2_build_one(ctx, i - 1u, qjs_aot_object_prototype(ctx));\n"
+            "  }\n"
             "}\n"
             "/* Whether a constructor digest still has a layout to build. */\n"
             "int qjs_aot_layout_ctor(const uint8_t digest[16])\n"
