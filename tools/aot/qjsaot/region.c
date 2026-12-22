@@ -1140,7 +1140,7 @@ static void rg_cen_point(RCtx *c, RInst *I, int pc) {
 }
 
 /* The accumulator the root returns, when the root may fill a shell its caller gives (QJS_AOT_REGION_RETSLOT=1): its construct, else -1. */
-static int rg_retslot_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_RETSLOT") != NULL && getenv("QJS_AOT_REGION_NORETSLOT") == NULL; return v; }
+static int rg_retslot_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_NORETSLOT") == NULL; return v; }
 static int rg_acc_cons(const RCtx *c) {
   int k;
   for (k = 0; k < c->ncons; k++) if (c->cons[k].stack && c->cons[k].accum) return k;
@@ -7557,7 +7557,7 @@ static int sr_lend_ok(RSR *s, int j, int idx, int n, int kidx, int v) {
 unsigned long long qjs_aot_prof_pc_count(const uint8_t dg[16], int pc);
 /* a moved object costs about a heap one plus the copy: a place the profile reaches a quarter of the times the object is made or less (raytrace's closest-hit `best = info`, 22%) */
 static unsigned long long sr_mat_ratio(void) { const char *e = getenv("QJS_AOT_REGION_MATRATIO"); return e != NULL ? (unsigned long long)atoi(e) : 4ull; }
-static int sr_accum_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_ACCUM") != NULL && getenv("QJS_AOT_REGION_NOACCUM") == NULL; return v; }
+static int sr_accum_on(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_NOACCUM") == NULL; return v; }
 /* The accumulator a move assigns into: a stack object of the root that the root returns, whose value the move's result joins (it flows over an edge into a parameter the accumulator reaches), with
    none of the accumulator's values used after the move. -1 when there is none. */
 static int sr_acc_target(RSR *s, RInst *A, int n, int idx) {
@@ -7639,7 +7639,9 @@ static int sr_mat_move(RSR *s, RInst *A, int n, int idx) {
   int q, acc;
   for (q = 0; q < s->nok && s->okinst[q] != n; q++) {}
   if (q == s->nok || in->ndef < 1) return 0;
-  if (g_sr_nomat || !sr_mat_on() || A->g == NULL || s->nmat >= 4 || A->ool) return 0;
+  if (g_sr_nomat || A->g == NULL || s->nmat >= 4 || A->ool) return 0;
+  acc = sr_acc_target(s, A, n, idx);
+  if (acc < 0 && !sr_mat_on()) return 0;   /* (an assignment into the accumulator moves nothing to the heap) */
   cb = qjs_aot_prof_pc_count(A->g->digest, in->pc);
   if (cb == 0 && getenv("QJS_AOT_REGION_NOMOVEBLK") == NULL) {
     /* a register move has no count of its own (the profile counts the instructions that record): the block it sits in runs as often, so its last instruction's count is the move's */
@@ -7650,7 +7652,6 @@ static int sr_mat_move(RSR *s, RInst *A, int n, int idx) {
     }
   }
   cc = s->okcnt[q];
-  acc = sr_acc_target(s, A, n, idx);
   if (cb == 0 || cc == 0 || (acc < 0 && cb * sr_mat_ratio() > cc)) return 0;   /* a place the profile never ran is cold code (an exit), its frequency unknown */
   for (q = 0; q < s->nmat; q++) if (s->mat[q][0] == n && s->mat[q][1] == 1 && s->mat[q][2] == idx) return 1;
   if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "stackobj:   move at instance %d pc %d (%s): %llu times against %llu arrivals\n", n, in->pc, A->g != NULL && A->g->name[0] ? A->g->name : "<anon>", cb, cc);
@@ -8449,6 +8450,12 @@ static void rg_sr_decide(RCtx *c) {
         int w, n0_ = 0;
         for (w = 0; w < s.nvis; w++) if (s.vis[w][2] == 0 && s.vis[w][0] == 0) n0_++;
         if (s.nmat > 0 || s.arrfound || s.par > 0 || s.nls > 0 || n0_ > 16) { ok = 0; g_sr_line = -1; }
+        /* an object that is only made and returned is made in the heap: on the stack it would be copied there. An accumulator joins other values at a loop's header. */
+        for (w = 0; w < s.nvis; w++) {
+          const Q2Value *V = &I->q.values[s.vis[w][1]];
+          if (s.vis[w][2] == 0 && s.vis[w][0] == 0 && V->insn < 0 && V->block >= 0 && !rg_loop_only(I, V->block)) break;
+        }
+        if (w == s.nvis) { ok = 0; g_sr_line = -1; }
       }
       if (ok && (I->ploop || I->curloop || (getenv("QJS_AOT_KO_CURLOOP") == NULL && rg_val_in_loop(&I->q, dv)))) {
         /* alive when the construct runs again (carried over a back edge) is the heap's: the edges that move the object to the heap are not such a carry */
