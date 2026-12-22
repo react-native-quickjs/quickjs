@@ -42,12 +42,12 @@
             fprintf(o, "          if (ia_ && ib_) {\n");
             if (in->rop == ROP_div) {
               fprintf(o, "            double d_ = (double)JS_VALUE_GET_INT(%sv%d) / (double)JS_VALUE_GET_INT(%sv%d); int32_t t_ = d_ >= -2147483648.0 && d_ <= 2147483647.0 ? (int32_t)d_ : 0;\n", I->pfx, u0, I->pfx, u1);
-              fprintf(o, "            %sv%d = (d_ == (double)t_ && !(t_ == 0 && __builtin_signbit(d_)) && d_ >= -2147483648.0 && d_ <= 2147483647.0) ? JS_MKVAL(JS_TAG_INT, t_) : __JS_NewFloat64(d_);\n", I->pfx, dv);
+              fprintf(o, "            %sv%d = E_SEL(d_ == (double)t_ && !(t_ == 0 && __builtin_signbit(d_)) && d_ >= -2147483648.0 && d_ <= 2147483647.0, JS_MKVAL(JS_TAG_INT, t_), __JS_NewFloat64(d_));\n", I->pfx, dv);
             } else {
               fprintf(o, "            int64_t r_ = (int64_t)JS_VALUE_GET_INT(%sv%d) %s (int64_t)JS_VALUE_GET_INT(%sv%d);\n", I->pfx, u0, opc, I->pfx, u1);
               if (in->rop == ROP_mul)
                 fprintf(o, "            if (r_ == 0 && (JS_VALUE_GET_INT(%sv%d) < 0 || JS_VALUE_GET_INT(%sv%d) < 0)) %sv%d = __JS_NewFloat64(-0.0); else\n", I->pfx, u0, I->pfx, u1, I->pfx, dv);
-              fprintf(o, "            %sv%d = (r_ >= INT32_MIN && r_ <= INT32_MAX) ? JS_MKVAL(JS_TAG_INT, (int32_t)r_) : __JS_NewFloat64((double)r_);\n", I->pfx, dv);
+              fprintf(o, "            %sv%d = E_SEL(r_ >= INT32_MIN && r_ <= INT32_MAX, JS_MKVAL(JS_TAG_INT, (int32_t)r_), __JS_NewFloat64((double)r_));\n", I->pfx, dv);
             }
             if (in->rop == ROP_add && rg_trust_on() && (!fn->values[u0].has_prof || !fn->values[u1].has_prof || ((fn->values[u0].ptypes | fn->values[u1].ptypes) & Q2_T_STR))) rg_note_park(c, ii);
             if (in->rop == ROP_add && rg_trust_on() && (!fn->values[u0].has_prof || !fn->values[u1].has_prof || ((fn->values[u0].ptypes | fn->values[u1].ptypes) & Q2_T_STR)))

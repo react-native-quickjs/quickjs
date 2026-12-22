@@ -38,7 +38,7 @@ static int rg_bitop(FILE *o, int sub, const char *dst, const char *a, const char
       fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) y_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, b, xl);
     else fprintf(o, "          y_ = (double)%d;\n", (int)imm);
     fprintf(o, "          r_ = fmod(x_, y_); t_ = r_ >= -2147483648.0 && r_ <= 2147483647.0 ? (int32_t)r_ : 0;\n");
-    fprintf(o, "          %s = (r_ == (double)t_ && !(t_ == 0 && __builtin_signbit(r_)) && r_ >= -2147483648.0 && r_ <= 2147483647.0) ? JS_MKVAL(JS_TAG_INT, t_) : __JS_NewFloat64(r_); } }\n", dst);
+    fprintf(o, "          %s = E_SEL(r_ == (double)t_ && !(t_ == 0 && __builtin_signbit(r_)) && r_ >= -2147483648.0 && r_ <= 2147483647.0, JS_MKVAL(JS_TAG_INT, t_), __JS_NewFloat64(r_)); } }\n", dst);
     return 1;
   }
   fprintf(o, "        { int32_t x_, y_;\n");

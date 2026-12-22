@@ -6020,6 +6020,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         "}\n"
         "#undef JS_MKVAL\n"
         "#define JS_MKVAL(tag, val) q2_mkval((tag), (val))\n"
+        /* c ? a : b for values. A ?: that yields a struct gets its branch weights the wrong way round in a profile-guided clang build
+           (18 and 21), and everything behind the arm that runs is then laid out as cold code; an if statement gets the right ones. */
+        "#define E_SEL(c_, a_, b_) ({ JSValue es_; if (c_) es_ = (a_); else es_ = (b_); es_; })\n"
         "#endif\n"
         /* `this` is an object in nearly every call. The out-of-line helper writes the
            result as two words, which the caller then copies as one 16-byte load: that
@@ -6121,12 +6124,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#define Q2_ARR_BASE(p_) (*(const void *const *)((p_) + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))\n"
         "#if QJS_AOT_PACKED_ARRAYS\n"
         "#define Q2_ARR_KIND(p_) ((unsigned)(p_)[QJS_AOT_OFF_JSOBJECT_ARR_KIND])\n"
-        "#define Q2_ARR_AT_B(b_, kd_, k_) ((kd_) == 0 ? ((const JSValue *)(b_))[k_] : (kd_) == 1 ? JS_MKVAL(JS_TAG_INT, ((const int32_t *)(b_))[k_]) : E_BOX_F64(((const double *)(b_))[k_]))\n"
+        "#define Q2_ARR_AT_B(b_, kd_, k_) E_SEL((kd_) == 0, ((const JSValue *)(b_))[k_], E_SEL((kd_) == 1, JS_MKVAL(JS_TAG_INT, ((const int32_t *)(b_))[k_]), E_BOX_F64(((const double *)(b_))[k_])))\n"
         "#else\n"
         "#define Q2_ARR_KIND(p_) 0u\n"
         "#define Q2_ARR_AT_B(b_, kd_, k_) (((const JSValue *)(b_))[k_])\n"
         "#endif\n"
-        "#define Q2_DKEY(d_) ({ double dk_ = (d_); int32_t ik_ = (dk_ >= 0.0 && dk_ <= 2147483647.0) ? (int32_t)dk_ : -1; (ik_ >= 0 && (double)ik_ == dk_ && !(dk_ == 0.0 && signbit(dk_))) ? JS_MKVAL(JS_TAG_INT, ik_) : __JS_NewFloat64(dk_); })\n"
+        "#define Q2_DKEY(d_) ({ double dk_ = (d_); int32_t ik_ = (dk_ >= 0.0 && dk_ <= 2147483647.0) ? (int32_t)dk_ : -1; E_SEL(ik_ >= 0 && (double)ik_ == dk_ && !(dk_ == 0.0 && signbit(dk_)), JS_MKVAL(JS_TAG_INT, ik_), __JS_NewFloat64(dk_)); })\n"
         /* An int32 from a boxed value: an int is the one-compare fast arm; an integral float64
            (not -0, in range) converts; anything else is the caller's exit. */
         "#if defined(__SSE2__)\n"
@@ -6775,7 +6778,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  uint32_t w0, i, n, v;\n"
         "  if (!((ta == JS_TAG_STRING && nb) || (na && tb == JS_TAG_STRING))) return 0;\n"
         "  if (k >= 6) { *c = k == 7; return 1; }\n"
-        "  sv = ta == JS_TAG_STRING ? a : b;\n"
+        "  sv = E_SEL(ta == JS_TAG_STRING, a, b);\n"
         "  p = (const unsigned char *)JS_VALUE_GET_PTR(sv);\n"
         "  w0 = *(const uint32_t *)p;\n"
         "  if ((*(const uint32_t *)(p + 4) & QJS_AOT_STRING_KIND_MASK) || (w0 & QJS_AOT_STRING_WIDE_MASK)) return 0;\n"
@@ -7573,7 +7576,7 @@ int qjsaot_driver_main(int argc, char **argv) {
            of a fast generic array below its count passed to the callback by a direct call. Anything else -- a slow, holey or packed array, an index
            past the count, an interrupt poll -- runs the engine's own loop from that index with the result so far. 0 when the call is not this
            builtin with this callback (nothing has run; the caller makes the call), 1 with the result in *out, -1 on an exception. */
-        "#define Q2_DUPC(c_, v_) (JS_VALUE_HAS_REF_COUNT(v_) ? JS_DupValue(c_, v_) : (v_))\n"
+        "#define Q2_DUPC(c_, v_) E_SEL(JS_VALUE_HAS_REF_COUNT(v_), JS_DupValue(c_, v_), v_)\n"
         "#define Q2_FREEC(c_, v_) do { if (JS_VALUE_HAS_REF_COUNT(v_)) JS_FreeValue(c_, v_); } while (0)\n"
         "static inline __attribute__((always_inline)) int q2_call_entry(JSValue fnv, const void *entry);\n"
         "typedef JSValue (*q2_ent_t)(JSContext *, JSRegRun *, JSObject *, JSValue, JSValue *, int);\n"
@@ -8497,7 +8500,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define Q2Y_DUP(v_) do { if (!Q2Y_) q2_dupn(v_); } while (0)\n"
           "#define Q2Y_DUPNL(v_) do { if (!Q2Y_) q2_dupn(v_); } while (0)\n"
           "#define Q2Y_REL(...) do { if (!Q2Y_) { __VA_ARGS__; } } while (0)\n"
-          "#define Q2Y_OLD(old_) (Q2Y_ ? JS_UNDEFINED : (old_))\n"
+          "#define Q2Y_OLD(old_) E_SEL(Q2Y_, JS_UNDEFINED, old_)\n"
           "#define Q2Y_YOUNG(rc_) ((void)0)\n"
           "#define Q2_FREE_JCC \"je\"\n"
           "#define Q2_FREE_LIVE(n_) ((n_) != 0)\n"

@@ -2432,8 +2432,8 @@ static void rg_disp_read(RCtx *c, RInst *I, const Q2Insn *in, int ii, int xpc, c
   }
   fprintf(c->o, "        {\n");
   rg_disp_off(c, I, val, base, d, xd);
-  if (d->dcp == -2) { fprintf(c->o, "        %s = off_ == 0xffffffffu ? JS_UNDEFINED : *q2_slotp(%s, off_);\n        }\n", dst, val); return; }
-  if (d->dcp >= 0) { char cpt[64]; fprintf(c->o, "        %s = off_ == 0xffffffffu ? %s : *q2_slotp(%s, off_);\n        }\n", dst, rg_cp_text(c, d->dcp, cpt, sizeof(cpt)), val); return; }
+  if (d->dcp == -2) { fprintf(c->o, "        %s = E_SEL(off_ == 0xffffffffu, JS_UNDEFINED, *q2_slotp(%s, off_));\n        }\n", dst, val); return; }
+  if (d->dcp >= 0) { char cpt[64]; fprintf(c->o, "        %s = E_SEL(off_ == 0xffffffffu, %s, *q2_slotp(%s, off_));\n        }\n", dst, rg_cp_text(c, d->dcp, cpt, sizeof(cpt)), val); return; }
   fprintf(c->o, "        %s = *q2_slotp(%s, off_);\n        }\n", dst, val);
 }
 
@@ -3185,7 +3185,7 @@ static void rg_arg_inv(RCtx *c, const Q2Func *fn, const char *nm, int slot) {
   rg_inv_add(c, nm);
   snprintf(ex, sizeof(ex), "rgarg_%d", slot);
   if (!rg_hoist_on(c)) return;
-  if (strstr(c->hoist.p ? c->hoist.p : "", ex) == NULL) rs_add(&c->hoist, "    JSValue rgarg_%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", slot, slot, slot);
+  if (strstr(c->hoist.p ? c->hoist.p : "", ex) == NULL) rs_add(&c->hoist, "    JSValue rgarg_%d = E_SEL(%d < f_argc, f_argv[%d], JS_UNDEFINED);\n", slot, slot, slot);
   rg_orig_set(c, nm, ex);
 }
 
@@ -4419,7 +4419,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
               char csln_[48] = "";
               int cs_ = qjs_aot_cs_site(c->hex, call->pc, hx_);
               if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
-              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = %s ? aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
+              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = E_SEL(%s, aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d), JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_));\n#else\n",
                       hx_, csln_, getenv("QJS_AOT_REGION_NODIRECTCALL") ? "0" : "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
             }
             fprintf(o, "        { JSValue r_ = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#endif\n", J->co, J->self, J->nargs);
@@ -4505,12 +4505,12 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
     fprintf(o, "          if (ia_ && ib_) {\n");
     if (sub == REG_BIN_DIV) {
       fprintf(o, "            double d_ = (double)JS_VALUE_GET_INT(%s) / (double)JS_VALUE_GET_INT(%s); int32_t t_ = d_ >= -2147483648.0 && d_ <= 2147483647.0 ? (int32_t)d_ : 0;\n", a, b);
-      fprintf(o, "            %s = (d_ == (double)t_ && !(t_ == 0 && __builtin_signbit(d_)) && d_ >= -2147483648.0 && d_ <= 2147483647.0) ? JS_MKVAL(JS_TAG_INT, t_) : __JS_NewFloat64(d_);\n", dst);
+      fprintf(o, "            %s = E_SEL(d_ == (double)t_ && !(t_ == 0 && __builtin_signbit(d_)) && d_ >= -2147483648.0 && d_ <= 2147483647.0, JS_MKVAL(JS_TAG_INT, t_), __JS_NewFloat64(d_));\n", dst);
     } else {
       fprintf(o, "            int64_t r_ = (int64_t)JS_VALUE_GET_INT(%s) %s (int64_t)JS_VALUE_GET_INT(%s);\n", a, opc, b);
       if (sub == REG_BIN_MUL)
         fprintf(o, "            if (r_ == 0 && (JS_VALUE_GET_INT(%s) < 0 || JS_VALUE_GET_INT(%s) < 0)) %s = __JS_NewFloat64(-0.0); else\n", a, b, dst);
-      fprintf(o, "            %s = (r_ >= INT32_MIN && r_ <= INT32_MAX) ? JS_MKVAL(JS_TAG_INT, (int32_t)r_) : __JS_NewFloat64((double)r_);\n", dst);
+      fprintf(o, "            %s = E_SEL(r_ >= INT32_MIN && r_ <= INT32_MAX, JS_MKVAL(JS_TAG_INT, (int32_t)r_), __JS_NewFloat64((double)r_));\n", dst);
     }
     fprintf(o, "          } else {\n");
   } else {
@@ -4963,14 +4963,14 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (dv < 0) return rg_fail(c, "pc %d: get_arg", in->pc);
           if (c->emit) {
             if (is_root) {
-              fprintf(o, "        %sv%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", I->pfx, dv, s0, s0);
+              fprintf(o, "        %sv%d = E_SEL(%d < f_argc, f_argv[%d], JS_UNDEFINED);\n", I->pfx, dv, s0, s0);
               /* an argument the root never replaces: the same value on every pass */
               if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv); rg_arg_inv(c, fn, tmp_, s0); }
             } else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv, s0 < I->nargs ? I->arg[s0] : "JS_UNDEFINED");
             if (in->rop == ROP_get_arg2 && dv2 >= 0 && in->narg > 3) {
               int s1 = (int)in->arg[3].val;
               if (is_root) {
-                fprintf(o, "        %sv%d = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n", I->pfx, dv2, s1, s1);
+                fprintf(o, "        %sv%d = E_SEL(%d < f_argc, f_argv[%d], JS_UNDEFINED);\n", I->pfx, dv2, s1, s1);
                 if (getenv("QJS_AOT_REGION_NOARGINV") == NULL) { snprintf(tmp_, sizeof(tmp_), "%sv%d", I->pfx, dv2); rg_arg_inv(c, fn, tmp_, s1); }
               } else fprintf(o, "        %sv%d = %s;\n", I->pfx, dv2, s1 < I->nargs ? I->arg[s1] : "JS_UNDEFINED");
             }
@@ -5457,7 +5457,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               rg_xlabel(c, rg_xit(c, ii, xpc), in->pc, "store-grow", xg2, sizeof(xg2));
               fprintf(o, "        if (nsh_ != NULL && __builtin_expect(Q2_ENTERS_LAYOUT((const unsigned char *)sh_), 0)) goto %s;\n", xc2);
               rg_add_swap(c, val, xg2);
-              fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = nsh_ != NULL ? JS_UNDEFINED : *sp_; q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_);
+              fprintf(o, "        { JSValue *sp_ = q2_slotp(%s, %s); JSValue old_ = E_SEL(nsh_ != NULL, JS_UNDEFINED, *sp_); q2_dup_p(%s); *sp_ = %s;\n", val, off, vs_, vs_);
               fprintf(o, "        if (nsh_ != NULL) Q2_ADD_FILLED(ctx, %s, nsh_);\n", val);
             } else if (getenv("QJS_AOT_REGION_NOYOUNG") == NULL)
             /* a nursery cell's fields hold no counts (its promotion counts them): the store neither takes the new value's nor drops the old one's */
@@ -5765,7 +5765,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                 c->gl[c->ngl].f[0] = 0;
                 c->ngl++;
               }
-              if (c->emit) fprintf(o, "        %sv%d = rgk_ok_%s ? rgkh_%s[%d] : JS_UNDEFINED;\n", I->pfx, dv, c->hex, c->hex, gl_);
+              if (c->emit) fprintf(o, "        %sv%d = E_SEL(rgk_ok_%s, rgkh_%s[%d], JS_UNDEFINED);\n", I->pfx, dv, c->hex, c->hex, gl_);
             }
           }
           break;
@@ -9215,7 +9215,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
         int kq_, first_ = 1;
         if (!((c->ra_mask >> ra_) & 1u)) continue;
         if (ra_ == 8) fprintf(o, "    { JSValue ra_ = f_this;\n      if (__builtin_expect(JS_VALUE_GET_TAG(ra_) != JS_TAG_OBJECT");
-        else fprintf(o, "    { JSValue ra_ = %d < f_argc ? f_argv[%d] : JS_UNDEFINED;\n      if (__builtin_expect(JS_VALUE_GET_TAG(ra_) != JS_TAG_OBJECT", ra_, ra_);
+        else fprintf(o, "    { JSValue ra_ = E_SEL(%d < f_argc, f_argv[%d], JS_UNDEFINED);\n      if (__builtin_expect(JS_VALUE_GET_TAG(ra_) != JS_TAG_OBJECT", ra_, ra_);
         if (!c->ra_any[ra_] && c->ra_cls[ra_] != 0) {
           fprintf(o, " || (");
           for (kq_ = 0; kq_ < 32; kq_++) if ((c->ra_cls[ra_] >> kq_) & 1u) { fprintf(o, "%s*(const void *const *)((const char *)JS_VALUE_GET_PTR(ra_) + QJS_AOT_OFF_JSOBJECT_SHAPE) != rk_s_%s[%d]", first_ ? "" : " && ", hex, kq_); first_ = 0; }
@@ -9280,7 +9280,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       if (c->cons[g].stack)
         fprintf(o, "#define skb_%d sks_b[%d]\n#define sk_%d sks_on[%d]\n#define rnh_%d sks_h[%d]\n#define SKV_%d JS_MKPTR(JS_TAG_OBJECT, (void *)((uint8_t *)sks_b[%d] + 8))\n", g, c->cons[g].ss, g, c->cons[g].ss, g, c->cons[g].ss, g, c->cons[g].ss);
     /* SKFIX(x): x, or the heap object a migration made when x is a stack block (only meaningful after the exit's migration) */
-    fprintf(o, "#define SKFIX(...) ({ JSValue skx_ = (__VA_ARGS__); (JS_VALUE_GET_TAG(skx_) == JS_TAG_OBJECT && (uintptr_t)JS_VALUE_GET_PTR(skx_) - (uintptr_t)sks_b < sizeof sks_b) ? sks_h[((uintptr_t)JS_VALUE_GET_PTR(skx_) - (uintptr_t)sks_b) / %d] : %s; })\n", c->skstride, c->lent != 0 ? "qjs_aot_stack_forward(skx_)" : "skx_");
+    fprintf(o, "#define SKFIX(...) ({ JSValue skx_ = (__VA_ARGS__); E_SEL(JS_VALUE_GET_TAG(skx_) == JS_TAG_OBJECT && (uintptr_t)JS_VALUE_GET_PTR(skx_) - (uintptr_t)sks_b < sizeof sks_b, sks_h[((uintptr_t)JS_VALUE_GET_PTR(skx_) - (uintptr_t)sks_b) / %d], %s); })\n", c->skstride, c->lent != 0 ? "qjs_aot_stack_forward(skx_)" : "skx_");
   } else if (c->lent != 0) fprintf(o, "#define SKFIX(...) qjs_aot_stack_forward(__VA_ARGS__)\n");
   else fprintf(o, "#define SKFIX(...) (__VA_ARGS__)\n");
   fprintf(o, "#define RG_PM(R_, I_) ({ JSValue pmr_ = JS_GetPropertyStr(ctx, SKFIX(R_), rg_pmn_[I_]); JS_FreeValue(ctx, pmr_); pmr_; })\n");

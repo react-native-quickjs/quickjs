@@ -15811,7 +15811,7 @@ static int emit_ta_region_read(
     fprintf(f, "      v%u = E_TA_F64((double)_x);\n", (unsigned)dv);
   } else if (ti.is_u32) {
     fprintf(
-        f, "      v%u = _x <= 2147483647u ? JS_MKVAL(JS_TAG_INT, (int32_t)_x) : qjs_aot_box_num((double)_x, 0);\n",
+        f, "      v%u = E_SEL(_x <= 2147483647u, JS_MKVAL(JS_TAG_INT, (int32_t)_x), qjs_aot_box_num((double)_x, 0));\n",
         (unsigned)dv);
   } else {
     fprintf(f, "      v%u = JS_MKVAL(JS_TAG_INT, (int32_t)_x);\n", (unsigned)dv);
