@@ -4847,6 +4847,399 @@ int qjs_aot_bundle_func_global(const JSAotGenFunc *g, char *name, size_t cap) {
   }
 }
 
+/* ---- what the code reached from a function can take away ---------------------------------------------------
+   A value read from an object through a plain field lives as long as the object keeps it there. For a function F the names below are those whose field some
+   code F can run (F itself, and every function a call or a getter read of it reaches) may overwrite in an object that existed when F was entered. A store into
+   an object the storing activation made itself (`new C` or an object literal of its own, or `this` in the constructor of a class without a parent) is not
+   one: that object is younger than F's entry. Any instruction not listed as harmless, any call the analysis did not resolve and any conversion that could
+   run user code makes the answer "anything". */
+typedef struct { uint8_t done, any, elem, var, conv; uint64_t n[BN_NAMES / 64], m[BN_NAMES / 64]; char why[96]; } BTake;   /* n: names stored into an object the function did not make; m: names stored into any object, past its field initialisers */
+static BTake *g_take;
+
+static int take_maybe_obj(int fi, Q2ValueId v) {
+  int i, seen = 0;
+  for (i = 0; i < P.nin; i++) {
+    const BInst *I = &P.in[i];
+    if (I->fn != fi || !I->live) continue;
+    seen = 1;
+    if ((int32_t)v < 0 || (int32_t)v >= g_bfn[fi].q.nvalues) return 1;
+    if (P.nd[I->base + (int)v].cls & (K_OBJ | K_UNK)) return 1;
+    if (bs_count(&P.nd[I->base + (int)v].pts) > 0) return 1;
+  }
+  return !seen;
+}
+static unsigned take_class(int fi, Q2ValueId v) {
+  unsigned c = 0;
+  int i;
+  for (i = 0; i < P.nin; i++) if (P.in[i].fn == fi && P.in[i].live) c |= P.nd[P.in[i].base + (int)v].cls;
+  return c;
+}
+static const Q2Insn *take_def(const Q2Func *q, Q2ValueId v) {
+  int hop;
+  for (hop = 0; hop < 32; hop++) {
+    const Q2Insn *d;
+    if ((int32_t)v < 0 || (int32_t)v >= q->nvalues || q->values[v].insn < 0 || q->values[v].insn >= q->ninsns) return NULL;
+    d = &q->insns[q->values[v].insn];
+    if ((d->rop == ROP_move || d->rop == ROP_move_s || d->rop == ROP_move_xfer) && d->nuse >= 1) { v = d->use[0]; continue; }
+    return d;
+  }
+  return NULL;
+}
+/* A constructor of a class with no parent that gives back the object `new` made: it returns nothing, or its own `this`. */
+static int take_plain_ctor(int fi) {
+  const Q2Func *q = &g_bfn[fi].q;
+  int k, ctor = 0;
+  if (!g_bfn[fi].ok) return 0;
+  for (k = 0; k < q->ninsns; k++) {
+    const Q2Insn *in = &q->insns[k], *d;
+    if (in->rop == ROP_check_ctor) ctor = 1;
+    if (in->rop == ROP_get_super || in->rop == ROP_check_ctor_return) return 0;
+    if (in->rop == ROP_return && ((d = in->nuse >= 1 ? take_def(q, in->use[0]) : NULL) == NULL || d->rop != ROP_load_this)) return 0;
+  }
+  return ctor;
+}
+static const BCall *take_call(int fi, int pc) {
+  int i;
+  for (i = 0; i < P.ncs; i++) if (P.cs[i].fn == fi && P.cs[i].pc == pc) return &P.cs[i];
+  return NULL;
+}
+/* Whether the object value `v` of function fi names was made by the running activation of it. */
+static int take_fresh(int fi, Q2ValueId v) {
+  const Q2Insn *d = take_def(&g_bfn[fi].q, v);
+  const BCall *c;
+  int i;
+  if (d == NULL) return 0;
+  if (d->rop == ROP_new_object) return 1;
+  if (d->rop == ROP_load_this) return take_plain_ctor(fi);
+  if (d->rop != ROP_construct || (c = take_call(fi, d->pc)) == NULL || c->unknown || c->builtin || c->nt < 1 || c->nt > 8) return 0;
+  for (i = 0; i < c->nt; i++) if (!take_plain_ctor(c->targets[i])) return 0;
+  return 1;
+}
+/* The functions a conversion of an object to a primitive can run: the program's methods called toString or valueOf. Returns their number, or -1 when the program gives one of those names (or
+   Symbol.toPrimitive) a value in another way. A builtin conversion method runs no code but these (Array.prototype.join converts the elements). */
+static int take_convs(const int **out) {
+  static int *fs, n = -1, bad;
+  int i, k, a;
+  if (n < 0) {
+    int cap = 0;
+    n = 0;
+    for (i = 0; i < g_bnfuncs; i++) {
+      const Q2Func *q = &g_bfn[i].q;
+      if (!g_bfn[i].ok) { bad = 1; continue; }
+      for (k = 0; k < q->ninsns; k++) {
+        const Q2Insn *in = &q->insns[k];
+        for (a = 0; a < in->narg; a++) {
+          char nm[64];
+          const Q2Insn *m;
+          int ch = -1, b;
+          if (in->arg[a].kind != 'a' || !qjs_aot_bundle_atom_name((uint32_t)in->arg[a].val, nm, sizeof(nm))) continue;
+          if (strcmp(nm, "toPrimitive") == 0) { bad = 1; continue; }
+          if (strcmp(nm, "toString") != 0 && strcmp(nm, "valueOf") != 0) continue;
+          if (in->rop == ROP_get_field || in->rop == ROP_get_field2 || in->rop == ROP_get_field_own || in->rop == ROP_get_field2_own) continue;   /* a read of it */
+          if (in->rop == ROP_define_method && in->narg > 3 && (in->arg[3].val & 3) == 0 && in->arg[2].kind == 'r' && (m = take_def(q, in->argval[2])) != NULL && m->rop == ROP_make_closure)
+            for (b = 0; b < m->narg; b++) if (m->arg[b].kind == 'c') { ch = fn_of_closure(g_bfn[i].g, (int)m->arg[b].val); break; }
+          if (ch < 0) { bad = 1; continue; }
+          if (n == cap) fs = realloc(fs, sizeof(*fs) * (size_t)(cap = cap ? cap * 2 : 16));
+          fs[n++] = ch;
+        }
+      }
+    }
+  }
+  *out = fs;
+  return bad ? -1 : n;
+}
+/* Whether some instruction of the program other than a read names `name`: the program may then have put its own value there. */
+static int take_stored(const char *name) {
+  int i, k, a;
+  char nm[64];
+  for (i = 0; i < g_bnfuncs; i++) {
+    const Q2Func *q = &g_bfn[i].q;
+    if (!g_bfn[i].ok) return 1;
+    for (k = 0; k < q->ninsns; k++) {
+      uint16_t r = q->insns[k].rop;
+      if (r == ROP_get_field || r == ROP_get_field2 || r == ROP_get_field_own || r == ROP_get_field2_own) continue;
+      for (a = 0; a < q->insns[k].narg; a++)
+        if (q->insns[k].arg[a].kind == 'a' && qjs_aot_bundle_atom_name((uint32_t)q->insns[k].arg[a].val, nm, sizeof(nm)) && strcmp(nm, name) == 0) return 1;
+    }
+  }
+  return 0;
+}
+/* The receiver of a define_field: a chain of them on `this` is a class's field initialiser, which runs once on the object under construction (a class with a parent, whose constructor could be given
+   an older object, is not accepted at all: get_super). */
+static int take_init(int fi, Q2ValueId v) {
+  const Q2Func *q = &g_bfn[fi].q;
+  int hop;
+  for (hop = 0; hop < 256; hop++) {
+    const Q2Insn *d = take_def(q, v);
+    if (d == NULL) return 0;
+    if (d->rop == ROP_load_this || d->rop == ROP_new_object) return 1;
+    if ((d->rop != ROP_define_field && d->rop != ROP_define_private) || d->nuse < 1) return 0;
+    v = d->use[d->rop == ROP_define_private ? 1 : 0];
+  }
+  return 0;
+}
+/* A function whose `this` is an object under construction: as a root it finds the object there already, so what it stores into it is not a store into a younger one. */
+static int take_builds_this(int fi) {
+  const Q2Func *q = &g_bfn[fi].q;
+  int k;
+  for (k = 0; k < q->ninsns; k++) {
+    uint16_t r = q->insns[k].rop;
+    if (r == ROP_check_ctor || r == ROP_init_ctor || r == ROP_define_private || r == ROP_add_brand) return 1;
+    if (r == ROP_define_field && take_def(q, q->insns[k].use[0]) != NULL && take_def(q, q->insns[k].use[0])->rop == ROP_load_this) return 1;
+  }
+  return 0;
+}
+static int take_setter(uint32_t atom) {
+  static uint32_t *at;
+  static int n = -1, all;
+  int i, k, a;
+  if (n < 0) {
+    int cap = 0;
+    n = 0;
+    for (i = 0; i < g_bnfuncs; i++) {
+      const Q2Func *q = &g_bfn[i].q;
+      if (!g_bfn[i].ok) { all = 1; continue; }
+      for (k = 0; k < q->ninsns; k++) {
+        const Q2Insn *in = &q->insns[k];
+        if ((in->rop != ROP_define_method && in->rop != ROP_define_method_computed) || (in->narg > 3 && (in->arg[3].val & 3) != 2)) continue;
+        for (a = 0; a < in->narg && in->arg[a].kind != 'a'; a++) {}
+        if (in->narg <= 3 || a >= in->narg || in->rop == ROP_define_method_computed) { if (in->rop == ROP_define_method_computed || in->narg <= 3) all = 1; continue; }
+        if (n == cap) at = realloc(at, sizeof(*at) * (size_t)(cap = cap ? cap * 2 : 16));
+        at[n++] = (uint32_t)in->arg[a].val;
+      }
+    }
+  }
+  if (all) return 1;
+  for (i = 0; i < n; i++) if (at[i] == atom) return 1;
+  return 0;
+}
+/* The program can install an accessor, a proxy or a prototype behind the analysis's back: none of the claims is made then. */
+static int take_reflective(void) {
+  static int v = -1;
+  static const char *const bad[] = {"Proxy", "Reflect", "eval", "defineProperty", "defineProperties", "__defineGetter__", "__defineSetter__", "setPrototypeOf", "__proto__", "prepareStackTrace", NULL};
+  int i;
+  if (v >= 0) return v;
+  v = P.delete_ops != 0 || P.eval_ops != 0 || P.with_ops != 0 || P.setproto_ops != 0 || P.dyn_key_stores != 0;
+  for (i = 0; i < g_bnfuncs && !v; i++) {
+    const Q2Func *q = &g_bfn[i].q;
+    int k, a, j;
+    if (!g_bfn[i].ok) { v = 1; break; }
+    for (k = 0; k < q->ninsns; k++)
+      for (a = 0; a < q->insns[k].narg; a++) {
+        char nm[64];
+        if (q->insns[k].arg[a].kind != 'a' || !qjs_aot_bundle_atom_name((uint32_t)q->insns[k].arg[a].val, nm, sizeof(nm))) continue;
+        for (j = 0; bad[j]; j++) if (strcmp(nm, bad[j]) == 0) v = 1;
+      }
+  }
+  if (v && getenv("QJS_AOT_KEEPWHY") != NULL) fprintf(stderr, "keepwhy: the program is reflective (delete %d eval %d with %d setproto %d dynkey %d)\n", P.delete_ops, P.eval_ops, P.with_ops, P.setproto_ops, P.dyn_key_stores);
+  return v;
+}
+static void take_any(BTake *T, int fi, const Q2Insn *in, const char *what) {
+  char rn[40] = "-";
+  if (T->any) return;
+  T->any = 1;
+  if (in != NULL) e_rop_name((uint16_t)in->rop, rn, sizeof(rn));
+  if (in != NULL && getenv("QJS_AOT_KEEPWHY") != NULL) {
+    int k;
+    for (k = 0; k < in->nuse; k++) {
+      const Q2Insn *d = take_def(&g_bfn[fi].q, in->use[k]);
+      char dn[40] = "-", cl[80];
+      if (d != NULL) e_rop_name((uint16_t)d->rop, dn, sizeof(dn));
+      cls_str_fwd(take_class(fi, in->use[k]), cl, sizeof(cl));
+      fprintf(stderr, "keepwhy:   operand %d v%d class %s from %s pc %d\n", k, (int)in->use[k], cl, dn, d != NULL ? d->pc : -1);
+    }
+  }
+  snprintf(T->why, sizeof(T->why), "%s:%d pc %d %s: %s", fn_name(fi), g_bfn[fi].g->line, in != NULL ? in->pc : -1, rn, what);
+}
+static void take_name(BTake *T, int nid) { if (nid >= 0) T->n[nid >> 6] |= 1ull << (nid & 63); }
+static void take_over(BTake *T, int nid) { if (nid >= 0) T->m[nid >> 6] |= 1ull << (nid & 63); }
+
+static void take_own(int fi) {
+  BTake *T = &g_take[fi];
+  const Q2Func *q = &g_bfn[fi].q;
+  int k, i;
+  if (g_nbget < 0) bundle_getters_collect();
+  if (!g_bfn[fi].ok || g_bfn[fi].evalish) { take_any(T, fi, NULL, "no analysis of the function"); return; }
+  for (k = 0; k < q->ninsns && !T->any; k++) {
+    const Q2Insn *in = &q->insns[k];
+    char nm[64];
+    switch (in->rop) {
+      case ROP_load_undefined: case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const: case ROP_load_this:
+      case ROP_move: case ROP_move_s: case ROP_move_xfer: case ROP_get_arg: case ROP_get_arg2: case ROP_get_var_ref: case ROP_var_ref_check:
+      case ROP_get_local: case ROP_get_local_s0: case ROP_get_local_s1: case ROP_get_local_s2: case ROP_get_local_s3:
+      case ROP_get_private: case ROP_check_brand: case ROP_check_ctor: case ROP_private_symbol:
+      case ROP_throw:   /* it leaves the activation, and no function with a catch is accepted here */
+      case ROP_strict_eq: case ROP_strict_neq: case ROP_not: case ROP_return: case ROP_return_undefined: case ROP_new_object: case ROP_get_global: case ROP_special_object:
+      case ROP_branch: case ROP_branch_s: case ROP_branch_if: case ROP_branch_if_not: case ROP_branch_null: case ROP_branch_not_null: case ROP_branch_nullish: case ROP_branch_not_nullish:
+      case ROP_put_local: case ROP_put_local_xfer: case ROP_put_local_probe: case ROP_put_local_s0: case ROP_put_local_s1: case ROP_put_local_s2: case ROP_put_local_s3:
+      case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
+        break;
+      case ROP_define_private: case ROP_add_brand:   /* a private name is added once: a second add throws */
+        break;
+      case ROP_get_field: case ROP_get_field2: case ROP_get_field_own: case ROP_get_field2_own: case ROP_get_this_field: case ROP_get_this_field2: case ROP_get_field_chain:
+      case ROP_get_field_chain_own: {
+        /* a read runs the getters of its name: every one the program defines is taken as reached (take_reach) */
+        for (i = 0; i < in->narg; i++) if (in->arg[i].kind == 'a' && qjs_aot_bundle_getter_atom((uint32_t)in->arg[i].val)) {
+          char hx[16][33];
+          if (qjs_aot_bundle_getter_fns((uint32_t)in->arg[i].val, hx, 16) < 0) take_any(T, fi, in, "a getter that is not known");
+        }
+        break;
+      }
+      case ROP_get_length:
+        for (i = 0; i < g_nbget; i++) if (qjs_aot_bundle_atom_name(g_bget[i].atom, nm, sizeof(nm)) && strcmp(nm, "length") == 0) take_any(T, fi, in, "a length that may be a getter");
+        break;
+      case ROP_get_element:
+        /* a number key reads an element: a string could name a getter */
+        if (in->nuse < 2 || take_maybe_obj(fi, in->use[1]) || take_class(fi, in->use[1]) & K_STR) take_any(T, fi, in, "a computed key that may not be a number");
+        break;
+      case ROP_put_field: case ROP_put_field_xfer: case ROP_define_field: {
+        int fresh;
+        if (in->nuse < 2 || !bn_atom(in, NULL, nm, sizeof(nm), 0)) { take_any(T, fi, in, "a store with no name"); break; }
+        for (i = 0; i < in->narg && in->arg[i].kind != 'a'; i++) {}
+        if (in->rop != ROP_define_field && (i >= in->narg || take_setter((uint32_t)in->arg[i].val))) { take_any(T, fi, in, "a store that may run a setter"); break; }
+        if (strcmp(nm, "length") == 0) { take_any(T, fi, in, "a store of a length"); break; }
+        fresh = take_fresh(fi, in->use[0]);
+        if (!fresh && in->rop == ROP_define_field) fresh = take_init(fi, in->use[0]);
+        if (!fresh) take_name(T, bn_name(nm));
+        if (!fresh || in->rop != ROP_define_field) take_over(T, bn_name(nm));
+        break;
+      }
+      case ROP_put_private:
+        if (in->nuse < 1 || !qjs_aot_bundle_private_name(g_bfn[fi].g, in->pc, nm, sizeof(nm))) { take_any(T, fi, in, "a private store with no name"); break; }
+        if (!take_fresh(fi, in->use[0])) take_name(T, bn_name(nm));
+        take_over(T, bn_name(nm));
+        break;
+      case ROP_put_var_ref: T->var = 1; break;
+      case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_mod: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_eq: case ROP_neq:
+      case ROP_inc: case ROP_dec: case ROP_neg: case ROP_unary: case ROP_binary: case ROP_binary_cpool: case ROP_shl: case ROP_shr: case ROP_sar: case ROP_to_numeric:
+      case ROP_to_propkey: case ROP_bitand: case ROP_bitor: case ROP_bitxor: case ROP_pow: case ROP_mul_add: case ROP_mul_sub: case ROP_add_mul: case ROP_sub_mul: case ROP_add_imm_s: case ROP_add_imm_self_s:
+      case ROP_sub_imm_s: case ROP_sub_imm_self_s: case ROP_compare: case ROP_binary_imm: case ROP_binary_imm_s: case ROP_to_number: case ROP_post_inc: case ROP_post_dec:
+      case ROP_branch_cmp_reg_reg: case ROP_branch_cmp_reg_reg_s: case ROP_branch_eq_s: case ROP_branch_neq_s: case ROP_branch_lt_s: case ROP_branch_lte_s: case ROP_branch_gt_s:
+      case ROP_branch_gte_s: case ROP_branch_nlt_s: case ROP_branch_nlte_s: case ROP_branch_ngt_s: case ROP_branch_ngte_s: case ROP_inc_branch_lt: case ROP_inc_branch_lt_s:
+      case ROP_add_imm_self_branch: case ROP_add_imm_self_branch_s:
+        /* an operand that may be an object is converted: any conversion method of the program may run (take_reach) */
+        for (i = 0; i < in->nuse; i++) if (take_maybe_obj(fi, in->use[i])) T->conv = 1;
+        break;
+      case ROP_call: case ROP_call_method: case ROP_construct: {
+        const BCall *c = take_call(fi, in->pc);
+        const Q2Insn *cd = in->nuse >= 1 ? take_def(q, in->use[0]) : NULL;
+        char ow[32];
+        /* `new Error(message)` of the engine's own Error, and a template's `"...".concat(...)`: they convert their arguments and store into nothing the program has */
+        if ((in->rop == ROP_construct && cd != NULL && cd->rop == ROP_get_global && bn_atom(cd, NULL, ow, sizeof(ow), 0) && strcmp(ow, "Error") == 0 && !g_gdef[bn_name("Error")]) ||
+            (in->rop == ROP_call_method && cd != NULL && (cd->rop == ROP_get_field2 || cd->rop == ROP_get_field2_own) && cd->nuse >= 1 && bn_atom(cd, NULL, ow, sizeof(ow), 0) && strcmp(ow, "concat") == 0 &&
+             !take_stored("concat") && take_def(q, cd->use[0]) != NULL && take_def(q, cd->use[0])->rop == ROP_load_const && take_class(fi, cd->use[0]) == K_STR)) {
+          for (i = 0; i < in->win_n; i++) if (in->win_val == NULL || take_maybe_obj(fi, in->win_val[i])) T->conv = 1;
+          break;
+        }
+        if (c == NULL) { take_any(T, fi, in, "a call with no record"); break; }
+        if (c->unknown || c->nt > 8) { take_any(T, fi, in, "an unresolved call"); break; }
+        if (c->builtin) {
+          const Q2Insn *r = in->rop == ROP_call_method && in->nuse >= 2 ? take_def(q, in->use[1]) : NULL;
+          if (c->nt != 0 || r == NULL || r->rop != ROP_get_global || !bn_atom(r, NULL, nm, sizeof(nm), 0) || strcmp(nm, "Math") != 0 || g_gdef[bn_name("Math")]) { take_any(T, fi, in, "a builtin call"); break; }
+          for (i = 0; i < in->win_n; i++) if (in->win_val == NULL || take_maybe_obj(fi, in->win_val[i])) T->conv = 1;
+        } else if (c->nt < 1) take_any(T, fi, in, "a call with no target");
+        break;
+      }
+      default: take_any(T, fi, in, "an instruction not known to be harmless"); break;
+    }
+  }
+}
+
+/* The record of function fi and of every function it reaches, joined. */
+static const BTake *take_reach(int fi) {
+  static BTake *all;
+  int *stack, sp = 0, e, i, k, n = 0;
+  uint8_t *in;
+  BTake *T;
+  if (all == NULL) {
+    all = calloc((size_t)g_bnfuncs + 1, sizeof(*all));
+    g_take = calloc((size_t)g_bnfuncs + 1, sizeof(*g_take));
+  }
+  T = &all[fi];
+  if (T->done) return T;
+  T->done = 1;
+  if (g_bfn[fi].ok && take_builds_this(fi)) { T->any = 1; snprintf(T->why, sizeof(T->why), "the root builds its this"); return T; }
+  if (take_reflective()) { T->any = 1; snprintf(T->why, sizeof(T->why), "reflective program"); return T; }
+  stack = malloc(sizeof(int) * (size_t)(g_bnfuncs + 1));
+  in = calloc((size_t)g_bnfuncs + 1, 1);
+  stack[sp++] = fi; in[fi] = 1;
+  while (sp > 0 && !T->any) {
+    int f = stack[--sp];
+    BTake *O = &g_take[f];
+    n++;
+    if (!O->done) { O->done = 1; take_own(f); }
+    if (O->any) { T->any = 1; memcpy(T->why, O->why, sizeof(T->why)); break; }
+    T->elem |= O->elem; T->var |= O->var;
+    if (O->conv && !T->conv) {
+      const int *cf;
+      int m = take_convs(&cf), j;
+      T->conv = 1;
+      if (m < 0) { T->any = 1; snprintf(T->why, sizeof(T->why), "a conversion method that is not known"); break; }
+      for (j = 0; j < m; j++) if (!in[cf[j]]) { in[cf[j]] = 1; stack[sp++] = cf[j]; }
+    }
+    for (i = 0; i < BN_NAMES / 64; i++) { T->n[i] |= O->n[i]; T->m[i] |= O->m[i]; }
+    for (e = 0; e < P.ned; e++) if (P.ed[e].cfn == f && P.ed[e].tfn >= 0 && !in[P.ed[e].tfn]) { in[P.ed[e].tfn] = 1; stack[sp++] = P.ed[e].tfn; }
+    for (k = 0; k < g_bfn[f].q.ninsns; k++) {
+      const Q2Insn *x = &g_bfn[f].q.insns[k];
+      switch (x->rop) {
+        case ROP_get_field: case ROP_get_field2: case ROP_get_field_own: case ROP_get_field2_own: case ROP_get_this_field: case ROP_get_this_field2: case ROP_get_field_chain:
+        case ROP_get_field_chain_own:
+          for (i = 0; i < x->narg; i++) {
+            char hx[16][33], h[33];
+            int m, j, t, b;
+            if (x->arg[i].kind != 'a' || (m = qjs_aot_bundle_getter_fns((uint32_t)x->arg[i].val, hx, 16)) <= 0) continue;
+            for (j = 0; j < m; j++)
+              for (t = 0; t < g_bnfuncs; t++) {
+                for (b = 0; b < 16; b++) snprintf(h + 2 * b, 3, "%02x", g_bfuncs[t].digest[b]);
+                if (strcmp(h, hx[j]) == 0 && !in[t]) { in[t] = 1; stack[sp++] = t; }
+              }
+          }
+          break;
+        default: break;
+      }
+    }
+  }
+  free(stack); free(in);
+  if (getenv("QJS_AOT_KEEPWHY") != NULL) {
+    fprintf(stderr, "keepwhy: %s:%d reaches %d functions: %s%s names", fn_name(fi), g_bfn[fi].g->line, n, T->any ? "ANYTHING, " : "", T->any ? T->why : T->var ? "closure variables," : "");
+    for (i = 0; i < g_bn_nnames; i++) if ((T->n[i >> 6] >> (i & 63)) & 1) fprintf(stderr, " %s", g_bn_names[i]);
+    fprintf(stderr, "\n");
+  }
+  return T;
+}
+/* Whether the value v of `g` can not be a string, as far as the analysis knows (an element read of a string makes a new one). */
+int qjs_aot_bundle_not_string(const JSAotGenFunc *g, int v) {
+  int fi;
+  unsigned c;
+  if (bundle_prepare() != 0 || g == NULL || (fi = bundle_fn_index(g)) < 0 || v < 0 || v >= g_bfn[fi].q.nvalues) return 0;
+  c = take_class(fi, (Q2ValueId)v);
+  return c != 0 && !(c & (K_STR | K_UNK));
+}
+/* Whether the value v of `g` is always undefined, null, a boolean or a number, as far as the analysis knows. */
+int qjs_aot_bundle_primitive(const JSAotGenFunc *g, int v) {
+  int fi;
+  unsigned c;
+  if (bundle_prepare() != 0 || g == NULL || (fi = bundle_fn_index(g)) < 0 || v < 0 || v >= g_bfn[fi].q.nvalues || take_maybe_obj(fi, (Q2ValueId)v)) return 0;
+  c = take_class(fi, (Q2ValueId)v);
+  return c != 0 && !(c & (K_STR | K_UNK | K_OBJ));
+}
+/* Whether an object that exists when `g` is entered keeps what it holds until `g` returns: its field `name` (kind 0), its elements (1), a closure variable that
+   exists then (2), or a global binding (3: no instruction that writes one is accepted). QJS_AOT_KEEP_ALL answers yes to everything (the knock-out). */
+int qjs_aot_bundle_keeps(const JSAotGenFunc *g, int kind, const char *name) {
+  const BTake *T;
+  int fi, nid;
+  if (bundle_prepare() != 0 || g == NULL || (fi = bundle_fn_index(g)) < 0) return 0;
+  if (getenv("QJS_AOT_KEEP_ALL") != NULL) return 1;
+  T = take_reach(fi);
+  if (T->any) return 0;
+  if (kind == 1) return !T->elem;
+  if (kind == 2) return !T->var;
+  if (kind == 3) return 1;
+  if (name == NULL) return 0;
+  nid = bn_lookup(name);
+  return nid >= 0 && !(((kind == 4 ? T->m : T->n)[nid >> 6] >> (nid & 63)) & 1);
+}
+
 /* Whether nothing the function can run (itself, and transitively every function it may call) stores through a computed key into an object the
    analysis can not place, or calls code it can not see: such a store could be the one that rebinds a global the function holds as a constant. */
 int qjs_aot_bundle_fn_kok(const JSAotGenFunc *g) {

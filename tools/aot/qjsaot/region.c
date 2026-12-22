@@ -3271,7 +3271,49 @@ static int rg_lend_text(RCtx *c, int ii, int at, RStr *pre, RStr *post, unsigned
    no callee can free it. Followed through block parameters, moves, brand tests (which redefine a register with its own value) and an inlined frame's `this`
    and arguments. `seen` holds the values being tested: one met again round a loop adds no source of its own. */
 static int rg_root_value(RCtx *c, const char *cv, int *seen, int *nseen);
+int qjs_aot_bundle_keeps(const JSAotGenFunc *g, int kind, const char *name);
+int qjs_aot_bundle_not_string(const JSAotGenFunc *g, int v);
+int qjs_aot_bundle_primitive(const JSAotGenFunc *g, int v);
+int qjs_aot_bundle_getter_atom(uint32_t atom);
+static int g_rvwhy;   /* diagnostic: print where a value's trace ends */
+static int rg_root_value_of(RCtx *c, int n, int m, int *seen, int *nseen);
+/* The same for the result of the call (or getter read) at `pc` of instance n: every callee is expanded in the region, and each value one returns is such a value. */
+static int rg_root_result(RCtx *c, int n, int pc, int *seen, int *nseen) {
+  int kk, jj, cnt = 0;
+  for (kk = 1; kk < c->nin_total; kk++) {
+    const RInst *K = c->in[kk];
+    if (K == NULL || K->par != n || K->par_call_pc != pc) continue;
+    cnt++;
+    if (K->ool || K->g == NULL) return 0;
+    for (jj = 0; jj < K->q.ninsns; jj++) {
+      uint16_t r = K->q.insns[jj].rop;
+      if (r == ROP_return_undefined) continue;
+      if (r == ROP_return_async || r == ROP_tail_call || r == ROP_tail_call_method) return 0;
+      if (r == ROP_return && (K->q.insns[jj].nuse < 1 || !rg_root_value_of(c, kk, (int)K->q.insns[jj].use[0], seen, nseen))) return 0;
+    }
+  }
+  return cnt > 0;
+}
+static int rg_root_value_of1(RCtx *c, int n, int m, int *seen, int *nseen);
 static int rg_root_value_of(RCtx *c, int n, int m, int *seen, int *nseen) {
+  int r = rg_root_value_of1(c, n, m, seen, nseen);
+  if (!r && g_rvwhy) {
+    const Q2Func *q = &c->in[n]->q;
+    char rn[40] = "entry";
+    if (m >= 0 && m < q->nvalues && q->values[m].insn >= 0) e_rop_name((uint16_t)q->insns[q->values[m].insn].rop, rn, sizeof(rn));
+    fprintf(stderr, " <- r%d_v%d %s@%d", n, m, rn, m >= 0 && m < q->nvalues && q->values[m].insn >= 0 ? q->insns[q->values[m].insn].pc : -q->values[m].block);
+  }
+  return r;
+}
+/* Whether a field `name` read on the way to a value keeps it for the region's run: no code of the run stores that name into an object it did not make. An object made during the run may still be
+   stored over by the code that made it: a way that starts at one (g_rv_made) holds only when no name on it is stored over at all (g_rv_over). */
+static int g_rv_made, g_rv_over;
+static int rg_keeps_name(RCtx *c, const char *name) {
+  if (!qjs_aot_bundle_keeps(c->in[0]->g, 0, name)) return 0;
+  if (!qjs_aot_bundle_keeps(c->in[0]->g, 4, name)) g_rv_over = 1;
+  return 1;
+}
+static int rg_root_value_of1(RCtx *c, int n, int m, int *seen, int *nseen) {
   RInst *A = c->in[n];
   const Q2Func *q = &A->q;
   const Q2Insn *d;
@@ -3280,9 +3322,20 @@ static int rg_root_value_of(RCtx *c, int n, int m, int *seen, int *nseen) {
   for (k = 0; k < *nseen; k++) if (seen[k] == id) return 1;
   if (*nseen >= 1024) return 0;
   seen[(*nseen)++] = id;
+  if (getenv("QJS_AOT_REGION_NOPATHVALUE") == NULL && A->g != NULL && qjs_aot_bundle_primitive(A->g, m)) return 1;
   if (q->values[m].insn < 0) {
     int b = q->values[m].block, p = q->values[m].param_of, P, s, got = 0;
-    if (b <= 0 || b >= q->nblocks || p < 0) return 0;
+    if (b == 0 && q->entry_block == 0 && getenv("QJS_AOT_REGION_NOPATHVALUE") == NULL) {
+      /* the entry block: before its first write a register holds undefined, and the register view's argument slot the argument the call passed */
+      int r = q->values[m].reg, ab = A->g != NULL ? A->g->reg_count + A->g->var_count : 0;
+      if (A->g == NULL || r < 0) return 0;
+      if (r >= ab) {
+        if (r - ab >= A->g->arg_count) return 0;
+        if (n > 0 && r - ab < A->nargs && !rg_root_value(c, A->arg[r - ab], seen, nseen)) return 0;
+      }
+      if (p < 0) return 1;
+      got = 1;   /* a loop back to the entry adds its own sources */
+    } else if (b <= 0 || b >= q->nblocks || p < 0) return 0;
     for (P = 0; P < q->nblocks; P++)
       for (s = 0; s < q->blocks[P].nsucc; s++) {
         if (q->blocks[P].succ_block[s] != b) continue;
@@ -3309,6 +3362,55 @@ static int rg_root_value_of(RCtx *c, int n, int m, int *seen, int *nseen) {
     return 0;
   }
   if (d->rop == ROP_load_this) return n == 0 ? 1 : rg_root_value(c, A->self, seen, nseen);
+  if (getenv("QJS_AOT_REGION_NOPATHVALUE") == NULL) {
+    /* a reference the region itself owns (an out-of-line call's result, a construct's object) is not the callee's to drop: it stays in its slot or in the owned list while a register names it */
+    char on_[24];
+    snprintf(on_, sizeof(on_), "%sv%d", A->pfx, m);
+    for (k = 0; k < c->nownres; k++) if (strcmp(c->ownres[k], on_) == 0) { g_rv_made = 1; return 1; }
+    if (d->rop == ROP_construct) { g_rv_made = 1; return 1; }
+  }
+  if (getenv("QJS_AOT_REGION_NOPATHVALUE") == NULL) switch (d->rop) {
+    /* What an object the root's caller holds keeps for the region's whole run, by the rule of qjs_aot_bundle_keeps, is held too: a field no code of the run overwrites in an object it did not
+       make, an element when none is stored, a closure variable when none is written. A constant is held by the function's bytecode, and a primitive needs nothing. */
+    case ROP_load_undefined: case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const: return 1;
+    case ROP_get_var_ref: return qjs_aot_bundle_keeps(c->in[0]->g, 2, NULL);
+    case ROP_get_private: {
+      char nm[64];
+      return d->nuse >= 2 && A->g != NULL && qjs_aot_bundle_private_name(A->g, d->pc, nm, sizeof(nm)) && rg_keeps_name(c, nm) && rg_root_value_of(c, n, (int)d->use[1], seen, nseen);
+    }
+    case ROP_get_element:
+      return d->nuse >= 1 && A->g != NULL && qjs_aot_bundle_not_string(A->g, (int)d->use[0]) && qjs_aot_bundle_keeps(c->in[0]->g, 1, NULL) && rg_root_value_of(c, n, (int)d->use[0], seen, nseen);
+    case ROP_get_field2: case ROP_get_field2_own: case ROP_get_this_field2:
+      /* the receiver half of a method read is the object itself */
+      if (d->ndef >= 2 && d->def[1] == (Q2ValueId)m) {
+        if (d->rop == ROP_get_this_field2) return n == 0 ? 1 : rg_root_value(c, A->self, seen, nseen);
+        return d->nuse >= 1 && rg_root_value_of(c, n, (int)d->use[0], seen, nseen);
+      }
+      /* fall through */
+    case ROP_get_field: case ROP_get_field_own: case ROP_get_this_field: {
+      char nm[64];
+      for (k = 0; k < d->narg && d->arg[k].kind != 'a'; k++) {}
+      if (k >= d->narg) return 0;
+      if (qjs_aot_bundle_getter_atom((uint32_t)d->arg[k].val)) return rg_root_result(c, n, d->pc, seen, nseen);
+      if (!qjs_aot_bundle_atom_name((uint32_t)d->arg[k].val, nm, sizeof(nm)) || !rg_keeps_name(c, nm)) return 0;
+      if (d->rop == ROP_get_this_field || d->rop == ROP_get_this_field2) return n == 0 ? 1 : rg_root_value(c, A->self, seen, nseen);
+      return d->nuse >= 1 && A->g != NULL && qjs_aot_bundle_not_string(A->g, (int)d->use[0]) && rg_root_value_of(c, n, (int)d->use[0], seen, nseen);
+    }
+    case ROP_get_global: return qjs_aot_bundle_keeps(c->in[0]->g, 3, NULL);
+    case ROP_get_field_chain: case ROP_get_field_chain_own: {
+      /* two plain reads in one: the first value from the object, the second (def 1) from the first */
+      char n1[64], n2[64];
+      int a1 = -1, a2 = -1;
+      for (k = 0; k < d->narg; k++) if (d->arg[k].kind == 'a') { if (a1 < 0) a1 = k; else if (a2 < 0) a2 = k; }
+      if (a2 < 0 || d->nuse < 1 || A->g == NULL || qjs_aot_bundle_getter_atom((uint32_t)d->arg[a1].val) || qjs_aot_bundle_getter_atom((uint32_t)d->arg[a2].val)) return 0;
+      if (!qjs_aot_bundle_atom_name((uint32_t)d->arg[a1].val, n1, sizeof(n1)) || !qjs_aot_bundle_atom_name((uint32_t)d->arg[a2].val, n2, sizeof(n2))) return 0;
+      if (!rg_keeps_name(c, n1) || (d->ndef >= 2 && d->def[1] == (Q2ValueId)m && !rg_keeps_name(c, n2))) return 0;
+      return qjs_aot_bundle_not_string(A->g, (int)d->use[0]) && (d->ndef < 1 || d->def[0] == (Q2ValueId)m || qjs_aot_bundle_not_string(A->g, (int)d->def[0])) &&
+             rg_root_value_of(c, n, (int)d->use[0], seen, nseen);
+    }
+    case ROP_call: case ROP_call_method: return rg_root_result(c, n, d->pc, seen, nseen);
+    default: break;
+  }
   if (d->rop != ROP_get_arg && d->rop != ROP_get_arg2) return 0;
   for (k = 0; k < q->ninsns; k++) {
     uint16_t r = q->insns[k].rop;
@@ -3328,6 +3430,11 @@ static int rg_root_value(RCtx *c, const char *cv, int *seen, int *nseen) {
   snprintf(px, sizeof(px), "r%d_", n);
   return strcmp(px, c->in[n]->pfx) == 0 && rg_root_value_of(c, n, (int)m, seen, nseen);
 }
+static int rg_root_held(RCtx *c, const char *cv) {
+  int seen[1024], nseen = 0;
+  g_rv_made = g_rv_over = 0;
+  return rg_root_value(c, cv, seen, &nseen) && (!(g_rv_made && g_rv_over) || getenv("QJS_AOT_REGION_NOOVER") != NULL);
+}
 static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
   RStr live = {0};
   RInst *I = c->in[ii];
@@ -3342,8 +3449,9 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
       if (!A->cur[reg][0]) continue;
       if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && ((kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) || rg_val_is_nonref(&A->q, (int)vn_))) continue;
       if (rg_held_name(c, A->cur[reg], 0)) continue;   /* a reference the call cannot drop: the root's frame, the region's own construct or owned call result, an inlined result of those */
-      { int seen_[1024], nseen_ = 0; if (getenv("QJS_AOT_REGION_NOROOTVALUE") == NULL && rg_root_value(c, A->cur[reg], seen_, &nseen_)) continue; }
+      if (getenv("QJS_AOT_REGION_NOROOTVALUE") == NULL && rg_root_held(c, A->cur[reg])) continue;
       if (getenv("QJS_AOT_REGION_OWNSTAT") != NULL && c->emit) {
+        { int seen_[1024], nseen_ = 0; g_rvwhy = 1; fprintf(stderr, "HOLDWHY %s %d %s:", c->hex, call->pc, A->cur[reg]); (void)rg_root_value(c, A->cur[reg], seen_, &nseen_); fprintf(stderr, "\n"); g_rvwhy = 0; }
         /* a temporary per-site counter: the generator names the site, the unit counts its executions and prints them at exit */
         static int osn_;
         char rn_[40] = "-";
@@ -3361,12 +3469,12 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
   if (getenv("QJS_AOT_REGION_NOARGHOLD") == NULL) {
     int k, n = call->nuse + (call->win_val != NULL ? call->win_n : 0);
     for (k = 0; k < n; k++) {
-      int v = (int)(k < call->nuse ? call->use[k] : call->win_val[k - call->nuse]), seen_[1024], nseen_ = 0;
+      int v = (int)(k < call->nuse ? call->use[k] : call->win_val[k - call->nuse]);
       char nm[32], line[96];
       if (v < 0 || v >= I->q.nvalues || rg_val_is_nonref(&I->q, v)) continue;
       snprintf(nm, sizeof(nm), "%sv%d", I->pfx, v);
       snprintf(line, sizeof(line), "        rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, %s);\n", nm);
-      if (rg_held_name(c, nm, 0) || rg_root_value(c, nm, seen_, &nseen_) || (live.p != NULL && strstr(live.p, line) != NULL)) continue;
+      if (rg_held_name(c, nm, 0) || rg_root_held(c, nm) || (live.p != NULL && strstr(live.p, line) != NULL)) continue;
       rs_add(&live, "%s", line);
     }
   }
