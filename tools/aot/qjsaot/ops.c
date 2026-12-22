@@ -566,6 +566,8 @@ int e_pic_sites(const Q2Func *fn) {
    a reader sees the op the way the engine does. */
 void e_rop_name(uint16_t rop, char *out, size_t n);
 int e_vargs_slot(const Q2Func *fn);
+int e_this_slot(const Q2Func *fn);
+static int e_slot_of(const Q2Insn *in, int *wr);
 
 /* The profile's execution count at one pc (qjsaot.c): the op-call weight. */
 unsigned long long qjs_aot_prof_pc_count(const uint8_t dg[16], int pc);
@@ -14167,7 +14169,18 @@ static int emit_typed_local_read(
   Q2ValueId dv;
   int slot, dreg;
 
-  if (!have_types || t == NULL || g_e_fl || cur == NULL) return 0;
+  if (!have_types || t == NULL || cur == NULL) return 0;
+  if (g_e_fl) {
+    int wr;
+    if (g_e_inl || in->own != 0 || e_vargs_slot(fn) < 0 || e_this_slot(fn) < 0 || e_slot_of(in, &wr) != e_this_slot(fn)) return 0;
+    if (in->ndef < 1 || in->def[0] >= (Q2ValueId)t->nvalues || t->lb[in->def[0]] != E_LB_TAG) return 0;
+    dv = in->def[0];
+    dreg = fn->values[dv].reg;
+    if (dreg < 0 || dreg >= fn->nregs) return 0;
+    fprintf(f, "    v%u = this_obj;\n    AOT_SET_B(ctx, fr, %d, this_obj);\n", (unsigned)dv, dreg * 16);
+    cur[dreg] = dv;
+    return 1;
+  }
   if (in->rop == ROP_get_local) {
     if (in->narg < 2 || in->arg[1].kind != 'u') return 0;
     slot = (int)in->arg[1].val;
@@ -17101,7 +17114,11 @@ static int emit_typed_local_field(
   Q2ValueId dv;
   int site, slot, dreg, is_arg = 0;
 
-  if (!have_types || t == NULL || g_e_fl) return 0;
+  if (!have_types || t == NULL) return 0;
+  if (g_e_fl) {
+    int wr;
+    if (g_e_inl || in->own != 0 || e_vargs_slot(fn) < 0 || e_this_slot(fn) < 0 || e_slot_of(in, &wr) != e_this_slot(fn)) return 0;
+  }
   if (in->ndef < 1 || in->narg < 3 || e_must_exit(fn, in)) return 0;
   if (in->rop >= ROP_get_local_field_0 && in->rop <= ROP_get_local_field_3) {
     slot = in->rop - ROP_get_local_field_0;
@@ -17123,6 +17140,18 @@ static int emit_typed_local_field(
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 && t->lb[dv] != E_LB_F64 &&
       t->lb[dv] != E_LB_BOOL)
     return 0;
+  if (g_e_fl) {
+    /* the receiver slot of a frameless body (e_this_slot); a miss leaves before the read */
+    if (!e_fl_site_ok(fn, in, site)) return 0;
+    e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+    e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+    fprintf(f, "    { JSValue _f;\n      if (__builtin_expect(!Q2_FORCE_MISS && q2_own_read_hit(pic, holders, this_obj, %d, (int)q2_ns, &_f), 1)) {\n", site);
+    if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+    fprintf(f, "      } else {\n        E_GOTO(vx, %d);\n      }\n    }\n", in->pc);
+    g_e_miss_exit_seen = 1;
+    if (cur != NULL) cur[dreg] = dv;
+    return 1;
+  }
   e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
   fprintf(f, "    { JSValue _f;\n");
   fprintf(
@@ -20711,7 +20740,6 @@ static int e_dispatch_rop(
       /* the elided arguments slot of a frameless body: there is no variable area to mark, and no read of the slot */
       if (g_e_fl && e_vargs_slot(fn) >= 0) return 1;
       return emit_store_call(f, fn, in, t, cur, have_types);
-    case ROP_put_global:
     case ROP_put_local_s0:
     case ROP_put_local_s1:
     case ROP_put_local_s2:
@@ -20722,6 +20750,9 @@ static int e_dispatch_rop(
     case ROP_put_local_xfer_s3:
     case ROP_put_local:
     case ROP_put_local_xfer:
+      if (g_e_fl && !g_e_inl && in->own == 0 && have_types && e_vargs_slot(fn) >= 0 && e_this_slot(fn) >= 0) return 1;   /* the receiver slot is `this_obj` */
+      return emit_store_call(f, fn, in, t, cur, have_types);
+    case ROP_put_global:
     case ROP_local_check:
     case ROP_close_local:
     case ROP_set_name:
@@ -23751,13 +23782,55 @@ static int e_call_has_compiled_callee(const Q2Func *fn, const Q2Insn *in) {
    arguments slot (the highest variable slot), marked uninitialized by the prologue and named by `get_arg_el` for its slow path. With no
    formal parameter nothing aliases the arguments, so a frameless body needs no variable area: `.length` is `argc`, `[i]` is `argv[i]`, and a
    miss leaves for the generic body, whose exit builds the area. Returns that slot, or -1 when the area holds anything else. */
-static int e_vargs_slot_p(const Q2Func *fn);
-int e_vargs_slot(const Q2Func *fn) { return fn->g->arg_count != 0 ? -1 : e_vargs_slot_p(fn); }
-/* e_vargs_slot for a function with parameters as well */
-static int e_vargs_slot_p(const Q2Func *fn) {
+static int e_vargs_slot_p(const Q2Func *fn, int recv);
+int e_vargs_slot(const Q2Func *fn) { return fn->g->arg_count != 0 ? -1 : e_vargs_slot_p(fn, 1); }
+/* The variable slot an op reads or writes: the slot, or -1 when it names none. *wr is 1 for a plain store. */
+static int e_slot_of(const Q2Insn *in, int *wr) {
+  *wr = 0;
+  if (in->rop >= ROP_get_local_s0 && in->rop <= ROP_get_local_s3) return in->rop - ROP_get_local_s0;
+  if (in->rop >= ROP_get_local_field_0 && in->rop <= ROP_get_local_field_3) return in->rop - ROP_get_local_field_0;
+  if ((in->rop == ROP_get_local || in->rop == ROP_get_local_field) && in->narg >= 2 && in->arg[1].kind == 'u') return (int)in->arg[1].val;
+  *wr = 1;
+  if (in->rop >= ROP_put_local_s0 && in->rop <= ROP_put_local_s3) return in->rop - ROP_put_local_s0;
+  if (in->rop >= ROP_put_local_xfer_s0 && in->rop <= ROP_put_local_xfer_s3) return in->rop - ROP_put_local_xfer_s0;
+  if ((in->rop == ROP_put_local || in->rop == ROP_put_local_xfer) && in->narg >= 2 && in->arg[0].kind == 'u') return (int)in->arg[0].val;
+  return -1;
+}
+/* The receiver slot: a function that names `this` more than once beside `arguments` keeps it in a variable slot, stored once from
+   `load_this` on the straight line from the entry, and only read after that. In a frameless body the slot is `this_obj`: the store does nothing, and an exit stores
+   the receiver in the slot of the frame it builds. Returns the slot, or -1. */
+int e_this_slot(const Q2Func *fn) {
+  int i, b, slot = -1, at = -1;
+  if (fn->g->light_var_count <= 0 || getenv("QJS_AOT_NOTHISSLOT") != NULL) return -1;
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *in = &fn->insns[i];
+    int wr, k = e_slot_of(in, &wr);
+    Q2ValueId v;
+    if (k < 0 || !wr) continue;
+    if (slot >= 0) return -1;   /* a second store */
+    if (in->nuse < 1) return -1;
+    for (b = 0; b < fn->nblocks && fn->blocks[b].first_insn + fn->blocks[b].ninsns <= i; b++)
+      if (fn->blocks[b].nsucc != 1 || fn->blocks[b].succ_block[0] != b + 1) return -1;   /* not on the straight line from the entry */
+    if (b >= fn->nblocks || i < fn->blocks[b].first_insn) return -1;
+    v = in->use[0];
+    if (v >= (Q2ValueId)fn->nvalues || fn->values[v].insn < 0 || fn->insns[fn->values[v].insn].rop != ROP_load_this) return -1;
+    slot = k;
+    at = i;
+  }
+  if (slot < 0 || slot >= fn->g->light_var_count) return -1;
+  for (i = 0; i < at; i++) {
+    int wr;
+    if (e_slot_of(&fn->insns[i], &wr) == slot) return -1;   /* read before the store */
+  }
+  return slot;
+}
+/* e_vargs_slot for a function with parameters as well; `recv`: the receiver slot (e_this_slot) and reads of closure variables may be there too */
+static int e_vargs_slot_p(const Q2Func *fn, int recv) {
   const JSAotGenFunc *g = fn->g;
-  int i, slot = -1, top = g->light_var_count - 1;
+  int i, slot = -1, top = g->light_var_count - 1, ts;
   if (g->light_var_count <= 0 || g->func_kind != E_FUNC_NORMAL) return -1;
+  ts = recv ? e_this_slot(fn) : -1;
+  if (ts == top) return -1;
   for (i = 0; i < fn->ninsns; i++) {
     const Q2Insn *in = &fn->insns[i];
     char nm[64];
@@ -23778,6 +23851,11 @@ static int e_vargs_slot_p(const Q2Func *fn) {
     if (in->rop == ROP_apply_arguments) {
       if (in->narg < 3 || (int)in->arg[2].val != top) return -1;
       continue;
+    }
+    {
+      int wr;
+      if (ts >= 0 && e_slot_of(in, &wr) == ts) continue;
+      if (recv && in->rop == ROP_get_var_ref) continue;
     }
     e_rop_name(in->rop, nm, sizeof(nm));
     if (strstr(nm, "local") || strstr(nm, "loc_") || strstr(nm, "_loc") || strstr(nm, "apply_arguments") ||
@@ -23825,7 +23903,7 @@ int e_vargs_copy_ok(const JSAotGenFunc *g) {
     q2_free(&cf);
     return 0;
   }
-  v = e_vargs_slot_p(&cf) >= 0;
+  v = e_vargs_slot_p(&cf, 0) >= 0;
   /* a parameter write would separate the parameter from `arguments[i]` (in strict code), which a copy reads from the same register */
   for (i = 0; v && i < cf.ninsns; i++)
     if (cf.insns[i].rop == ROP_apply_arguments || cf.insns[i].rop == ROP_put_arg || cf.insns[i].rop == ROP_put_arg_xfer) v = 0;
@@ -24132,7 +24210,7 @@ static int e_emit_inline_body_v(
     snprintf(why, whyn, "frame over 16 KB");
     return 0;
   }
-  if (g->light_var_count > 0 && e_vargs_slot(fn) < 0) {
+  if (g->light_var_count > 0 && (e_vargs_slot(fn) < 0 || e_this_slot(fn) >= 0)) {   /* (a copy has no receiver slot to exit with) */
     snprintf(why, whyn, "variable area");
     return 0;
   }

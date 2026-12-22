@@ -264,20 +264,26 @@ static void e_emit_native_entry_x(FILE *f, const Q2Func *fn, char hex[33], int r
    It takes ONE pointer for everything about the exit, so that leaving costs the
    body no more arguments than entering did. */
 int e_vargs_slot(const Q2Func *fn);
+int e_this_slot(const Q2Func *fn);
+int e_vargs_capable(const JSAotGenFunc *g);
+/* the receiver slot of the function whose exit is being written, or -1 */
+static int g_e_exit_tslot = -1;
 static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33], const char *prefix, int vslot);
 void e_emit_frameless_exit_fn(FILE *f, const Q2Func *fn, char hex[33]) {
   /* The wider register file, as the native entry uses: the generic body the exit
      continues into reads and writes every register this body was compiled with. */
   int nregs = qjs_aot_frame_regs(qjs_aot_cur_func_idx());
   if (nregs < fn->nregs) nregs = fn->nregs;
+  g_e_exit_tslot = e_vargs_slot(fn) >= 0 ? e_this_slot(fn) : -1;
   e_emit_exit_fn_named(f, fn->g, nregs, hex, "aot_nx_", e_vargs_slot(fn));
+  g_e_exit_tslot = -1;
 }
 
 /* `aot_rx_HEX`: the same entry, for a copy of this function in a compiled caller that leaves the copy in the
    middle: it runs the generic body from the callee pc the copy had reached, with the registers the copy holds. Emitted
    for any unit function a caller asks for, whether or not it has a frameless body. */
 void e_emit_resume_fn(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33]) {
-  e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", -1);
+  e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", e_vargs_capable(g) ? g->light_var_count - 1 : -1);
 }
 
 /* The resume entry of a function the unit holds no body for (its body was only a forward to the interpreter, or it was not selected): the
@@ -286,18 +292,19 @@ void e_emit_resume_fn(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33]) {
 static int g_e_rx_interp;
 void e_emit_resume_fn_interp(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33]) {
   g_e_rx_interp = 1;
-  e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", -1);
+  e_emit_exit_fn_named(f, g, nregs, hex, "aot_rx_", e_vargs_capable(g) ? g->light_var_count - 1 : -1);
   g_e_rx_interp = 0;
 }
 
 static void e_emit_exit_fn_named(FILE *f, const JSAotGenFunc *g, int nregs, char hex[33], const char *prefix, int vslot) {
-  char varsetup[256], varfill[256];
+  char varsetup[256], varfill[512];
   const char *varbuf = vslot >= 0 ? "vb" : "NULL";
   const char *flagstr = vslot >= 0 ? "" : "QJS_AOT_REGVM_FLAG_TRIVIAL_RET |\n";
   const char *release = vslot >= 0 ? "    qjs_aot_light_release(realm, (JSRegRun *)nf);\n" : "";
   if (vslot >= 0) {
     snprintf(varsetup, sizeof(varsetup), "    JSValue *vb = mem + QJS_AOT_LIGHT_PREFIX_SLOTS;\n    JSValue *regs = vb + %d;\n", g->var_count);
     snprintf(varfill, sizeof(varfill), "    for (k = 0; k < %d; k++)\n        __builtin_memcpy(&vb[k], &e_undefined_value, sizeof(JSValue));\n    vb[%d] = JS_MKVAL(JS_TAG_UNINITIALIZED, 0);\n", g->var_count, vslot);
+    if (g_e_exit_tslot >= 0) snprintf(varfill + strlen(varfill), sizeof(varfill) - strlen(varfill), "    qjs_aot_put_local(realm, vb, %d, this_obj);\n", g_e_exit_tslot);
   } else {
     snprintf(varsetup, sizeof(varsetup), "    JSValue *regs = mem + QJS_AOT_LIGHT_PREFIX_SLOTS;\n");
     varfill[0] = 0;
