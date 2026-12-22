@@ -2,7 +2,7 @@
 #
 # A region holds the references it made until it leaves, in a list that moves from its stack to the heap when it fills. A
 # new object's own reference is not recorded as a root of the young collection, which finds it on the native stack: in
-# the heap list it has to be recorded, or the collection takes the object for dead (an assertion, or a crash).
+# the heap list it has to be recorded or left out, or the collection takes the object for dead (an assertion, or a crash).
 #
 # Checks stack VM, register VM, and AOT.
 #
@@ -17,16 +17,25 @@ CF="-O2 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 -I$S -w"
 
 cat > "$W/repro.js" <<'JS'
 /* iterator results, each a new object, held by compiled code across allocations */
-var mp = new Map(), held = [], i;
+var mp = new Map(), held = [], box = { v: null }, i;
 for (i = 0; i < 64; i++) mp.set(i, "v" + i);
 function iter(n) {
-  var h = 0, i, it, r, e;
+  var h = 0, i, it, r, e, x;
   for (i = 0; i < n; i++) {
     it = mp.entries();
     for (r = it.next(); !r.done; r = it.next()) {
       e = r.value;
       h = (h + e[0] + e[1].length) | 0;
       if ((i & 4095) === 0) held.push(e);
+      /* a field's old value, a new object, read after the field is written again and another object is made */
+      box.v = { k: i };
+      x = box.v;
+      box.v = { k: e[0] };
+      r = it.next();
+      h = (h + x.k + box.v.k) | 0;
+      if (r.done) break;
+      e = r.value;
+      h = (h + e[0] + e[1].length + x.k) | 0;
     }
   }
   return h;
@@ -109,6 +118,7 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$W/run-prof" "$W/repro-reg.bc" > /dev/null
 "$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --min-calls 100 --min-loop-iters 100 "$W/repro-reg.bc" > "$W/gen.log" 2>&1
 grep -q "rg_own_dup(ctx" "$W/u.c" || { echo "FAIL: no region holds a reference in its list"; exit 1; }
+grep -q "rg_own_put(ctx, &rgo_, &rgon_, &rgoc_, old_)" "$W/u.c" || { echo "FAIL: no region lists a replaced value"; exit 1; }
 clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o"
 clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-aot" "$W/run.c" "$W/aot.o" "$W/u.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
 "$W/run-aot" "$W/repro-reg.bc" > "$W/aot.out" 2>&1 || true
