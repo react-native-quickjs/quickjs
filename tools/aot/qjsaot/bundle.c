@@ -133,7 +133,7 @@ typedef struct BRT { int fn, pc, site, tfn; } BRT;
 typedef struct BEv { int inst, pc, blk, site, name, callee, seq; BSet this_set; } BEv;
 typedef struct BCall { int fn, pc, rop, targets[8], nt, unknown, builtin, inloop, thru; char callee[40]; } BCall;
 
-#define BN_NAMES 1024
+#define BN_NAMES 16384   /* past it every further name is taken for the last one, so the fields of a program with more names run together */
 static char *g_bn_names[BN_NAMES];
 static int g_bn_nnames;
 
