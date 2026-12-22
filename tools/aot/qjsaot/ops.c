@@ -18207,6 +18207,18 @@ static int emit_typed_field_read(
    Keyed on ETypes: an f64 result takes the double form (no exit; doubles cannot
    overflow), an i32 result takes the int64 form with the overflow exit, and
    anything else declines so the block hands off. */
+int qjs_aot_bit_tagged(const Q2Func *fn, Q2ValueId v);
+/* The int32 form of a bitwise operand held as a value: converted into the local `_t<k>` when it is a number, undefined, null or a boolean, and the
+   body leaves for anything else. The caller opened the block the local lives in. */
+static int e_bit_tagged(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, const Q2ValueId *cur, Q2ValueId a, int k, char *out, size_t n) {
+  if (t->lb[a] != E_LB_TAG || !qjs_aot_bit_tagged(fn, a)) return 0;
+  e_sweep_guard(f, "vx", in->pc);
+  fprintf(f, "      int32_t _t%d;\n      if (__builtin_expect(!q2_toi32_ok(v%u, &_t%d), 0)) E_GOTO(vx, %d);\n", k, (unsigned)a, k, in->pc);
+  e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+  g_e_miss_exit_seen = 1;
+  snprintf(out, n, "_t%d", k);
+  return 1;
+}
 static int emit_typed_arith_cpool(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types) {
@@ -18235,10 +18247,12 @@ static int emit_typed_arith_cpool(
     a = in->use[0];
     if (d >= (Q2ValueId)t->nvalues || a >= (Q2ValueId)t->nvalues || getenv("QJS_AOT_NOCPOOLBIT") != NULL) return 0;
     ld = fn->values[d].reg;
+    if (t->lb[d] != E_LB_I32 && t->lb[d] != E_LB_F64) return 0;
+    if (t->lb[a] != E_LB_I32 && t->lb[a] != E_LB_F64 && !(t->lb[a] == E_LB_TAG && qjs_aot_bit_tagged(fn, a))) return 0;
+    fprintf(f, "    {\n");
     if (t->lb[a] == E_LB_I32) snprintf(xn, sizeof(xn), "i%u", (unsigned)a);
     else if (t->lb[a] == E_LB_F64) e_toi32_expr(xn, sizeof(xn), t, a);
-    else return 0;
-    if (t->lb[d] != E_LB_I32 && t->lb[d] != E_LB_F64) return 0;
+    else if (!e_bit_tagged(f, fn, in, t, cur, a, 0, xn, sizeof(xn))) return 0;
     {
       double m = fmod(trunc(c), 4294967296.0);
       if (m < 0) m += 4294967296.0;
@@ -18250,8 +18264,8 @@ static int emit_typed_arith_cpool(
       if (sub == REG_BIN_SHL) snprintf(ex, sizeof(ex), "(int32_t)((uint32_t)%s << ((uint32_t)%d & 31))", xn, k);
       else if (sub == REG_BIN_SAR) snprintf(ex, sizeof(ex), "(%s >> (%d & 31))", xn, k);
       else snprintf(ex, sizeof(ex), "(%s %s %d)", xn, bop, k);
-      if (t->lb[d] == E_LB_I32) fprintf(f, "    i%u = %s;\n", (unsigned)d, ex);
-      else fprintf(f, "    d%u = (double)%s;\n", (unsigned)d, ex);
+      if (t->lb[d] == E_LB_I32) fprintf(f, "    i%u = %s; }\n", (unsigned)d, ex);
+      else fprintf(f, "    d%u = (double)%s; }\n", (unsigned)d, ex);
     }
     if (cur != NULL && ld >= 0 && ld < fn->nregs) cur[ld] = d;
     return 1;
@@ -18429,12 +18443,15 @@ static int emit_typed_bitwise(
     case ROP_shr: op = NULL; break;  /* logical: needs the unsigned cast */
     default: return 0;
   }
-  if (t->lb[a] != E_LB_I32 && t->lb[a] != E_LB_F64) return 0;
-  if (t->lb[b] != E_LB_I32 && t->lb[b] != E_LB_F64) return 0;
+  if (t->lb[a] != E_LB_I32 && t->lb[a] != E_LB_F64 && !(op != NULL && t->lb[a] == E_LB_TAG && qjs_aot_bit_tagged(fn, a))) return 0;
+  if (t->lb[b] != E_LB_I32 && t->lb[b] != E_LB_F64 && !(op != NULL && t->lb[b] == E_LB_TAG && qjs_aot_bit_tagged(fn, b))) return 0;
   {
     char an[E_TOI32_MAX], bn[E_TOI32_MAX];
-    e_toi32_expr(an, sizeof(an), t, a);
-    e_toi32_expr(bn, sizeof(bn), t, b);
+    fprintf(f, "    {\n");
+    if (t->lb[a] != E_LB_TAG) e_toi32_expr(an, sizeof(an), t, a);
+    else if (!e_bit_tagged(f, fn, in, t, cur, a, 0, an, sizeof(an))) return 0;
+    if (t->lb[b] != E_LB_TAG) e_toi32_expr(bn, sizeof(bn), t, b);
+    else if (!e_bit_tagged(f, fn, in, t, cur, b, 1, bn, sizeof(bn))) return 0;
     ld = fn->values[d].reg;
     if (in->rop == ROP_shl)
       fprintf(
@@ -18459,6 +18476,7 @@ static int emit_typed_bitwise(
           an, bn, in->pc, (unsigned)d);
       e_note_stub(g_e_ox, g_e_ox_cur, g_e_ox_blk, &g_e_ox_n, in->pc, cur, NULL);
     }
+    fprintf(f, "    }\n");
     if (cur != NULL && ld >= 0 && ld < fn->nregs) cur[ld] = d;
   }
   return 1;
@@ -18803,6 +18821,15 @@ static int emit_typed_arith_imm(
       } else if (t->lb[a] == E_LB_BOOL && (in->rop == ROP_binary_imm || in->rop == ROP_binary_imm_s)) {
         snprintf(xn, sizeof(xn), "(int32_t)b%u", (unsigned)a);
         xrep = 'i';
+      } else if (sub != REG_BIN_SHR && t->lb[d] == E_LB_I32 && t->lb[a] == E_LB_TAG && qjs_aot_bit_tagged(fn, a)) {
+        fprintf(f, "    {\n");
+        if (!e_bit_tagged(f, fn, in, t, cur, a, 0, xn, sizeof(xn))) return 0;
+        if (sub == REG_BIN_SHL) fprintf(f, "    i%u = (int32_t)((uint32_t)_t0 << ((uint32_t)%d & 31)); }\n", (unsigned)d, imm);
+        else if (sub == REG_BIN_SAR) fprintf(f, "    i%u = _t0 >> (%d & 31); }\n", (unsigned)d, imm);
+        else fprintf(f, "    i%u = _t0 %s %d; }\n", (unsigned)d, sub == REG_BIN_OR ? "|" : sub == REG_BIN_AND ? "&" : "^", imm);
+        ld = fn->values[d].reg;
+        if (cur != NULL && ld >= 0 && ld < fn->nregs) cur[ld] = d;
+        return 1;
       } else {
         return 0;
       }

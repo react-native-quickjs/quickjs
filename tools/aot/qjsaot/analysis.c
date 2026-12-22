@@ -210,6 +210,17 @@ static int rep_exact(int a, int b, int rec_int_only) {
 
 /* The bitwise operations and the two arithmetic shifts: ToInt32 of a number is
    total, so two numbers give an exact i32 and no record is needed. */
+int qjs_aot_bit_tagged(const Q2Func *fn, Q2ValueId v) {
+  /* A tagged operand of a bitwise op or shift the profile saw only as a number, undefined, null or a boolean: its ToInt32 is computed in place, and
+     any other value leaves. */
+  const Q2Value *x;
+  if (v >= (Q2ValueId)fn->nvalues || getenv("QJS_AOT_NOBITTAG") != NULL) return 0;
+  x = &fn->values[v];
+  return x->has_prof && x->ptypes != 0 && (x->ptypes & ~(Q2_T_INT32 | Q2_T_NUM | Q2_T_UNDEF | Q2_T_NULL | Q2_T_BOOL)) == 0;
+}
+static int bit_operand(const Q2Func *fn, const Q2Insn *in, int u, int lb) {
+  return lb == E_LB_TAG && u < in->nuse && qjs_aot_bit_tagged(fn, in->use[u]) ? E_LB_I32 : lb;
+}
 static int rep_bit(int a, int b) {
   if (a == E_LB_BOT || b == E_LB_BOT) return E_LB_BOT;
   return (lb_num(a) && lb_num(b)) ? E_LB_I32 : E_LB_TAG;
@@ -397,6 +408,11 @@ static int transfer_def(
           return E_LB_TAG;
         }
         if (a == E_LB_BOT) return E_LB_BOT;
+        /* the operator of this form is its second operand */
+        sub = (int)in->arg[1].val;
+        if ((sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR) && c - c == 0 &&
+            getenv("QJS_AOT_NOCPOOLBIT") == NULL && getenv("QJS_AOT_NOBITTAG") == NULL && lb_num(bit_operand(fn, in, 0, a)))
+          return E_LB_I32;
         if (!lb_num(a)) {
           *whyp = E_WHY_OPERAND_TAGGED;
           *whyvp = in->use[0];
@@ -419,6 +435,8 @@ static int transfer_def(
         case REG_BIN_SAR:
           /* a boolean operand of an immediate form converts to 0 or 1 (ToInt32 of a boolean) */
           if ((in->rop == ROP_binary_imm || in->rop == ROP_binary_imm_s) && a == E_LB_BOOL) a = E_LB_I32;
+          a = bit_operand(fn, in, 0, a);
+          if (in->nuse >= 2) b = bit_operand(fn, in, 1, b);
           return rep_bit(a, b);
         case REG_BIN_SHR:
           /* A logical shift right by a constant of 1 to 31 gives a value below 2^31 whatever the
