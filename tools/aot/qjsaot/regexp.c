@@ -108,9 +108,11 @@ static int rx_prepass(RX *x)
       break;
     case REOP_set_i32: case REOP_set_char_pos: case REOP_check_advance:
     case REOP_word_boundary: case REOP_word_boundary_i: case REOP_not_word_boundary: case REOP_not_word_boundary_i:
-    case REOP_range: case REOP_range_i:
+    case REOP_range: case REOP_range_i: case REOP_range32: case REOP_range32_i: case REOP_prev:
+    case REOP_back_reference: case REOP_back_reference_i: case REOP_backward_back_reference: case REOP_backward_back_reference_i:
+    case REOP_lookahead_match: case REOP_negative_lookahead_match:
       break;
-    case REOP_goto:
+    case REOP_goto: case REOP_lookahead: case REOP_negative_lookahead:
       if (!rx_mark(x, pc + 5 + (int32_t)get_u32(code + pc + 1))) return 0;
       break;
     case REOP_split_goto_first: case REOP_split_next_first:
@@ -129,7 +131,7 @@ static int rx_prepass(RX *x)
       if (!rx_mark(x, pc + 10 + (int32_t)get_u32(code + pc + 6)) || !rx_mark(x, pc + 10)) return 0;
       break;
     default:
-      return 0;   /* lookahead, back references, 32-bit ranges, prev: interpreted */
+      return 0;
     }
     pc += n;
   }
@@ -177,6 +179,34 @@ static void rx_class(RX *x, int pc, int ci, char *expr, size_t en)
   snprintf(expr, en, "RC%d(%%s)", k);
 }
 
+/* the same test for a class of 32-bit intervals; the 16-bit form is a search of the interval table */
+static int rx_range32_has(const uint8_t *ops, int n, uint32_t c)
+{
+  int i;
+  for (i = 0; i < n; i++) if (c >= get_u32(ops + i * 8) && c <= get_u32(ops + i * 8 + 4)) return 1;
+  return 0;
+}
+static void rx_class32(RX *x, int pc, int ci, char *expr, size_t en)
+{
+  FILE *o = x->o;
+  const uint8_t *ops = x->code + pc + 3;
+  int n = (int)get_u16(x->code + pc + 1), k = x->ncls++, i;
+  if (x->w == 8) {
+    uint64_t bm[4] = {0, 0, 0, 0};
+    uint32_t c;
+    for (c = 0; c < 256; c++)
+      if (rx_range32_has(ops, n, ci ? lre_canonicalize(c, x->uni) : c)) bm[c >> 6] |= (uint64_t)1 << (c & 63);
+    fprintf(o, "  static const uint64_t rb%d[4] = {0x%llxull, 0x%llxull, 0x%llxull, 0x%llxull};\n", k, (unsigned long long)bm[0], (unsigned long long)bm[1],
+            (unsigned long long)bm[2], (unsigned long long)bm[3]);
+    snprintf(expr, en, "((rb%d[(%%s) >> 6] >> ((%%s) & 63)) & 1)", k);
+    return;
+  }
+  fprintf(o, "  static const uint32_t rw%d[%d] = {", k, n * 2);
+  for (i = 0; i < n * 2; i++) fprintf(o, "%s%uu", i ? "," : "", get_u32(ops + i * 4));
+  fprintf(o, "};\n  #define RC%d(c_) rx_range32(rw%d, %d, (c_))\n", k, k, n);
+  snprintf(expr, en, "RC%d(%%s)", k);
+}
+
 /* the condition (true: the unit matches) of a one-character atom on the unit variable v; the class tables go before the code that uses them */
 static void rx_atom_cond(RX *x, int apc, const char *v, char *cond, size_t cn)
 {
@@ -198,6 +228,11 @@ static void rx_atom_cond(RX *x, int apc, const char *v, char *cond, size_t cn)
     else snprintf(cond, cn, cls, v);   /* a 16-bit case-insensitive class is tested on the folded unit: the caller folds first (rx_pre) */
     break;
   }
+  case REOP_range32: case REOP_range32_i:
+    rx_class32(x, apc, code[apc] == REOP_range32_i, cls, sizeof(cls));
+    if (x->w == 8) snprintf(cond, cn, cls, v, v);
+    else snprintf(cond, cn, cls, v);
+    break;
   default: snprintf(cond, cn, "0");
   }
 }
@@ -214,7 +249,7 @@ static void rx_poll(RX *x) { fprintf(x->o, "    if (lre_poll_timeout(s)) return 
 /* the statement that folds the unit c before the class test of a 16-bit case-insensitive class, else empty */
 static const char *rx_pre(RX *x, int apc)
 {
-  return x->w == 16 && x->code[apc] == REOP_range_i ? "c = lre_canon_fast(c, is_unicode); " : "";
+  return x->w == 16 && (x->code[apc] == REOP_range_i || x->code[apc] == REOP_range32_i) ? "c = lre_canon_fast(c, is_unicode); " : "";
 }
 
 /* a greedy run of the atom at apc, then the exit */
@@ -278,9 +313,55 @@ static void rx_func(RX *x)
     case REOP_char: case REOP_char_i: case REOP_char32: case REOP_char32_i: case REOP_dot: case REOP_any: case REOP_space: case REOP_not_space:
       rx_char_test(x, pc);
       break;
-    case REOP_range: case REOP_range_i:
+    case REOP_range: case REOP_range_i: case REOP_range32: case REOP_range32_i:
       rx_char_test(x, pc);
       break;
+    case REOP_prev:
+      fprintf(o, "    if (cptr == s->cbuf) goto no_match;\n    PREV_CHAR(cptr, s->cbuf, cbuf_type);\n");
+      break;
+    case REOP_lookahead: case REOP_negative_lookahead:
+      x->nlabels++;
+      fprintf(o, "    RX_PUSH_LOOK(&&L%d, %s);\n", pc + 5 + (int32_t)get_u32(code + pc + 1),
+              op == REOP_lookahead ? "RE_EXEC_STATE_LOOKAHEAD" : "RE_EXEC_STATE_NEGATIVE_LOOKAHEAD");
+      break;
+    case REOP_lookahead_match:
+      /* the frames above the lookahead's own go; the undo entries stay if an older frame can still backtrack */
+      fprintf(o,
+              "    {\n      StackElem *sp1, *sp_top = sp, *next_sp;\n      REExecStateEnum type;\n      for (;;) {\n        sp1 = sp; sp = bp;\n"
+              "        rpc = sp[-3].ptr; cptr = sp[-2].ptr; type = sp[-1].bp.type;\n        bp = s->stack_buf + sp[-1].bp.val;\n        sp[-1].ptr = (void *)sp1;\n"
+              "        if (type == RE_EXEC_STATE_RUN) { sp[-4].ptr = (uint8_t *)&rx_run_mark; sp -= 1; }\n        sp -= 3;\n"
+              "        if (type == RE_EXEC_STATE_LOOKAHEAD) break;\n      }\n"
+              "      if (sp != s->stack_buf) {\n        sp1 = sp;\n        while (sp1 < sp_top) {\n"
+              "          if (sp1[0].ptr == (uint8_t *)&rx_run_mark) { next_sp = (void *)sp1[3].ptr; sp1 += 4; } else { next_sp = (void *)sp1[2].ptr; sp1 += 3; }\n"
+              "          while (sp1 < next_sp) *sp++ = *sp1++;\n        }\n      }\n      goto *rpc;\n    }\n");
+      break;
+    case REOP_negative_lookahead_match:
+      fprintf(o,
+              "    for (;;) {\n      REExecStateEnum type;\n      while (sp > bp) { capture[sp[-2].val] = sp[-1].ptr; sp -= 2; }\n"
+              "      cptr = sp[-2].ptr; type = sp[-1].bp.type;\n      bp = s->stack_buf + sp[-1].bp.val;\n      sp -= 3 + (type == RE_EXEC_STATE_RUN);\n"
+              "      if (type == RE_EXEC_STATE_NEGATIVE_LOOKAHEAD) break;\n    }\n    goto no_match;\n");
+      break;
+    case REOP_back_reference: case REOP_back_reference_i: case REOP_backward_back_reference: case REOP_backward_back_reference_i: {
+      /* the first group of the list that took part in the match */
+      int i, nr = code[pc + 1], ci = op == REOP_back_reference_i || op == REOP_backward_back_reference_i;
+      int back = op == REOP_backward_back_reference || op == REOP_backward_back_reference_i;
+      const char *fold = ci ? " c1 = lre_canonicalize(c1, is_unicode); c2 = lre_canonicalize(c2, is_unicode);" : "";
+      fprintf(o, "    do {\n      const uint8_t *q, *qs, *qe;\n      uint32_t c1, c2;\n");
+      for (i = 0; i < nr; i++) {
+        int v = code[pc + 2 + i];
+        if (v >= x->ncap) { fprintf(o, "      goto no_match;\n"); break; }
+        fprintf(o, "      qs = capture[%d]; qe = capture[%d];\n      if (qs && qe) {\n", 2 * v, 2 * v + 1);
+        if (!back)
+          fprintf(o, "        q = qs;\n        while (q < qe) {\n          if (cptr >= cbuf_end) goto no_match;\n          GET_CHAR(c1, q, qe, cbuf_type);\n"
+                     "          GET_CHAR(c2, cptr, cbuf_end, cbuf_type);%s\n          if (c1 != c2) goto no_match;\n        }\n", fold);
+        else
+          fprintf(o, "        q = qe;\n        while (q > qs) {\n          if (cptr == s->cbuf) goto no_match;\n          GET_PREV_CHAR(c1, q, qs, cbuf_type);\n"
+                     "          GET_PREV_CHAR(c2, cptr, s->cbuf, cbuf_type);%s\n          if (c1 != c2) goto no_match;\n        }\n", fold);
+        fprintf(o, "        break;\n      }\n");
+      }
+      fprintf(o, "    } while (0);\n");
+      break;
+    }
     case REOP_line_start: case REOP_line_start_m:
       fprintf(o, "    if (cptr != s->cbuf) {\n");
       if (op == REOP_line_start) fprintf(o, "      goto no_match;\n");
@@ -381,7 +462,7 @@ static void rx_func(RX *x)
     fprintf(o, "    rpc = sp[-3].ptr; cptr = sp[-2].ptr; type = sp[-1].bp.type;\n");
     fprintf(o, "    if (type == RE_EXEC_STATE_RUN) {\n      PREV_CHAR(cptr, s->cbuf, cbuf_type);\n");
     fprintf(o, "      if (cptr > sp[-4].ptr) { sp[-2].ptr = (uint8_t *)cptr; } else { bp = s->stack_buf + sp[-1].bp.val; sp -= 4; }\n      break;\n    }\n");
-    fprintf(o, "    bp = s->stack_buf + sp[-1].bp.val; sp -= 3;\n    break;\n  }\n");
+    fprintf(o, "    bp = s->stack_buf + sp[-1].bp.val; sp -= 3;\n    if (type != RE_EXEC_STATE_LOOKAHEAD) break;\n  }\n");
     fprintf(o, "  if (lre_poll_timeout(s)) return LRE_RET_TIMEOUT;\n  goto *rpc;\n");
   }
   fprintf(o, "  /* (the class macros end here) */\n}\n");
@@ -401,6 +482,11 @@ void rx_preamble(FILE *o)
     "      CHECK_STACK_SPACE(2); sp[0].val = idx; sp[1].ptr = capture[idx]; sp += 2; break; } } capture[idx] = (value); }\n"
     "#define RX_PUSH_SPLIT(lbl) { CHECK_STACK_SPACE(3); sp[0].ptr = (uint8_t *)(lbl); sp[1].ptr = (uint8_t *)cptr; sp[2].bp.val = bp - s->stack_buf; \\\n"
     "    sp[2].bp.type = RE_EXEC_STATE_SPLIT; sp += 3; bp = sp; }\n"
+    "#define RX_PUSH_LOOK(lbl, type_) { CHECK_STACK_SPACE(3); sp[0].ptr = (uint8_t *)(lbl); sp[1].ptr = (uint8_t *)cptr; sp[2].bp.val = bp - s->stack_buf; \\\n"
+    "    sp[2].bp.type = (type_); sp += 3; bp = sp; }\n"
+    "static const uint8_t rx_run_mark __attribute__((unused));\n"
+    "static inline __attribute__((unused)) int rx_range32(const uint32_t *t, int n, uint32_t c) {\n"
+    "  int a = 0, b = n - 1; while (a <= b) { int m = (a + b) / 2; if (c < t[2 * m]) b = m - 1; else if (c > t[2 * m + 1]) a = m + 1; else return 1; } return 0; }\n"
     "#define RX_PUSH_RUN(lbl, end) { CHECK_STACK_SPACE(4); sp[0].ptr = (uint8_t *)cptr; sp[1].ptr = (uint8_t *)(lbl); sp[2].ptr = (uint8_t *)(end); \\\n"
     "    sp[3].bp.val = bp - s->stack_buf; sp[3].bp.type = RE_EXEC_STATE_RUN; sp += 4; bp = sp; }\n"
     "#endif\n", o);

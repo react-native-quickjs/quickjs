@@ -4081,7 +4081,7 @@ static void e_emit_regexps(const char *out, double cover) {
   size_t n = strlen(out);
   char *path = malloc(n + 8);
   FILE *f;
-  unsigned long long total = 0, acc = 0;
+  unsigned long long total = 0, acc = 0, got = 0;   /* acc: the patterns tried, got: the ones translated */
   int i, k, nemit = 0;
   char (*names)[24] = NULL;
   const char *e = getenv("QJS_AOT_REGEXP");
@@ -4119,6 +4119,7 @@ static void e_emit_regexps(const char *out, double cover) {
     fprintf(f, "};\n");
     snprintf(names[nemit], sizeof(names[0]), "%s%s", nm, has16 ? "+" : "");
     nemit++;
+    got += g_prx[i].cyc;
   }
   if (nemit > 0) {
     fprintf(f, "static const LreAotEntry rx_tab[] = {\n");
@@ -4134,7 +4135,7 @@ static void e_emit_regexps(const char *out, double cover) {
   fclose(f);
   free(names);
   if (nemit == 0) remove(path);
-  else fprintf(stderr, "qjsaot: %d regexp matchers (%.1f%% of the profile's matcher cycles) -> %s\n", nemit, 100.0 * (double)acc / (double)total, path);
+  else fprintf(stderr, "qjsaot: %d regexp matchers (%.1f%% of the profile's matcher cycles) -> %s\n", nemit, 100.0 * (double)got / (double)total, path);
   free(path);
 }
 
