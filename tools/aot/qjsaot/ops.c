@@ -15041,11 +15041,30 @@ static int emit_typed_this_field(
       fprintf(f, "        } else E_GOTO(vx, %d);\n      }\n    }\n", in->pc);
     } else {
       /* a field of a plain receiver no cell serves (a site that sees more shapes than the cells hold): read through the shape */
-      int pl = in->rop == ROP_get_this_field && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && e_site_mega(fn, site);
+      int absn = 0, pl = in->rop == ROP_get_this_field && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && e_site_mega(fn, site);
       if (pl) {
         fprintf(f, "        if (qjs_aot_get_atom_plain(_t, qjs_aot_ld_u32(ecb + %d), &_v)) {\n", in->arg[2].off);
         if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
         fprintf(f, "        } else {\n");
+      }
+      /* as for a field read through a register: an own data field at the slot the receiver's shape gives it, then a name the shape and
+         chain do not have (undefined). An instance that never got the field is one more shape, not an exit. */
+      if (!pl && in->rop == ROP_get_this_field && in->own == 0 && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && getenv("QJS_AOT_NOTHISABS") == NULL) {
+        fprintf(f,
+                "        static Q2Slt fslt_%d; uint32_t so_;\n"
+                "        if (q2_slt_off(ctx, &fslt_%d, _t, qjs_aot_ld_u32(ecb + %d), &so_)) {\n"
+                "        _v = *q2_slotp(_t, so_);\n",
+                in->pc, in->pc, in->arg[2].off);
+        if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
+        fprintf(f,
+                "        } else {\n"
+                "        static Q2Abs ab_%d;\n"
+                "        if (q2_abs_hit(ctx, &ab_%d, _t, qjs_aot_ld_u32(ecb + %d))) {\n"
+                "        _v = JS_UNDEFINED;\n",
+                in->pc, in->pc, in->arg[2].off);
+        if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
+        fprintf(f, "        } else {\n");
+        absn = 2;
       }
       {
         int tgn = e_fl_trivial_getter(f, fn, in, t, site, "_t", fv, freg), getn;
@@ -15055,6 +15074,7 @@ static int emit_typed_this_field(
         if (getn) fprintf(f, "        }\n");
         while (tgn-- > 0) fprintf(f, "        }\n");
       }
+      while (absn-- > 0) fprintf(f, "        }\n");
       if (pl) fprintf(f, "        }\n");
       fprintf(f, "      }\n    }\n");
     }
