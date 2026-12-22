@@ -21403,33 +21403,49 @@ static int e_site_atom_off(int site) {
 static int e_group_recap(int g) {
   const EGroup *gr;
   int q, z;
-  if (g_e_inl || g_e_facts == NULL || g < 0 || g >= g_e_facts->ngroups || !g_e_group_used[g] || e_entry_skip(g) ||
+  if (g_e_facts == NULL || g < 0 || g >= g_e_facts->ngroups || !g_e_group_used[g] || e_entry_skip(g) ||
       e_group_layout(g) != 0 || e_group_ret(g) != 0 || getenv("QJS_AOT_NOGRECAP") != NULL)
     return 0;
+  if (g_e_inl && getenv("QJS_AOT_NOINLRECAP") != NULL) return 0;
   gr = &g_e_facts->groups[g];
   if (gr->nsites <= 0) return 0;
   for (q = 0; q < gr->nsites; q++) {
     if (e_facts_site_proto(g_e_facts, gr->sites[q]) != 0 || e_mc_index(gr->sites[q]) >= 0 || e_site_atom_off(gr->sites[q]) < 0) return 0;
     for (z = 0; z < g_e_facts->nsites; z++)
-      if (g_e_facts->sites[z].site == gr->sites[q] && g_e_facts->sites[z].write) return 0;
+      if (g_e_facts->sites[z].site == gr->sites[q] && g_e_facts->sites[z].write &&
+          (gr->own != 0 || e_site_const_slot_at(g, gr->sites[q], 0) < 0 || (e_group_claim_refused(g) && (g_e_fn == NULL || e_group_claim_mask(g_e_fn, g) == ~0ull)) || getenv("QJS_AOT_NOWRECAP") != NULL)) return 0;
   }
   return 1;
 }
+/* A store site of a group: its cell may stay empty, so the shape itself is asked for the writable slot the body stores to. */
+static int e_group_site_write(const EGroup *gr, int q) {
+  int z;
+  for (z = 0; z < g_e_facts->nsites; z++)
+    if (g_e_facts->sites[z].site == gr->sites[q] && g_e_facts->sites[z].write) return 1;
+  return 0;
+}
 static void e_group_recap_macro(FILE *f, int g) {
   const EGroup *gr = &g_e_facts->groups[g];
-  int q, z;
+  int q, z, nr = 0, k = 0;
+  for (q = 0; q < gr->nsites; q++) nr += !e_group_site_write(gr, q);
   fprintf(f, "#define E_GRC%d(r_) ({ int ok_ = 0;"
              "  if (gsh%d == E_NO_SHAPE && JS_VALUE_GET_TAG(r_) == JS_TAG_OBJECT) {"
-             "    static const uint16_t s_[%d] = {", g, g, gr->nsites);
-  for (q = 0; q < gr->nsites; q++) fprintf(f, "%s%d", q ? ", " : "", gr->sites[q]);
-  fprintf(f, "};    static const uint32_t a_[%d] = {", gr->nsites);
-  for (q = 0; q < gr->nsites; q++) fprintf(f, "%s%du", q ? ", " : "", e_site_atom_off(gr->sites[q]));
-  fprintf(f, "};    const void *sh_ = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(r_) + QJS_AOT_OFF_JSOBJECT_SHAPE);"
-             "    qjs_aot_group_fill(ctx, %s, r_, s_, a_, %d);    ok_ = 1;",
-          g_e_fl ? "NULL, (struct JSFunctionBytecode *)cb" : "f, NULL", gr->nsites);
+             "    const void *sh_ = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(r_) + QJS_AOT_OFF_JSOBJECT_SHAPE);"
+             "    ok_ = 1;", g, g);
+  if (nr > 0) {
+    fprintf(f, "    static const uint16_t s_[%d] = {", nr);
+    for (q = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q)) fprintf(f, "%s%d", k++ ? ", " : "", gr->sites[q]);
+    fprintf(f, "};    static const uint32_t a_[%d] = {", nr);
+    for (q = 0, k = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q)) fprintf(f, "%s%du", k++ ? ", " : "", e_site_atom_off(gr->sites[q]));
+    fprintf(f, "};    qjs_aot_group_fill(ctx, %s, r_, s_, a_, %d);", g_e_fl ? "NULL, (struct JSFunctionBytecode *)cb" : "f, NULL", nr);
+  }
   for (q = 0; q < gr->nsites; q++) {
     int hot = 0, ks = e_site_const_slot_at(g, gr->sites[q], 0);
     char ci[24];
+    if (e_group_site_write(gr, q)) {
+      fprintf(f, "    if (!q2_slot_is(sh_, qjs_aot_ld_u32(ecb + %d), 1, %uu * QJS_AOT_SIZEOF_JSPROPERTY)) ok_ = 0;", e_site_atom_off(gr->sites[q]), (unsigned)ks);
+      continue;
+    }
     for (z = 0; z < g_e_facts->nsites; z++)
       if (g_e_facts->sites[z].site == gr->sites[q]) hot = g_e_facts->sites[z].hot;
     e_cellidx(ci, sizeof(ci), gr->sites[q]);
@@ -21437,7 +21453,54 @@ static void e_group_recap_macro(FILE *f, int g) {
     if (ks >= 0) fprintf(f, " || q2_cell_off(pic, %s) != %uu * QJS_AOT_SIZEOF_JSPROPERTY", ci, (unsigned)ks);
     fprintf(f, ") ok_ = 0; }");
   }
+  if (e_group_claim_refused(g)) {
+    /* the shapes the entry refuses for the group's stores are refused here */
+    const uint64_t cm_ = e_group_claim_mask(g_e_fn, g);
+    if (cm_ != 0)
+      fprintf(f, "    if (Q2_ENTERS_LAYOUT((const unsigned char *)sh_) && ((0x%llxull >> ((*(const uint16_t *)((const unsigned char *)sh_ + QJS_AOT_OFF_SHAPE_LAYOUT_ID) - 1u) & 63u)) & 1u)) ok_ = 0;",
+              (unsigned long long)cm_);
+  }
   fprintf(f, "    if (ok_) gsh%d = sh_;  } ok_; })\n", g);
+}
+/* A read finds its cell filled only if the interpreter ran it and cached there; a function that runs compiled from its first calls, one whose
+   inherited reads the interpreter answers from its own lookup cache, or a branch the program takes late never does. Before the entry reads the
+   cells, the empty ones of a group with a read of `this` are filled for the `this` of the call. A cell
+   holds what the engine's own fill puts there, for the shape it met: the checks of the entry that follow are the same.
+   QJS_AOT_NOTHISFILL=1 turns it off. */
+static int e_fill_head(FILE *f, int any) {
+  if (!any) fprintf(f, "      { static uint8_t e_tf_; if (e_tf_ < 255 && pic != NULL) { e_tf_++;\n");
+  return 1;
+}
+static void e_emit_entry_fill(FILE *f, const Q2Func *fn, int ng) {
+  const char *fb = g_e_fl ? "NULL, (struct JSFunctionBytecode *)cb" : "f, NULL";
+  int g, q, z, any = 0;
+  for (g = 0; g < ng; g++) {
+    const EGroup *gr = &g_e_facts->groups[g];
+    int th = 0, n = 0, k = 0;
+    if (!g_e_group_used[g] || e_entry_skip(g) || gr->own != 0) continue;
+    for (q = 0; q < gr->nsites; q++) {
+      if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) n++;
+      for (z = 0; z < g_e_facts->nsites; z++)
+        if (g_e_facts->sites[z].site == gr->sites[q] && g_e_facts->sites[z].insn >= 0 && g_e_facts->sites[z].insn < fn->ninsns) {
+          const Q2Insn *in = &fn->insns[g_e_facts->sites[z].insn], *d = NULL;
+          Q2ValueId rv = g_e_facts->sites[z].recv;
+          if (rv != Q2_NO_VALUE && (int)rv < fn->nvalues && fn->values[rv].insn >= 0) d = &fn->insns[fn->values[rv].insn];
+          if (in->own == 0 && (in->rop == ROP_get_this_field || in->rop == ROP_get_this_field2)) th = 1;
+          else if (d != NULL && d->own == 0 && d->rop == ROP_load_this) th = 1;
+        }
+    }
+    if (!th || n == 0 || getenv("QJS_AOT_NOTHISFILL") != NULL) continue;
+    any = e_fill_head(f, any);
+    fprintf(f, "        { static const uint16_t s_[%d] = {", n);
+    for (q = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) fprintf(f, "%s%d", k++ ? ", " : "", gr->sites[q]);
+    fprintf(f, "}; static const uint32_t a_[%d] = {", n);
+    for (q = 0, k = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) fprintf(f, "%s%du", k++ ? ", " : "", e_site_atom_off(gr->sites[q]));
+    fprintf(f, "};\n          qjs_aot_group_fill(ctx, %s, %s, s_, a_, %d); }\n", fb,
+            g_e_fl ? "this_obj" : "*(JSValue *)((uint8_t *)f + QJS_AOT_OFF_REGRUN_THIS_OBJ)", n);
+  }
+  if (any)
+    fprintf(f, "        q2_ep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH);\n"
+               "        q2_iep = *(const uint32_t *)(q2_rt + QJS_AOT_OFF_RT_PIC_EPOCH + Q2_IEP_OFF); } }\n");
 }
 static void e_grc_macros(FILE *f, int define) {
   int g, ng = g_e_facts != NULL && g_e_group_used != NULL ? g_e_facts->ngroups : 0;
@@ -22224,6 +22287,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             "        return %s;\n"
             "    }\n",
             (unsigned long long)g_e_facts->claimdeps, fi, gen0);
+      e_emit_entry_fill(f, fn, ng);
       for (g = 0; g < ng; g++) {
       const EGroup *gr = &g_e_facts->groups[g];
       if (!g_e_group_used[g] || e_entry_skip(g)) continue;
