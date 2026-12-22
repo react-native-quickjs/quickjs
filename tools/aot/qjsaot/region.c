@@ -6274,7 +6274,7 @@ static void rg_emit_init(RCtx *c) {
   fprintf(o, "static void __attribute__((destructor)) rg_ifail_print_%s(void) { if (getenv(\"QJS_AOT_STATS\") != NULL && (rg_ifail_%s || rg_byp_%s)) fprintf(stderr, \"aot region %s init-failures=%%u tries=%%u initialised=%%u bypassed-entries=%%u\\n\", rg_ifail_%s, (unsigned)rg_itry_%s, (unsigned)rg_ini_%s, rg_byp_%s); }\n", h, h, h, h, h, h, h, h);
   /* the atom of property `name` of obj (a new reference); a `#name` is the one private field of that name obj has, 0 when none or several */
   fprintf(o, "static JSAtom rg_pa_%s(JSContext *ctx, JSValue obj, const char *name)\n{\n  JSPropertyEnum *t; uint32_t n, i; JSAtom a = 0; int m = 0;\n", h);
-  fprintf(o, "  if (name[0] != '#') return JS_NewAtom(ctx, name);\n  if (JS_GetOwnPropertyNames(ctx, &t, &n, obj, JS_GPN_PRIVATE_MASK) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n");
+  fprintf(o, "  if (name[0] != '#') return JS_NewAtom(ctx, name);\n  if (JS_IsProxy(obj)) return 0;\n  if (JS_GetOwnPropertyNames(ctx, &t, &n, obj, JS_GPN_PRIVATE_MASK) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n");
   fprintf(o, "  for (i = 0; i < n; i++) { const char *s = JS_AtomToCString(ctx, t[i].atom); if (s != NULL && strcmp(s, name) == 0) { if (++m == 1) a = JS_DupAtom(ctx, t[i].atom); } JS_FreeCString(ctx, s); }\n");
   fprintf(o, "  JS_FreePropertyEnum(ctx, t, n);\n  if (m != 1) { JS_FreeAtom(ctx, a); return 0; }\n  return a;\n}\n");
   /* the atom of the private name `name` of an instance of the class `fv` (a new reference). The constructor holds only the names it uses itself, so every constructor of the chain and the
@@ -6289,23 +6289,29 @@ static void rg_emit_init(RCtx *c) {
              "  JSValue cur = JS_DupValue(ctx, fv), nx; JSAtom a = 0; int depth, ok = 1;\n"
              "  for (depth = 0; ok && depth < 8 && JS_IsFunction(ctx, cur); depth++) {\n"
              "    JSPropertyEnum *t; uint32_t n, i; JSPropertyDescriptor d; JSValue p = JS_UNDEFINED; JSAtom pa = JS_NewAtom(ctx, \"prototype\");\n"
+             "    if (JS_IsProxy(cur)) { ok = 0; JS_FreeAtom(ctx, pa); break; }\n"
              "    ok = rg_pn_try(ctx, cur, name, &a);\n"
-             "    if (JS_GetOwnProperty(ctx, &d, cur, pa) > 0) { p = d.value; JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); }\n"
+             "    { int r = JS_GetOwnProperty(ctx, &d, cur, pa); if (r < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); ok = 0; }\n"
+             "      else if (r > 0) { p = d.value; JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); } }\n"
              "    JS_FreeAtom(ctx, pa);\n"
-             "    if (JS_IsObject(p) && JS_GetOwnPropertyNames(ctx, &t, &n, p, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) >= 0) {\n"
-             "      for (i = 0; ok && i < n; i++) if (JS_GetOwnProperty(ctx, &d, p, t[i].atom) > 0) {\n"
+             "    if (JS_IsProxy(p)) ok = 0;\n"
+             "    else if (ok && JS_IsObject(p)) {\n"
+             "      if (JS_GetOwnPropertyNames(ctx, &t, &n, p, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); ok = 0; }\n"
+             "      else {\n"
+             "      for (i = 0; ok && i < n; i++) { int r = JS_GetOwnProperty(ctx, &d, p, t[i].atom); if (r < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); ok = 0; } else if (r > 0) {\n"
              "        ok = rg_pn_try(ctx, d.value, name, &a) && rg_pn_try(ctx, d.getter, name, &a) && rg_pn_try(ctx, d.setter, name, &a);\n"
-             "        JS_FreeValue(ctx, d.value); JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); }\n"
+             "        JS_FreeValue(ctx, d.value); JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); } }\n"
              "      JS_FreePropertyEnum(ctx, t, n);\n"
+             "      }\n"
              "    }\n"
-             "    JS_FreeValue(ctx, p); nx = JS_GetPrototype(ctx, cur); JS_FreeValue(ctx, cur); cur = nx;\n"
+             "    JS_FreeValue(ctx, p); nx = rg_gpt(ctx, cur); JS_FreeValue(ctx, cur); cur = nx;\n"
              "  }\n"
              "  JS_FreeValue(ctx, cur);\n"
              "  if (!ok) { JS_FreeAtom(ctx, a); a = 0; }\n"
              "  return a;\n}\n#endif\n");
   /* an own plain data property, no code run */
   fprintf(o, "static int rg_dat_%s(JSContext *ctx, JSValue obj, const char *name, JSValue *out)\n{\n  JSPropertyDescriptor d; JSAtom a; int r;\n", h);
-  fprintf(o, "  if (!JS_IsObject(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n", h);
+  fprintf(o, "  if (!JS_IsObject(obj) || JS_IsProxy(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n", h);
   fprintf(o, "  JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter);\n  if ((d.flags & JS_PROP_GETSET) || JS_VALUE_GET_TAG(d.value) == JS_TAG_UNINITIALIZED) { JS_FreeValue(ctx, d.value); return 0; }   /* a binding in its temporal dead zone: the init fails, the generic body raises the ReferenceError */\n  *out = d.value;\n  return 1;\n}\n");
   /* a fact that obj.name stays val */
   fprintf(o, "static int rg_kx_%s(JSContext *ctx, JSValue obj, const char *name, JSValue val)\n{\n  JSAtom a; JSAotFact *k_;\n  obj = qjs_aot_global_holder(ctx, obj, name);\n  a = rg_pa_%s(ctx, obj, name); if (a == 0) return 0; k_ = qjs_aot_fact_new(ctx, obj, JS_UNDEFINED, 0, &a, 0);\n", h, h);
@@ -6318,13 +6324,13 @@ static void rg_emit_init(RCtx *c) {
      walk without it gets an ABSENT fact and its prototype link a PROTO fact, the holder a METHOD fact. 1 with the function (owned) */
   fprintf(o, "static int rg_ml_%s(JSContext *ctx, JSValue start, const char *name, const uint8_t *dg, JSValue *out)\n{\n", h);
   fprintf(o, "  JSValue cur = JS_DupValue(ctx, start), nx; JSAtom a = JS_NewAtom(ctx, name); int i, ok = 0;\n");
-  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
+  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
   fprintf(o, "    if (r < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); break; }\n");
   fprintf(o, "    if (r > 0) { uint8_t g_[16]; JSAotFact *m_; JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter);\n");
   fprintf(o, "      if ((d.flags & JS_PROP_GETSET) || !qjs_aot_function_digest(d.value, g_) || memcmp(g_, dg, 16) != 0) { JS_FreeValue(ctx, d.value); break; }\n");
   fprintf(o, "      m_ = qjs_aot_fact_method(ctx, cur, a, d.value, NULL); if (m_ == NULL) { JS_FreeValue(ctx, d.value); break; }\n");
   fprintf(o, "      qjs_aot_fact_depend64(m_, &rg_fw_%s, 1); *out = d.value; ok = 1; break; }\n", h);
-  fprintf(o, "    nx = JS_GetPrototype(ctx, cur);\n    { JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n");
+  fprintf(o, "    nx = rg_gpt(ctx, cur);\n    { JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n");
   fprintf(o, "      if (g_ == NULL || qjs_aot_fact_absent(ctx, g_, a) != 0 || qjs_aot_fact_validate(ctx, g_) != 1 || (p_ = qjs_aot_fact_proto_is(ctx, cur, nx)) == NULL) { JS_FreeValue(ctx, nx); break; }\n");
   fprintf(o, "      qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); }\n", h, h);
   fprintf(o, "    JS_FreeValue(ctx, cur); cur = nx;\n  }\n  JS_FreeValue(ctx, cur); JS_FreeAtom(ctx, a);\n  return ok;\n}\n");
@@ -6332,7 +6338,7 @@ static void rg_emit_init(RCtx *c) {
   /* `name` is on no object of the chain from `start` (start itself first): every object of the walk gets an ABSENT fact and its prototype link a PROTO fact. 1 when the chain ends */
   fprintf(o, "static int rg_ab_%s(JSContext *ctx, JSValue start, const char *name)\n{\n", h);
   fprintf(o, "  JSValue cur = JS_DupValue(ctx, start), nx; JSAtom a = JS_NewAtom(ctx, name); int i, ok = 0;\n");
-  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur); i++) {\n    JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n    nx = JS_GetPrototype(ctx, cur);\n");
+  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); i++) {\n    JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n    nx = rg_gpt(ctx, cur);\n");
   fprintf(o, "    if (g_ == NULL || qjs_aot_fact_absent(ctx, g_, a) != 0 || qjs_aot_fact_validate(ctx, g_) != 1 || (p_ = qjs_aot_fact_proto_is(ctx, cur, nx)) == NULL) { JS_FreeValue(ctx, nx); break; }\n");
   fprintf(o, "    qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); qjs_aot_fact_depend64(p_, &rg_fw_%s, 1);\n", h, h);
   fprintf(o, "    JS_FreeValue(ctx, cur); cur = nx;\n    if (!JS_IsObject(cur)) { ok = 1; break; }\n  }\n  JS_FreeValue(ctx, cur); JS_FreeAtom(ctx, a);\n  return ok;\n}\n");
@@ -6340,13 +6346,13 @@ static void rg_emit_init(RCtx *c) {
   /* the getter of the accessor `name` found from `start`: as rg_ml_, with an accessor property whose getter has the digest (a GETTER fact on the holder) */
   fprintf(o, "static int rg_gl_%s(JSContext *ctx, JSValue start, const char *name, const uint8_t *dg, JSValue *out)\n{\n", h);
   fprintf(o, "  JSValue cur = JS_DupValue(ctx, start), nx; JSAtom a = JS_NewAtom(ctx, name); int i, ok = 0;\n");
-  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
+  fprintf(o, "  for (i = 0; i < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
   fprintf(o, "    if (r < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); break; }\n");
   fprintf(o, "    if (r > 0) { JSAotFact *m_; JS_FreeValue(ctx, d.value); JS_FreeValue(ctx, d.setter);\n");
   fprintf(o, "      if (!(d.flags & JS_PROP_GETSET) || !JS_IsFunction(ctx, d.getter)) { JS_FreeValue(ctx, d.getter); break; }\n");
   fprintf(o, "      m_ = qjs_aot_fact_getter(ctx, cur, a, d.getter, dg); if (m_ == NULL) { JS_FreeValue(ctx, d.getter); break; }\n");
   fprintf(o, "      qjs_aot_fact_depend64(m_, &rg_fw_%s, 1); *out = d.getter; ok = 1; break; }\n", h);
-  fprintf(o, "    nx = JS_GetPrototype(ctx, cur);\n    { JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n");
+  fprintf(o, "    nx = rg_gpt(ctx, cur);\n    { JSAotFact *g_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0), *p_;\n");
   fprintf(o, "      if (g_ == NULL || qjs_aot_fact_absent(ctx, g_, a) != 0 || qjs_aot_fact_validate(ctx, g_) != 1 || (p_ = qjs_aot_fact_proto_is(ctx, cur, nx)) == NULL) { JS_FreeValue(ctx, nx); break; }\n");
   fprintf(o, "      qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); }\n", h, h);
   fprintf(o, "    JS_FreeValue(ctx, cur); cur = nx;\n  }\n  JS_FreeValue(ctx, cur); JS_FreeAtom(ctx, a);\n  return ok;\n}\n");
@@ -6377,7 +6383,7 @@ static void rg_emit_init(RCtx *c) {
          all three are facts of the region's word */
       fprintf(o, "  if (JS_VALUE_GET_TAG(rgp_%s[%d]) != JS_TAG_OBJECT)", h, q); RG_FAIL_("forward target");
       fprintf(o, "  { JSValue x_ = rgp_%s[%d], pr_; JSAtom ca_; JSAotFact *g_, *p_;\n", h, q);
-      fprintf(o, "    pr_ = JS_GetPrototype(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"apply\", &fv) || !q2_is_fn_apply(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; goto out; }\n", h);
+      fprintf(o, "    pr_ = rg_gpt(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"apply\", &fv) || !q2_is_fn_apply(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; goto out; }\n", h);
       fprintf(o, "    ca_ = JS_NewAtom(ctx, \"apply\");\n");
       fprintf(o, "    g_ = qjs_aot_fact_new(ctx, x_, JS_UNDEFINED, 0, NULL, 0); p_ = qjs_aot_fact_proto_is(ctx, x_, pr_);\n");
       fprintf(o, "    { JSAotFact *m_ = qjs_aot_fact_method(ctx, pr_, ca_, fv, NULL); int ok_ = g_ != NULL && p_ != NULL && m_ != NULL && qjs_aot_fact_absent(ctx, g_, ca_) == 0 && qjs_aot_fact_validate(ctx, g_) == 1;\n");
@@ -6476,7 +6482,7 @@ static void rg_emit_init(RCtx *c) {
     int any_ = 0;
     for (q = 0; q < c->ndsh; q++) if (c->dsh[q].k == -1) any_ = 1;
     if (any_) {
-      fprintf(o, "  { JSValue t_ = JS_NewObject(ctx), op_ = JS_IsException(t_) ? JS_UNDEFINED : JS_GetPrototype(ctx, t_); JS_FreeValue(ctx, t_);\n    if (JS_VALUE_GET_TAG(op_) != JS_TAG_OBJECT) { JS_FreeValue(ctx, op_); goto out; }\n");
+      fprintf(o, "  { JSValue t_ = JS_NewObject(ctx), op_ = JS_IsException(t_) ? JS_UNDEFINED : rg_gpt(ctx, t_); JS_FreeValue(ctx, t_);\n    if (JS_VALUE_GET_TAG(op_) != JS_TAG_OBJECT) { JS_FreeValue(ctx, op_); goto out; }\n");
       for (q = 0; q < c->ndsh; q++) {
         const struct RDsh *D = &c->dsh[q];
         if (D->k != -1) continue;
@@ -6512,7 +6518,7 @@ static void rg_emit_init(RCtx *c) {
       fprintf(o, "    if (!qjs_aot_function_digest(x_, dg_) || memcmp(dg_, (const uint8_t[16]){");
       for (bi = 0; bi < 16; bi++) fprintf(o, "%s0x%02x", bi ? "," : "", G->tg[0]->digest[bi]);
       fprintf(o, "}, 16) != 0)"); RG_FAIL_("call target");
-      fprintf(o, "    pr_ = JS_GetPrototype(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"call\", &fv) || !q2_is_fn_call(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; %s goto out; }\n", h,
+      fprintf(o, "    pr_ = rg_gpt(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"call\", &fv) || !q2_is_fn_call(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; %s goto out; }\n", h,
               fs ? "fprintf(stderr, \"region init: call builtin\\n\");" : "");
       fprintf(o, "    ca_ = JS_NewAtom(ctx, \"call\");\n");
       fprintf(o, "    g_ = qjs_aot_fact_new(ctx, x_, JS_UNDEFINED, 0, NULL, 0); p_ = qjs_aot_fact_proto_is(ctx, x_, pr_);\n");
@@ -6547,7 +6553,7 @@ static void rg_emit_init(RCtx *c) {
         /* the forward `m.apply(this, arguments)` calls m directly only if the `apply` it reads from m is the builtin: m has no own `apply`, its prototype is Function.prototype, whose `apply`
            is the engine's. All three are facts of the region's word, so a change of any of them leaves the region (and invalidates it). Bound arms only. */
         fprintf(o, "  if (rg_fv_%s_%d[%d] != NULL) { JSValue x_ = JS_MKPTR(JS_TAG_OBJECT, rg_fv_%s_%d[%d]), pr_; JSAtom ca_; JSAotFact *g_, *p_;\n", h, gi, t, h, gi, t);
-        fprintf(o, "    pr_ = JS_GetPrototype(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"apply\", &fv) || !q2_is_fn_apply(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; %s goto out; }\n", h,
+        fprintf(o, "    pr_ = rg_gpt(ctx, x_); fv = JS_UNDEFINED;\n    if (!rg_dat_%s(ctx, pr_, \"apply\", &fv) || !q2_is_fn_apply(fv)) { JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; %s goto out; }\n", h,
                 fs ? "fprintf(stderr, \"region init: apply builtin\\n\");" : "");
         fprintf(o, "    ca_ = JS_NewAtom(ctx, \"apply\");\n");
         fprintf(o, "    g_ = qjs_aot_fact_new(ctx, x_, JS_UNDEFINED, 0, NULL, 0); p_ = qjs_aot_fact_proto_is(ctx, x_, pr_);\n");
@@ -6572,7 +6578,7 @@ static void rg_emit_init(RCtx *c) {
     int w;
     for (w = 0; w < 2; w++) {
       if ((w == 0 && !any_intr) || (w == 1 && !any_pop)) continue;
-      fprintf(o, "  { JSValue ar_ = JS_NewArray(ctx), pr_ = JS_GetPrototype(ctx, ar_); fv = JS_UNDEFINED;\n");
+      fprintf(o, "  { JSValue ar_ = JS_NewArray(ctx), pr_ = rg_gpt(ctx, ar_); fv = JS_UNDEFINED;\n");
       fprintf(o, "    int ok_ = JS_IsObject(pr_) && rg_dat_%s(ctx, pr_, \"%s\", &fv) && q2_builtin_is(fv, &%s, %d) && rg_fx_%s(ctx, ar_, \"%s\", fv);\n", h, w ? "pop" : "push", w ? "e_arrpop_fn" : "e_arrpush_fn", w, h, w ? "pop" : "push");
       fprintf(o, "    if (ok_) rg_p%c_%s = fv; JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, ar_);\n    if (!ok_)", w ? 'p' : 'f', h); RG_FAIL_("array builtin");
       fprintf(o, "  }\n");
@@ -6582,7 +6588,7 @@ static void rg_emit_init(RCtx *c) {
   for (q = 0; q < 2; q++) {
     const char *sn_ = q == 0 ? "charCodeAt" : "charAt", *si_ = q == 0 ? "QJS_AOT_INTR_STR_CHARCODEAT" : "QJS_AOT_INTR_STR_CHARAT";
     if (!(c->strintr & (1u << q))) continue;
-    fprintf(o, "  { JSValue s_ = JS_NewString(ctx, \"a\"), pr_ = JS_IsException(s_) ? JS_UNDEFINED : JS_GetPrototype(ctx, s_); fv = JS_UNDEFINED;\n");
+    fprintf(o, "  { JSValue s_ = JS_NewString(ctx, \"a\"), pr_ = JS_IsException(s_) ? JS_UNDEFINED : rg_gpt(ctx, s_); fv = JS_UNDEFINED;\n");
     fprintf(o, "    int ok_ = JS_IsObject(pr_) && rg_dat_%s(ctx, pr_, \"%s\", &fv) && q2_is_intr(fv, %s, 0) && rg_fx_%s(ctx, s_, \"%s\", fv);\n", h, sn_, si_, h, sn_);
     fprintf(o, "    JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, s_);\n    if (!ok_)"); RG_FAIL_("string builtin");
     fprintf(o, "  }\n");
@@ -6590,7 +6596,7 @@ static void rg_emit_init(RCtx *c) {
   /* the array builtins whose loop the region runs: each is an own data property of the array prototype, the engine's, with the facts on the chain from a fresh array */
   for (q = 0; q < RG_NCBMETH; q++) {
     if (!(c->cbmeth & (1u << q))) continue;
-    fprintf(o, "  { JSValue ar_ = JS_NewArray(ctx), pr_ = JS_GetPrototype(ctx, ar_); fv = JS_UNDEFINED;\n");
+    fprintf(o, "  { JSValue ar_ = JS_NewArray(ctx), pr_ = rg_gpt(ctx, ar_); fv = JS_UNDEFINED;\n");
     fprintf(o, "    int ok_ = JS_IsObject(pr_) && rg_dat_%s(ctx, pr_, \"%s\", &fv) && q2_builtin_is_m(fv, &%s, %d, %d) && rg_fx_%s(ctx, ar_, \"%s\", fv);\n", h, rg_cb_meths[q].name, rg_cb_meths[q].cache, rg_cb_meths[q].which, rg_cb_meths[q].special, h, rg_cb_meths[q].name);
     fprintf(o, "    JS_FreeValue(ctx, fv); fv = JS_UNDEFINED; JS_FreeValue(ctx, pr_); JS_FreeValue(ctx, ar_);\n    if (!ok_)"); RG_FAIL_("array builtin");
     fprintf(o, "  }\n");
@@ -6639,13 +6645,13 @@ static void rg_emit_init(RCtx *c) {
     fprintf(o, "    if (%s == NULL) goto sup_skip_%d;   /* an arm the init left unbound is never taken */\n", c->sup[q].fn, q);
     if (c->sup[q].ctor) {
       fprintf(o, "    home_ = JS_MKPTR(JS_TAG_OBJECT, %s); home_ = JS_DupValue(ctx, home_);\n", c->sup[q].fn);
-      fprintf(o, "    pr_ = JS_GetPrototype(ctx, home_);\n");
+      fprintf(o, "    pr_ = rg_gpt(ctx, home_);\n");
       fprintf(o, "    { uint8_t dg_[16]; if (JS_IsObject(pr_) && qjs_aot_function_digest(pr_, dg_) && memcmp(dg_, (const uint8_t[16]){");
       for (bi2 = 0; bi2 < 16; bi2++) fprintf(o, "%s0x%02x", bi2 ? "," : "", c->sup[q].dg[bi2]);
       fprintf(o, "}, 16) == 0) { sf_ = JS_DupValue(ctx, pr_); sok_ = 1; } }\n");
     } else {
       fprintf(o, "    home_ = qjs_aot_func_home(ctx, JS_MKPTR(JS_TAG_OBJECT, %s));\n", c->sup[q].fn);
-      fprintf(o, "    if (JS_IsObject(home_)) { pr_ = JS_GetPrototype(ctx, home_); if (JS_IsObject(pr_)) sok_ = rg_ml_%s(ctx, pr_, ", h);
+      fprintf(o, "    if (JS_IsObject(home_)) { pr_ = rg_gpt(ctx, home_); if (JS_IsObject(pr_)) sok_ = rg_ml_%s(ctx, pr_, ", h);
       rg_cstr(o, c->sup[q].key);
       fprintf(o, ", (const uint8_t[16]){");
       for (bi2 = 0; bi2 < 16; bi2++) fprintf(o, "%s0x%02x", bi2 ? "," : "", c->sup[q].dg[bi2]);
@@ -6674,6 +6680,9 @@ static void rg_emit_init(RCtx *c) {
 }
 
 static void rg_emit_learners(RCtx *c) {
+  FILE *out_ = c->o;
+  /* the region's set-up reads objects it did not make: a Proxy among them is never read, its traps being code the program would not run here */
+  fprintf(out_, "#ifndef RG_GPT_T\n#define RG_GPT_T 1\nstatic JSValue rg_gpt(JSContext *ctx, JSValue v) { return JS_IsProxy(v) ? JS_NULL : JS_GetPrototype(ctx, v); }\n#endif\n");
   if (getenv("QJS_AOT_REGION_VERIFY") != NULL) {
     fprintf(c->o, "static void rg_vf_%s(JSContext *ctx, JSValue v, const char *name, uint32_t off, int w, int pc, const char *fn)\n{\n", c->hex);
     fprintf(c->o, "  static int n_; const void *sh; uint32_t o2; JSAtom a; int ok;\n  if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT) { if (n_++ < 20) fprintf(stderr, \"verify: %%s pc %%d .%%s: receiver tag %%d\\n\", fn, pc, name, (int)JS_VALUE_GET_TAG(v)); return; }\n");
@@ -6689,14 +6698,14 @@ static void rg_emit_learners(RCtx *c) {
     fprintf(c->o, "static int rg_fxh_%s(void *o, uint32_t a, void *x, int k) { int i; for (i = 0; i < rg_fxn_%s; i++) if (rg_fxc_%s[i].o == o && rg_fxc_%s[i].a == a && rg_fxc_%s[i].x == x && rg_fxc_%s[i].k == k) return 1; return 0; }\n", c->hex, c->hex, c->hex, c->hex, c->hex, c->hex);
     fprintf(c->o, "static void rg_fxa_%s(void *o, uint32_t a, void *x, int k) { if (rg_fxn_%s < 192) { rg_fxc_%s[rg_fxn_%s].o = o; rg_fxc_%s[rg_fxn_%s].a = a; rg_fxc_%s[rg_fxn_%s].x = x; rg_fxc_%s[rg_fxn_%s++].k = k; } }\n", c->hex, c->hex, c->hex, c->hex, c->hex, c->hex, c->hex, c->hex, c->hex, c->hex);
     fprintf(c->o, "static int rg_fx_%s(JSContext *ctx, JSValue recv, const char *mname, JSValue fv)\n{\n", c->hex);
-    fprintf(c->o, "  JSValue cur = JS_GetPrototype(ctx, recv);\n  JSAtom a = JS_NewAtom(ctx, mname);\n  int ok = 0, i;\n");
-    fprintf(c->o, "  for (i = 0; i < 8 && JS_IsObject(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
+    fprintf(c->o, "  JSValue cur = rg_gpt(ctx, recv);\n  JSAtom a = JS_NewAtom(ctx, mname);\n  int ok = 0, i;\n");
+    fprintf(c->o, "  for (i = 0; i < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); i++) {\n    JSPropertyDescriptor d; int r = JS_GetOwnProperty(ctx, &d, cur, a);\n");
     fprintf(c->o, "    if (r > 0) { JSAotFact *g; JS_FreeValue(ctx, d.value); JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter);\n");
     fprintf(c->o, "      if (rg_fxh_%s(JS_VALUE_GET_PTR(cur), (uint32_t)a, JS_VALUE_GET_PTR(fv), 0)) { ok = 1; break; }\n", c->hex);
     fprintf(c->o, "      g = qjs_aot_fact_method(ctx, cur, a, fv, NULL); if (g != NULL) { qjs_aot_fact_depend64(g, &rg_fw_%s, 1); rg_fxa_%s(JS_VALUE_GET_PTR(cur), (uint32_t)a, JS_VALUE_GET_PTR(fv), 0); ok = 1; } else if (getenv(\"QJS_AOT_FASTSTATS\")) fprintf(stderr, \"fx: fact_method NULL %%s at depth %%d\\n\", mname, i); break; }\n", c->hex, c->hex);
     fprintf(c->o, "    if (r < 0) { if (getenv(\"QJS_AOT_FASTSTATS\")) fprintf(stderr, \"fx: getownprop error %%s depth %%d\\n\", mname, i); break; }\n");
-    fprintf(c->o, "    if (rg_fxh_%s(JS_VALUE_GET_PTR(cur), (uint32_t)a, NULL, 1)) { JSValue nx = JS_GetPrototype(ctx, cur); JS_FreeValue(ctx, cur); cur = nx; continue; }\n", c->hex);
-    fprintf(c->o, "    { JSValue nx = JS_GetPrototype(ctx, cur); JSAotFact *g = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0);\n");
+    fprintf(c->o, "    if (rg_fxh_%s(JS_VALUE_GET_PTR(cur), (uint32_t)a, NULL, 1)) { JSValue nx = rg_gpt(ctx, cur); JS_FreeValue(ctx, cur); cur = nx; continue; }\n", c->hex);
+    fprintf(c->o, "    { JSValue nx = rg_gpt(ctx, cur); JSAotFact *g = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0);\n");
     fprintf(c->o, "      if (g == NULL || qjs_aot_fact_absent(ctx, g, a) != 0 || qjs_aot_fact_validate(ctx, g) != 1) { if (getenv(\"QJS_AOT_FASTSTATS\")) fprintf(stderr, \"fx: absent fact failed %%s depth %%d g=%%d state=%%d\\n\", mname, i, g != NULL, g ? qjs_aot_fact_state(g) : -9); JS_FreeValue(ctx, nx); break; }\n");
     fprintf(c->o, "      qjs_aot_fact_depend64(g, &rg_fw_%s, 1);\n", c->hex);
     fprintf(c->o, "      { JSAotFact *p = qjs_aot_fact_proto_is(ctx, cur, nx); if (p == NULL) { JS_FreeValue(ctx, nx); break; } qjs_aot_fact_depend64(p, &rg_fw_%s, 1); }\n", c->hex);
@@ -6739,7 +6748,7 @@ static void rg_emit_learners(RCtx *c) {
   if (c->ncons > 0) {
     int ki;
     fprintf(o, "static int rg_data_%s(JSContext *ctx, JSValue obj, const char *name, JSValue *out)\n{\n  JSPropertyDescriptor d; JSAtom a; int r;\n", c->hex);
-    fprintf(o, "  if (!JS_IsObject(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = JS_NewAtom(ctx, name); r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n");
+    fprintf(o, "  if (!JS_IsObject(obj) || JS_IsProxy(obj)) return 0;\n  obj = qjs_aot_global_holder(ctx, obj, name);   /* a top-level let, const or class: the lexical object, which a global read consults first */\n  a = JS_NewAtom(ctx, name); r = JS_GetOwnProperty(ctx, &d, obj, a); JS_FreeAtom(ctx, a);\n  if (r <= 0) return 0;\n");
     fprintf(o, "  JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter);\n  if ((d.flags & JS_PROP_GETSET) || JS_VALUE_GET_TAG(d.value) == JS_TAG_UNINITIALIZED) { JS_FreeValue(ctx, d.value); return 0; }   /* a binding in its temporal dead zone: the init fails, the generic body raises the ReferenceError */\n  *out = d.value;\n  return 1;\n}\n");
     for (ki = 0; ki < c->ncons; ki++) {
       const RCons *K = &c->cons[ki];
@@ -6772,7 +6781,7 @@ static void rg_emit_learners(RCtx *c) {
       if (K->kind == 1) {
         /* the builtin Array: a C function constructor that is the `constructor` of the prototype every array has */
         fprintf(o, "  if (*(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(fv) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_C_FUNCTION || !JS_IsConstructor(ctx, fv)) goto out;\n");
-        fprintf(o, "  { JSValue ap_ = JS_NewArray(ctx), pp_ = JS_GetPrototype(ctx, ap_), cc_ = JS_UNDEFINED; int same_ = 0;\n");
+        fprintf(o, "  { JSValue ap_ = JS_NewArray(ctx), pp_ = rg_gpt(ctx, ap_), cc_ = JS_UNDEFINED; int same_ = 0;\n");
         fprintf(o, "    if (JS_IsObject(pp_) && rg_data_%s(ctx, pp_, \"constructor\", &cc_)) same_ = JS_VALUE_GET_TAG(cc_) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(cc_) == JS_VALUE_GET_PTR(fv);\n", h);
         fprintf(o, "    JS_FreeValue(ctx, cc_); JS_FreeValue(ctx, pp_); JS_FreeValue(ctx, ap_); if (!same_) goto out; }\n");
       } else {
@@ -6799,7 +6808,7 @@ static void rg_emit_learners(RCtx *c) {
         for (ni = 0; ni < K->nn; ni++) {
           fprintf(o, "  if (!rgc_at_%s_%d[%d]) { rgc_at_%s_%d[%d] = JS_NewAtom(ctx, ", h, ki, ni, h, ki, ni); rg_cstr(o, K->names[ni]); fprintf(o, "); }\n");
         }
-        fprintf(o, "  cur = JS_DupValue(ctx, pv);\n  for (depth = 0; depth < 8 && JS_IsObject(cur); depth++) {\n");
+        fprintf(o, "  cur = JS_DupValue(ctx, pv);\n  for (depth = 0; depth < 8 && JS_IsObject(cur) && !JS_IsProxy(cur); depth++) {\n");
         fprintf(o, "    k_ = qjs_aot_fact_new(ctx, cur, JS_UNDEFINED, 0, NULL, 0);\n    if (k_ == NULL) goto out;\n");
         for (ni = 0; ni < K->nn; ni++) {
           fprintf(o, "    { JSPropertyDescriptor d_; int r_ = JS_GetOwnProperty(ctx, &d_, cur, rgc_at_%s_%d[%d]);\n", h, ki, ni);
@@ -6816,7 +6825,7 @@ static void rg_emit_learners(RCtx *c) {
           fprintf(o, "      else if (qjs_aot_fact_absent(ctx, k_, rgc_at_%s_%d[%d]) != 0) goto out; }\n", h, ki, ni);
         }
         fprintf(o, "    if (qjs_aot_fact_validate(ctx, k_) != 1) goto out;\n    qjs_aot_fact_depend64(k_, &rg_fw_%s, 1);\n", h);
-        fprintf(o, "    nx = JS_GetPrototype(ctx, cur);\n    { JSAotFact *p_ = qjs_aot_fact_proto_is(ctx, cur, nx); if (p_ == NULL) { JS_FreeValue(ctx, nx); goto out; } qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); }\n", h);
+        fprintf(o, "    nx = rg_gpt(ctx, cur);\n    { JSAotFact *p_ = qjs_aot_fact_proto_is(ctx, cur, nx); if (p_ == NULL) { JS_FreeValue(ctx, nx); goto out; } qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); }\n", h);
         fprintf(o, "    JS_FreeValue(ctx, cur); cur = nx;\n  }\n  if (JS_IsObject(cur)) goto out;\n");
       }
       fprintf(o, "  if (!qjs_aot_facts_commit(ctx, &rg_fw_%s, 1)) { %s goto out; }\n", h, fs_ ? "fprintf(stderr, \"region learn: construct facts refused\\n\");" : "");
@@ -6861,11 +6870,11 @@ static void rg_emit_learners(RCtx *c) {
       }
       fprintf(o, "  if (t < 0 || rg_tf_%s_%d[t] != NULL || q2_phn >= Q2_PH_MAX) { rg_bad_%s_%d++; %s return -1; }\n", c->hex, gi, c->hex, gi, fs_ ? "fprintf(stderr, \"region learn: call target\\n\");" : "");
       /* (Function.prototype is a function object, which the shape walk does not accept: the engine's own property lookup, no code runs) */
-      fprintf(o, "  a = JS_NewAtom(ctx, \"call\"); ok = 0; pr = JS_GetPrototype(ctx, x);\n");
-      fprintf(o, "  if (JS_IsObject(pr)) { JSPropertyDescriptor d_; if (JS_GetOwnProperty(ctx, &d_, pr, a) > 0) { JS_FreeValue(ctx, d_.getter); JS_FreeValue(ctx, d_.setter); fv = d_.value; ok = !(d_.flags & JS_PROP_GETSET) && q2_is_fn_call(fv); } }\n  JS_FreeValue(ctx, pr);\n");
+      fprintf(o, "  a = JS_NewAtom(ctx, \"call\"); ok = 0; pr = rg_gpt(ctx, x);\n");
+      fprintf(o, "  if (JS_IsObject(pr) && !JS_IsProxy(pr)) { JSPropertyDescriptor d_; if (JS_GetOwnProperty(ctx, &d_, pr, a) > 0) { JS_FreeValue(ctx, d_.getter); JS_FreeValue(ctx, d_.setter); fv = d_.value; ok = !(d_.flags & JS_PROP_GETSET) && q2_is_fn_call(fv); } }\n  JS_FreeValue(ctx, pr);\n");
       fprintf(o, "  if (ok) { ok = rg_fx_%s(ctx, x, \"call\", fv);\n", c->hex);
       fprintf(o, "    if (ok) { g_ = qjs_aot_fact_new(ctx, x, JS_UNDEFINED, 0, NULL, 0); if (g_ != NULL && qjs_aot_fact_absent(ctx, g_, a) == 0 && qjs_aot_fact_validate(ctx, g_) == 1) qjs_aot_fact_depend64(g_, &rg_fw_%s, 1); else ok = 0; }\n", c->hex);
-      fprintf(o, "    if (ok) { pr = JS_GetPrototype(ctx, x); p_ = qjs_aot_fact_proto_is(ctx, x, pr); JS_FreeValue(ctx, pr); if (p_ != NULL) qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); else ok = 0; } }\n", c->hex);
+      fprintf(o, "    if (ok) { pr = rg_gpt(ctx, x); p_ = qjs_aot_fact_proto_is(ctx, x, pr); JS_FreeValue(ctx, pr); if (p_ != NULL) qjs_aot_fact_depend64(p_, &rg_fw_%s, 1); else ok = 0; } }\n", c->hex);
       fprintf(o, "  JS_FreeAtom(ctx, a); JS_FreeValue(ctx, fv);\n");
       fprintf(o, "  if (!ok || !qjs_aot_facts_commit(ctx, &rg_fw_%s, 1) || (rg_tf_%s_%d[t] = q2_fh_hold(ctx, x, &rg_tf_%s_%d[t])) == NULL) { rg_bad_%s_%d++; %s return -1; }\n", c->hex, c->hex, gi, c->hex, gi, c->hex, gi, fs_ ? "fprintf(stderr, \"region learn: call facts\\n\");" : "");
       fprintf(o, "  rg_armed_%s = 1;\n  return t;\n}\n", c->hex);
@@ -6879,8 +6888,8 @@ static void rg_emit_learners(RCtx *c) {
       fprintf(o, "static int rg_learn_%s_%d(JSContext *ctx, JSValue recv)\n{\n  JSAtom a; JSValue fv = JS_UNDEFINED, pr; JSPropertyDescriptor d; int ok = 0;\n", c->hex, gi);
       fprintf(o, "  if (JS_VALUE_GET_TAG(recv) != JS_TAG_OBJECT || rg_bad_%s_%d >= 8) return -1;\n", c->hex, gi);
       /* the method is an own data property of the array's prototype (found without running any code) */
-      fprintf(o, "  pr = JS_GetPrototype(ctx, recv); a = JS_NewAtom(ctx, \"%s\");\n", G->method);
-      fprintf(o, "  if (JS_IsObject(pr) && JS_GetOwnProperty(ctx, &d, pr, a) > 0) { JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); if (d.flags & JS_PROP_GETSET) JS_FreeValue(ctx, d.value); else { fv = d.value; ok = 1; } }\n");
+      fprintf(o, "  pr = rg_gpt(ctx, recv); a = JS_NewAtom(ctx, \"%s\");\n", G->method);
+      fprintf(o, "  if (JS_IsObject(pr) && !JS_IsProxy(pr) && JS_GetOwnProperty(ctx, &d, pr, a) > 0) { JS_FreeValue(ctx, d.getter); JS_FreeValue(ctx, d.setter); if (d.flags & JS_PROP_GETSET) JS_FreeValue(ctx, d.value); else { fv = d.value; ok = 1; } }\n");
       fprintf(o, "  JS_FreeAtom(ctx, a); JS_FreeValue(ctx, pr);\n");
       fprintf(o, "  if (!ok || !q2_builtin_is(fv, &%s, %d)) { JS_FreeValue(ctx, fv); rg_bad_%s_%d++; %s return -1; }\n", pop_ ? "e_arrpop_fn" : "e_arrpush_fn", pop_, c->hex, gi, fs_ ? "fprintf(stderr, \"region learn: the array method is not the builtin\\n\");" : "");
       fprintf(o, "  if (!rg_fx_%s(ctx, recv, \"%s\", fv) || !qjs_aot_facts_commit(ctx, &rg_fw_%s, 1)) { JS_FreeValue(ctx, fv); rg_bad_%s_%d++; %s return -1; }\n", c->hex, G->method, c->hex, c->hex, gi, fs_ ? "fprintf(stderr, \"region learn: array method facts refused\\n\");" : "");
@@ -6899,7 +6908,7 @@ static void rg_emit_learners(RCtx *c) {
       fprintf(o, ");\n    ok = qjs_aot_shape_method(sh, a, &fv); JS_FreeAtom(ctx, a);\n    if (!ok) { rg_bad_%s_%d++; %s return -1; }\n", c->hex, gi, getenv("QJS_AOT_FASTSTATS") != NULL ? "fprintf(stderr, \"region learn: method lookup failed\\n\");" : "");
       if (G->cls_mode) {
         /* the receiver's class: its prototype is the one the class's constructor (a global) has; the method found must be that class's target */
-        fprintf(o, "    { JSValue gv_ = JS_GetGlobalObject(ctx), pr_ = JS_GetPrototype(ctx, recv), c_, p_; uint8_t dg_[16]; t = -1;\n");
+        fprintf(o, "    { JSValue gv_ = JS_GetGlobalObject(ctx), pr_ = rg_gpt(ctx, recv), c_, p_; uint8_t dg_[16]; t = -1;\n");
         for (t = 0; t < G->ntg; t++) {
           fprintf(o, "      c_ = JS_GetPropertyStr(ctx, qjs_aot_global_holder(ctx, gv_, ");
           rg_cstr(o, G->cls_ctor[t]);

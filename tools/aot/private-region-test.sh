@@ -161,4 +161,43 @@ for m in stk reg aot; do
   fi
   echo "ok   $m ($got)"
 done
+# A class whose prototype chain holds a Proxy: the set-up of a region that reads its instances searches the class chain for private names, and must run no trap the program would not.
+cat > "$W/proxy.js" <<'JS'
+let traps = 0;
+const counted = {
+  get(t, k, r) { traps++; return Reflect.get(t, k, r); },
+  getOwnPropertyDescriptor(t, k) { traps++; return Reflect.getOwnPropertyDescriptor(t, k); },
+  getPrototypeOf(t) { traps++; return Reflect.getPrototypeOf(t); },
+  ownKeys(t) { traps++; return Reflect.ownKeys(t); },
+};
+class Over { #u = 1; #o = 2; u() { return this.#u; } o() { return this.#o; } }
+var hook = function () { };
+function viaProxy(v, w) {
+  let s = 0;
+  for (let i = 0; i < 20000; i++) { const x = i & 1 ? v : w; s += x.u() + x.o(); }
+  return s;
+}
+hook();
+let t = 0;
+for (let k = 0; k < 40; k++) t += viaProxy(new Over(), new Over());
+print(t + ":" + traps);
+JS
+# the unit is generated from the program as written; the one that runs also gives Over a Proxy as its parent
+sed 's/^var hook = function () { };/var hook = function () { Object.setPrototypeOf(Over, new Proxy(Function.prototype, counted)); };/' "$W/proxy.js" > "$W/proxy-run.js"
+"$W/qjsc-stk" "$W/proxy-run.js" "$W/proxy-stk.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/proxy.js" "$W/proxy-train.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/proxy-run.js" "$W/proxy-reg.bc" > /dev/null
+"$W/run-stk" "$W/proxy-stk.bc" > "$W/proxy-stk.out"
+QJS_AOT_PROFILE_OUT="$W/px.qjsprof" "$W/run-prof" "$W/proxy-train.bc" > /dev/null
+"$gen" --out "$W/px.c" --layout-header "$W/px-l.h" --profile "$W/px.qjsprof" \
+  --min-calls 100 --min-loop-iters 100 "$W/proxy-train.bc" > "$W/gen-px.log" 2>&1
+grep -q "rg_pn(ctx, " "$W/px.c" || { echo "FAIL: no region searches the Proxy-based class for its private names"; exit 1; }
+clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/px.c" -o "$W/px.o"
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-px" "$W/run.c" "$W/aot.o" "$W/px.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+"$W/run-px" "$W/proxy-reg.bc" > "$W/proxy-aot.out" 2>&1 || true
+if ! cmp -s "$W/proxy-stk.out" "$W/proxy-aot.out"; then
+  echo "FAIL proxy: got '$(head -3 "$W/proxy-aot.out")', want '$(cat "$W/proxy-stk.out")'"
+  exit 1
+fi
+echo "ok   proxy parent ($(cat "$W/proxy-aot.out"))"
 echo "PASS private-region-test"
