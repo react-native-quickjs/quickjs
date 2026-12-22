@@ -2493,6 +2493,16 @@ static int e_u64_cmp(const void *a, const void *b) {
   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
   return x < y ? -1 : x > y;
 }
+int qjs_aot_bundle_names(const char *name);
+/* Whether the shape the unit builds from the profile's field names is the one the objects have: the build adds enumerable, writable data properties under string keys, and a symbol is
+   recorded by its description. A layout that is not would send every value away. */
+static int e_layout_buildable(const ProfShape *sh) {
+  int f;
+  if (getenv("QJS_AOT_LAYOUT_ANYKEY") != NULL) return 1;
+  for (f = 0; f < sh->nfields; f++)
+    if (sh->field[f] == NULL || sh->flags[f] != 7 || !qjs_aot_bundle_names(sh->field[f])) return 0;
+  return 1;
+}
 static int e_layouts_collect_all(ELayoutInfo *out, int cap) {
   int i, j, n = 0, nproto = 0, nprefix = 0, nempty = 0;
   if (g_prof == NULL || g_shapes == NULL) return 0;
@@ -2555,6 +2565,10 @@ static int e_layouts_collect_all(ELayoutInfo *out, int cap) {
     /* A shape whose property list the profile could not hold whole (more than PROF_MAX_FIELDS properties) or that has a deleted slot is no layout: its
        list would build a different shape than the objects have, and every site on it is refused by qjs_aot_layout_site. */
     if (sh->nprops >= 0 && sh->nprops != sh->nfields && getenv("QJS_AOT_LAYOUT_TRUNC") == NULL) continue;
+    if (!e_layout_buildable(sh)) {
+      if (getenv("QJS_AOT_LAYOUT_WHY") != NULL) fprintf(stderr, "layout why: shape %d not built: a field that is no plain named property\n", sh->id);
+      continue;
+    }
     out[n].shape_id = sh->id;
     out[n].proto = sh->proto;
     memcpy(out[n].digest, sh->digest, sizeof(out[n].digest));

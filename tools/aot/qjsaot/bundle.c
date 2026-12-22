@@ -4405,6 +4405,37 @@ int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap) {
   return 1;
 }
 
+static int bn_name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+/* Whether some instruction of the program has the property name `name` as an operand (1 too when nothing of the program is known). A field whose name none has was added
+   under a computed key: the profile prints a symbol by its description, so such a name may be a symbol. */
+int qjs_aot_bundle_names(const char *name) {
+  static char **tab;
+  static int n = -1;
+  if (g_bctx == NULL || g_bnfuncs <= 0) return 1;
+  if (n < 0) {
+    uint32_t last = 0;
+    int i, k, a, cap = 0, u;
+    n = 0;
+    for (i = 0; i < g_bnfuncs; i++) {
+      const Q2Func *q = &g_bfn[i].q;
+      if (!g_bfn[i].ok) continue;
+      for (k = 0; k < q->ninsns; k++)
+        for (a = 0; a < q->insns[k].narg; a++) {
+          char nm[128];
+          if (q->insns[k].arg[a].kind != 'a' || (uint32_t)q->insns[k].arg[a].val == last) continue;
+          last = (uint32_t)q->insns[k].arg[a].val;
+          if (!qjs_aot_bundle_atom_name(last, nm, sizeof(nm))) continue;
+          if (n == cap) tab = realloc(tab, sizeof(*tab) * (size_t)(cap = cap ? cap * 2 : 1024));
+          tab[n++] = strdup(nm);
+        }
+    }
+    if (n > 0) qsort(tab, (size_t)n, sizeof(*tab), bn_name_cmp);
+    for (i = 0, u = 0; i < n; i++) if (u == 0 || strcmp(tab[u - 1], tab[i]) != 0) tab[u++] = tab[i]; else free(tab[i]);
+    n = u;
+  }
+  return n == 0 || strlen(name) > 126 || (bsearch(&name, tab, (size_t)n, sizeof(*tab), bn_name_cmp) != NULL);
+}
+
 /* The functions the call at `pc` of `g` can reach, as the bundle resolves it (points-to targets): up to `max` of them (the representative of functions that
    share a body), or -1 when the call is not fully resolved (an unknown or builtin callee, or more than eight targets). */
 int qjs_aot_bundle_targets(const JSAotGenFunc *g, int pc, const JSAotGenFunc **out, int max) {
