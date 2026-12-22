@@ -6468,7 +6468,8 @@ static void rg_emit_init(RCtx *c) {
     if (any_pb) {
       /* the binder of the shapes the profile names by constructor digest and ordered fields: the receiver's shape `sh` is the dispatch shape q when its prototype's own
          `constructor` is a function of that digest and the hashed shape that prototype reaches by adding the fields in order is `sh` itself; it is then held (never
-         freed or edited in place) and stored. Runs no JS; a dispatch shape is tried a bounded number of times */
+         freed or edited in place) and stored. Runs no JS; a dispatch shape is tried a bounded number of times, against shapes of its own field count only (the
+         binder is also asked about receivers of the site's other shapes) */
       fprintf(o, "static uint8_t rk_pbt_%s[%d];\n", h, c->ndsh);
       fprintf(o, "static __attribute__((noinline, cold)) int rk_pb_%s(JSContext *ctx, const void *sh, const int8_t qs[4])\n{\n", h);
       fprintf(o, "  static const uint8_t dg_[%d][16] = {", c->ndsh);
@@ -6480,13 +6481,17 @@ static void rg_emit_init(RCtx *c) {
       }
       fprintf(o, "};\n");
       fprintf(o, "  JSObject *P = *(JSObject *const *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROTO); JSValue pv, cv; uint32_t off; uint8_t dg[16]; int i, bound = 0;\n");
+      fprintf(o, "  const int cnt_ = *(const int *)((const unsigned char *)sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n"
+                 "  static const uint8_t nn_[%d] = {", c->ndsh);
+      for (q = 0; q < c->ndsh; q++) fprintf(o, "%s%d", q ? "," : "", c->dsh[q].nn);
+      fprintf(o, "};\n");
       fprintf(o, "  if (P == NULL) return 0;\n  pv = JS_MKPTR(JS_TAG_OBJECT, P);\n");
       /* a prototype with its own `constructor` names its class by that function's digest; one without (`C.prototype = {...}`, named in the profile by the
          function whose prototype it is) is bound on the shape alone: the class shape built from it and the profile's field names equal to the object's
          shape proves every slot */
       fprintf(o, "  { JSAtom ca = JS_NewAtom(ctx, \"constructor\"); int ok = qjs_aot_shape_rslot(*(const void *const *)((const char *)P + QJS_AOT_OFF_JSOBJECT_SHAPE), (uint32_t)ca, &off); JS_FreeAtom(ctx, ca);\n");
       fprintf(o, "    if (ok) { cv = *q2_slotp(pv, off); if (!qjs_aot_function_digest(cv, dg)) return 0; } else bound = -1; }\n");
-      fprintf(o, "  for (i = 0; i < 4; i++) {\n    int q = qs[i]; void *c_ = NULL;\n    if (q < 0 || rk_dx_%s[q] != NULL || rk_pbt_%s[q] >= 8 || (bound == 0 && memcmp(dg, dg_[q], 16) != 0)) continue;\n    rk_pbt_%s[q]++;\n    switch (q) {\n", h, h, h);
+      fprintf(o, "  for (i = 0; i < 4; i++) {\n    int q = qs[i]; void *c_ = NULL;\n    if (q < 0 || rk_dx_%s[q] != NULL || nn_[q] != cnt_ || rk_pbt_%s[q] >= 8 || (bound == 0 && memcmp(dg, dg_[q], 16) != 0)) continue;\n    rk_pbt_%s[q]++;\n    switch (q) {\n", h, h, h);
       for (q = 0; q < c->ndsh; q++) {
         const struct RDsh *D = &c->dsh[q];
         if (D->k != RG_KPROF) continue;
