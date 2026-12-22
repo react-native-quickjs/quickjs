@@ -886,7 +886,7 @@ static void rs_add(RStr *s, const char *fmt, ...) {
 /* A callee this small that runs at least once per entry of the region is cut last: called, it allocates the object it returns, which its caller could keep in registers. The region gives this up
    when it would pass RG_HOT_MAXV values. */
 #define RG_CUT_HOT_VALUES 160
-#define RG_HOT_MAXV 2400
+#define RG_HOT_MAXV 2750
 static uint64_t g_cut[1024];
 static int g_ncut, g_cut_retry, g_fcut_mark;
 /* A walk that fails inside an inlined instance cuts that instance (the innermost, once per walk): the next walk calls it out of line, so one callee the region cannot
