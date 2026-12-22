@@ -16349,7 +16349,7 @@ static int emit_pk_region_write(
 static int emit_elem_region_write(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
   Q2ValueId av = in->use[0], kv = in->use[1], vv = in->use[2], root;
-  int idx = e_insn_idx(fn, in), mix = e_ta_mix(fn, in);
+  int idx = e_insn_idx(fn, in), mix = e_ta_mix(fn, in), old_ = 0;
   char fail[32], vb[48];
   if (e_ta_class(fn, in)) return emit_ta_region_write(f, fn, in, t, cur, e_ta_class(fn, in));
   {
@@ -16391,12 +16391,17 @@ static int emit_elem_region_write(
     int ow = g_e_facts->oldelem[idx] - 1;
     int known = ow >= 0 && ow < t->nvalues && (t->lb[ow] == E_LB_I32 || t->lb[ow] == E_LB_F64 || t->lb[ow] == E_LB_BOOL);
     if (!known)
-      fprintf(f, "      if (__builtin_expect((JS_VALUE_GET_TAG(*_s) & ~(int)(JS_TAG_FLOAT64 | JS_TAG_BOOL)) != 0, 0)) E_GOTO(vx, %d);\n", in->pc);
+      fprintf(f, "      JSValue _ov = JS_UNDEFINED;\n"
+                 "      if (__builtin_expect((JS_VALUE_GET_TAG(*_s) & ~(int)(JS_TAG_FLOAT64 | JS_TAG_BOOL)) != 0, 0)) { if (!JS_VALUE_HAS_REF_COUNT(*_s)) E_GOTO(vx, %d); _ov = *_s; }\n", in->pc);
+    old_ = !known;
   }
   fprintf(f, "      { JSValue _nv = %s;\n", vb);
   if (t->lb[vv] == E_LB_TAG)
     fprintf(f, "        if (__builtin_expect(JS_VALUE_GET_TAG(_nv) < 0, 0)) E_GOTO(vx, %d);\n", in->pc);
-  fprintf(f, "        *_s = _nv; }\n%s    }\n", mix ? "      }\n" : "");
+  /* the value the element held is released after the store: a count that reaches zero is parked, no code runs. An array in the nursery counts nothing it holds. */
+  char rel_[160] = "";
+  if (old_) snprintf(rel_, sizeof(rel_), " if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(_ov), 0)) { Q2YD_R(v%u); Q2Y_REL(q2_free(ctx, _ov)); }", (unsigned)av);
+  fprintf(f, "        *_s = _nv;%s }\n%s    }\n", rel_, mix ? "      }\n" : "");
   e_inl_store_mark(f);
   if (t->lb[kv] == E_LB_I32) e_idx_mark(kv);
   g_e_miss_exit_seen = 1;
