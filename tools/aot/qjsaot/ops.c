@@ -9140,6 +9140,8 @@ static int emit_typed_elem_write(
        (a setter can run JavaScript and a collection scans the frame). */
     e_emit_presync(f, fn, in, t, cur);
     fprintf(f, "        E_CAP(f, %d);\n", in->pc);
+    if (qjs_aot_bundle_sized_arrays() && getenv("QJS_AOT_NOCOPYFILL") == NULL)
+      fprintf(f, "        if (!q2_elem_unfilled(v%u, %s) || !q2_elem_fill(ctx, v%u, (uint32_t)JS_VALUE_GET_INT(%s), %s))\n", (unsigned)av, kb, (unsigned)av, kb, vb);
     fprintf(f, "        if (__builtin_expect(qjs_aot_put_elem_gen(ctx, v%u, %s, %s) < 0, 0)) return qjs_aot_throw_here(ctx, f, %d);\n",
             (unsigned)av, kb, vb, in->pc);
   } else if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
