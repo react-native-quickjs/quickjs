@@ -54,7 +54,7 @@ one() {
   "$gen" --out "$p/u.c" --layout-header "$p/u-l.h" --profile "$p.qjsprof" --min-calls 100 --min-loop-iters 100 "$p.bc" > "$p/gen.log" 2>&1 || { echo "FAIL $1: generator"; return 1; }
   grep -qE "^ +if \(JS_VALUE_GET_TAG\(r[0-9]+_v[0-9]+\) [!=]= JS_TAG_UNDEFINED\) \{.*goto r[0-9]+_B" "$p/u.c" || { echo "FAIL $1: no region tests a value against undefined"; return 1; }
   clang $CF -I"$p" -DQJS_AOT=1 -ffp-contract=off -c "$p/u.c" -o "$p/u.o" && clang $CF -DQJS_AOT=1 "$W/run.c" "$B/eng.o" "$p/u.o" $L -o "$p/run-aot" || return 2
-  "$W/run-plain" "$p.bc" > "$p/plain.txt" 2>&1
+  "$W/run-plain" "$p.bc" > "$p/plain.txt" 2>&1 && [ "$(wc -l < "$p/plain.txt")" -gt 5 ] || { echo "FAIL $1: the plain run"; return 1; }
   "$p/run-aot" "$p.bc" > "$p/aot.txt" 2>&1
   if cmp -s "$p/plain.txt" "$p/aot.txt"; then echo "ok   $1: $(wc -l < "$p/plain.txt") lines"; else echo "FAIL $1"; diff "$p/plain.txt" "$p/aot.txt"; return 1; fi
 }
