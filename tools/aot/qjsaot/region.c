@@ -1609,6 +1609,19 @@ static int rg_recv_origin(RCtx *c, const RInst *I, Q2ValueId v, unsigned *amask,
     default: e_rop_name(d->rop, g_ro_why, sizeof(g_ro_why)); return 0;
   }
 }
+/* Whether the unit has a layout for class K, so that reads at fixed slots can depend on it; marks K when it has none. The engine keys a private field by the class's symbol, which no unit layout carries. */
+static int rg_cls_layout(RCls *K) {
+  int j, priv = 0;
+  if (K->nolay) return 0;
+  if (K->nn <= 0) return 1;
+  for (j = 0; j < K->nn; j++) if (K->names[j][0] == '#') priv = 1;
+  if (priv || !region_layout_for(K->names, K->nn)) {
+    K->nolay = 1;
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: class %s (%d fields: %s ...) has no layout: private %d\n", K->ctor, K->nn, K->names[0], priv);
+    return 0;
+  }
+  return 1;
+}
 static int rg_trust_field_n0(const RInst *I, const Q2Insn *in, int write, const char *name, char *buf, size_t cap) {
   int slot, add = 0;
   unsigned cls = 0;
@@ -1676,11 +1689,7 @@ static int rg_trust_field_n0(const RInst *I, const Q2Insn *in, int write, const 
       }
       /* a class with no contracted layout in the unit (its field list is a prefix of another class's, or no layout was profiled): nothing keeps its instances in the class shape, so the
          access tests the receiver's shape itself, every time, and the word depends on no layout */
-      if (!g_rgc->cls[k].nolay && g_rgc->cls[k].nn > 0) {
-        int pj_, priv_ = 0;
-        for (pj_ = 0; pj_ < g_rgc->cls[k].nn; pj_++) if (g_rgc->cls[k].names[pj_][0] == '#') priv_ = 1;   /* the engine keys a private field by the class's symbol, which no unit layout carries */
-        if (priv_ || !region_layout_for(g_rgc->cls[k].names, g_rgc->cls[k].nn)) { g_rgc->cls[k].nolay = 1; if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: class %s (%d fields: %s ...) has no layout: private %d ambiguous %d\n", g_rgc->cls[k].ctor, g_rgc->cls[k].nn, g_rgc->cls[k].names[0], priv_, region_class_ambiguous(g_rgc->cls[k].names, g_rgc->cls[k].nn)); }
-      }
+      rg_cls_layout(&g_rgc->cls[k]);
       if (g_rgc->cls[k].nolay) nolay_ = 1; else g_rgc->cls[k].need_layout = 1;
       km |= k < 32 ? 1u << k : 0;
     }
@@ -3810,7 +3819,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
       /* the root's `this`, when every arm of its first dispatch is one class: its shape is compared once at entry, and its own dispatches need no
          compare. The class's layout is a dependency of the word (an object leaving the shape breaks it, tested after every out-of-line call) */
       for (u = 1; u < n && kc[u] == kc[0]; u++) {}
-      if (u == n && c->cls[kc[0]].nsh <= 1) { I->kcls = kc[0] + 1; c->cls[kc[0]].need_layout = 1; }
+      if (u == n && c->cls[kc[0]].nsh <= 1 && rg_cls_layout(&c->cls[kc[0]])) { I->kcls = kc[0] + 1; c->cls[kc[0]].need_layout = 1; }
     }
     if (I->kcls > 0 && rg_is_this(&I->q, (Q2ValueId)recv_val)) {
       int m = 0;
