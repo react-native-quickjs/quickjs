@@ -10889,6 +10889,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    *out = JS_MKVAL(JS_TAG_INT, x);\n"
         "    return 1;\n"
         "  }\n"
+        /* an ordering of undefined and a number (or another undefined) compares with NaN: false */
+        "  if ((sub == QJS_AOT_REG_BIN_LT || sub == QJS_AOT_REG_BIN_LTE || sub == QJS_AOT_REG_BIN_GT || sub == QJS_AOT_REG_BIN_GTE) && (ta == JS_TAG_UNDEFINED || tb == JS_TAG_UNDEFINED) &&\n"
+        "      (ta == JS_TAG_UNDEFINED || ta == JS_TAG_INT || ta == JS_TAG_FLOAT64) && (tb == JS_TAG_UNDEFINED || tb == JS_TAG_INT || tb == JS_TAG_FLOAT64)) {\n"
+        "    *out = JS_MKVAL(JS_TAG_BOOL, 0);\n"
+        "    return 1;\n"
+        "  }\n"
         "  if (__builtin_expect((ta != JS_TAG_UNDEFINED && tb != JS_TAG_UNDEFINED) || (unsigned)sub > QJS_AOT_REG_BIN_SUB, 1)) return 0;\n"
         "  if (sub != QJS_AOT_REG_BIN_MUL && sub != QJS_AOT_REG_BIN_DIV && sub != QJS_AOT_REG_BIN_MOD && sub != QJS_AOT_REG_BIN_ADD && sub != QJS_AOT_REG_BIN_SUB) return 0;\n"
         "  if ((ta != JS_TAG_UNDEFINED && ta != JS_TAG_INT && ta != JS_TAG_FLOAT64) || (tb != JS_TAG_UNDEFINED && tb != JS_TAG_INT && tb != JS_TAG_FLOAT64)) return 0;\n"
