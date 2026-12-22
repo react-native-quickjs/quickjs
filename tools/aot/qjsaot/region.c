@@ -894,6 +894,7 @@ static void rs_add(RStr *s, const char *fmt, ...) {
 /* A callee this small that runs at least once per entry of the region is cut last: called, it allocates the object it returns, which its caller could keep in registers. The region gives this up
    when it would pass RG_HOT_MAXV values. */
 #define RG_CUT_HOT_VALUES 160
+#define RG_CUT_LOOP_CALLS 1000   /* calls per entry of the region from which a callee counts as the body of the region's loop */
 #define RG_HOT_MAXV 2750
 static uint64_t g_cut[1024];
 static int g_ncut, g_cut_retry, g_fcut_mark;
@@ -8701,6 +8702,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
         if (best < 0 && hotv_ > 0 && est > RG_HOT_MAXV * lpv) { hotv_ = 0; over_ = 1; continue; }   /* too large even so: the hot callees go too, the least called first, until it fits */
         if (best < 0) break;
         if (hotv_ > 0 && rent_ > 0 && cnt[best] != ~0ull && cnt[best] >= rent_ && est <= 2l * cap && (long)sub[best] * lpv * 10 > est * 9) break;   /* nearly the whole region, a little over the cap: out of line, it is a call on every entry and leaves an empty caller */
+        /* a callee the region's own loops run many times per entry: the call is paid on every turn of the loop, the size only once */
+        if (hotv_ > 0 && rent_ > 0 && cnt[best] != ~0ull && cnt[best] / rent_ >= RG_CUT_LOOP_CALLS && est <= RG_HOT_MAXV * lpv && getenv("QJS_AOT_REGION_NOLOOPKEEP") == NULL) break;
         gone[best] = 1;
         if (g_ncut < 1024) { g_cut[g_ncut++] = c->in[best]->key; cut_any = 1; }
       }
