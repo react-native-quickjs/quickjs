@@ -24258,6 +24258,8 @@ static const char *e_fl_prefilter(const Q2Func *fn) {
   for (i = 0; i < fn->ninsns; i++) {
     const ERole *r = e_roles[fn->insns[i].rop];
     if (r == NULL || r->window < 0) continue;
+    /* a call in a block the profile never ran is not made: the body leaves at the block's first instruction */
+    if (getenv("QJS_AOT_NOFLCOLDCALL") == NULL && e_cut_block_of(fn, i)) continue;
     if (fn->insns[i].op == Q2_OP_CALL && e_intrinsic_lowerable(fn, &fn->insns[i]))
       continue;
     /* a push or pop is done in place with an exit for a miss (emit_array_op); it is a call's worth
