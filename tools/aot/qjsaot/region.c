@@ -892,11 +892,11 @@ static void rs_add(RStr *s, const char *fmt, ...) {
 /* A leaf instance of this many values or fewer (an accessor, a one-operation method) is never cut by the line cap: calling it emits more code than its body. */
 #define RG_CUT_MIN_VALUES 8
 #define RG_CUT_NOENTRY_VALUES 200
-/* A callee this small that runs at least once per entry of the region is cut last: called, it allocates the object it returns, which its caller could keep in registers. The region gives this up
+/* A callee of this many values or fewer (its own callees counted) that runs at least once per entry of the region is cut last: called, it allocates the object it returns, which its caller could keep in registers. The region gives this up
    when it would pass RG_HOT_MAXV values. */
-#define RG_CUT_HOT_VALUES 160
+#define RG_CUT_HOT_VALUES 1000
 #define RG_CUT_LOOP_CALLS 1000   /* calls per entry of the region from which a callee counts as the body of the region's loop */
-#define RG_HOT_MAXV 2750
+#define RG_HOT_MAXV (getenv("QJS_AOT_REGION_HOTV") != NULL ? atoi(getenv("QJS_AOT_REGION_HOTV")) : 4200)
 static uint64_t g_cut[1024];
 static int g_ncut, g_cut_retry, g_fcut_mark;
 /* A walk that fails inside an inlined instance cuts that instance (the innermost, once per walk): the next walk calls it out of line, so one callee the region cannot
