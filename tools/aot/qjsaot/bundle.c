@@ -1523,6 +1523,8 @@ static void do_call(const BInst *I, const Q2Insn *in, int kind, int inloop) {
       if (R->st[ns].label[0] == 0) snprintf(R->st[ns].label, sizeof(R->st[ns].label), "new Array@%s:%d", fn_name(I->fn), in->pc);
       nd_site(dst, ns);
       for (k = 0; in->win_n > 1 && k < in->win_n && in->win_val != NULL; k++) nd_flow(fnode(ns, bn_name("[]"), 1), vnode(I, in->win_val[k]));
+      /* one argument is the length when it is a number, else the only element */
+      if (in->win_n == 1 && in->win_val != NULL && (R->nd[vnode(I, in->win_val[0])].cls & ~K_NUMERIC)) nd_flow(fnode(ns, bn_name("[]"), 1), vnode(I, in->win_val[0]));
       if (cs) cs->builtin = 1;
       if (R->collect) g_bfn[I->fn].alloc++;
       return;

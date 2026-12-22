@@ -5822,8 +5822,14 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           }
           snprintf(K->gname, sizeof(K->gname), "%s", gn);
           if (strcmp(gn, "Array") == 0 && K->npath == 1) {
-            if (in->win_n != 0) return rg_fail(c, "pc %d: new Array(args)", in->pc);
+            if (in->win_n > 1 || (in->win_n == 1 && getenv("QJS_AOT_REGION_NOARRLEN") != NULL)) return rg_fail(c, "pc %d: new Array(args)", in->pc);
             K->kind = 1;
+            if (in->win_n == 1) {
+              /* `new Array(n)`: an array of that length, or of that one element; a length the constructor refuses, or no memory, leaves and the generic body throws */
+              if (c->emit) fprintf(o, "        { JSValue t_ = q2_new_array_n(ctx, %sv%d); if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT, 0)) goto %s; %s; rn_%d = t_; %sv%d = t_; }\n",
+                                   I->pfx, (int)in->win_val[0], xl, rel_, ki, I->pfx, dv);
+              break;
+            }
             /* a collection's backing array: its first elements in the object itself (most hold a few) */
             if (c->emit && K->stack) {
               /* this Array lives in the region's frame, inside its object's pair (never reallocated: a push past its room is the region's exit) */
@@ -7654,7 +7660,7 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
           if (d != NULL && d->rop == ROP_construct) {
             int ki = -1, q;
             for (q = 0; q < c->ncons; q++) if (c->cons[q].inst == A->id && c->cons[q].pc == d->pc) ki = q;
-            if (ki >= 0 && c->cons[ki].kind == 1) {
+            if (ki >= 0 && c->cons[ki].kind == 1 && d->win_n == 0) {   /* an array made with a length is not kept in the frame: its elements need storage of that size */
               if (s->arrfound && (strcmp(s->arrname, nm) != 0 || s->arrinst != n || s->arrpc != d->pc)) return sr_no(__LINE__, 0);
               snprintf(s->arrname, sizeof(s->arrname), "%s", nm);
               s->arrinst = n; s->arrpc = d->pc; s->arrfound = 1;
