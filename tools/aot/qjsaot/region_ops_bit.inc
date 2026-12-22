@@ -69,9 +69,19 @@
             fprintf(o, "        { JSValue t_, w_[%d];\n", in->win_n > 0 ? in->win_n : 1);
             for (kw_ = 0; kw_ < in->win_n; kw_++) fprintf(o, "          w_[%d] = %sv%u;\n", kw_, I->pfx, (unsigned)in->win_val[kw_]);
             if (rg_knockbuild()) fprintf(o, "          if (__builtin_expect(qjs_aot_array_from(ctx, w_, getenv(\"QJS_AOT_REGION_NOOBJLIT\") ? 0 : %d, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", in->win_n, xl);
-            else if (in->win_n == 0 && rg_push_room(I, in, dv) > 0)
-              /* an empty array the function pushes to: the elements the profile saw it receive get room in the object */
-              fprintf(o, "          t_ = qjs_aot_new_array_inline(ctx, %du); if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", rg_push_room(I, in, dv), xl);
+            else if (in->win_n == 0 && rg_push_room(I, in, dv) > 0) {
+              /* an empty array the function pushes to: the elements the profile saw it receive get room in the object. A small one is made as a literal of that many
+                 elements, which the engine takes from the nursery, and is then emptied: its storage stays. */
+              unsigned room_ = rg_push_room(I, in, dv);
+              if (room_ <= 8)
+                fprintf(o, "          { JSValue e_[%u]; int k_; unsigned char *ap_; for (k_ = 0; k_ < %u; k_++) e_[k_] = JS_UNDEFINED;\n"
+                           "            if (__builtin_expect(qjs_aot_array_from(ctx, e_, %u, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n"
+                           "            ap_ = (unsigned char *)JS_VALUE_GET_PTR(t_);\n"
+                           "            *(uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = 0;\n"
+                           "            *(JSValue *)(*(unsigned char **)(ap_ + QJS_AOT_OFF_JSOBJECT_PROP) + QJS_AOT_OFF_JSPROPERTY_U_VALUE) = JS_MKVAL(JS_TAG_INT, 0); }\n", room_, room_, room_, xl);
+              else
+                fprintf(o, "          t_ = qjs_aot_new_array_inline(ctx, %uu); if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", room_, xl);
+            }
             else fprintf(o, "          if (__builtin_expect(qjs_aot_array_from(ctx, w_, %d, &t_) < 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n", in->win_n, xl);
             fprintf(o, "          %s; rn_%d = t_; %sv%d = t_; }\n", rel_, ki_, I->pfx, dv);
           }
