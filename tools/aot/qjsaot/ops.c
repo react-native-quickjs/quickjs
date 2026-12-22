@@ -15787,14 +15787,6 @@ static __attribute__((unused)) int e_fn_elem_stores(const Q2Func *fn) {
     if (fn->insns[i].rop == ROP_put_element || fn->insns[i].rop == ROP_put_element_xfer) return 1;
   return 0;
 }
-/* ... and the narrower question a read region needs: whether any element store goes through the same region root. A store through another value that
-   aliases the array starts its own region with the full hole test, which fails on an array with holes. */
-static int e_root_elem_stores(const Q2Func *fn, Q2ValueId root) {
-  int i;
-  for (i = 0; i < fn->ninsns; i++)
-    if ((fn->insns[i].rop == ROP_put_element || fn->insns[i].rop == ROP_put_element_xfer) && e_region_root(fn, &fn->insns[i]) == root) return 1;
-  return 0;
-}
 static int g_e_region_ro;
 static const Q2Func *g_e_glay_fn;
 static void e_arr_region_start(FILE *f, Q2ValueId av, Q2ValueId root, const char *fail) {
@@ -15892,7 +15884,7 @@ static void e_arr_region_start_grp(FILE *f, Q2ValueId av, Q2ValueId root, const 
   else if (grp == E_GRP_PK_F64)
     e_arr_region_start_pk(f, av, root, fail, 2);
   else {
-    g_e_region_ro = g_e_glay_fn != NULL && !e_root_elem_stores(g_e_glay_fn, root) && getenv("QJS_AOT_REGION_HOLECHK") == NULL;
+    g_e_region_ro = getenv("QJS_AOT_REGION_HOLECHK") == NULL;
     e_arr_region_start(f, av, root, fail);
     g_e_region_ro = 0;
   }
@@ -16239,7 +16231,7 @@ static int emit_elem_region_read(
   if (!g_e_facts->arrskip[idx] && mix) {
     e_arr_region_start_mix(f, av, root, fail);
   } else if (!g_e_facts->arrskip[idx]) {
-    g_e_region_ro = !e_root_elem_stores(fn, root) && getenv("QJS_AOT_REGION_HOLECHK") == NULL;
+    g_e_region_ro = getenv("QJS_AOT_REGION_HOLECHK") == NULL;
     e_arr_region_start(f, av, root, fail);
     g_e_region_ro = 0;
   }
@@ -16397,7 +16389,11 @@ static int emit_elem_region_write(
   e_sweep_guard(f, "vx", in->pc);
   fprintf(f, "    {\n");
   if (!g_e_facts->arrskip[idx] && mix) e_arr_region_start_mix(f, av, root, fail);
-  else if (!g_e_facts->arrskip[idx]) e_arr_region_start(f, av, root, fail);
+  else if (!g_e_facts->arrskip[idx]) {
+    g_e_region_ro = getenv("QJS_AOT_REGION_HOLECHK") == NULL;
+    e_arr_region_start(f, av, root, fail);
+    g_e_region_ro = 0;
+  }
   e_region_index(f, t, kv, in->pc);
   if (!g_e_facts->bndskip[idx] && !e_bnd_skipped(fn, in)) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
   else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
