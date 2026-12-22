@@ -876,10 +876,12 @@ static void rs_add(RStr *s, const char *fmt, ...) {
 }
 
 /* The instance table grows: an instance is allocated when it is first asked for and never moves. */
-/* The emitted-line cap per compiled function (QJS_AOT_FN_LINE_CAP=N, off when unset): a region whose inlined instances are estimated to emit more than N C
+/* The emitted-line cap per compiled function (QJS_AOT_FN_LINE_CAP=N, 5000 when unset, 0 turns it off): a region whose inlined instances are estimated to emit more than N C
    lines has the coldest (then the largest) instances cut: a cut instance is called out of line, as the callee's own compiled body (or the interpreter when it
    has none). The estimate is QJS_AOT_FN_LINES_PER_VALUE (default 12) lines per value of an instance. The cut set is found after the first walk, and the region
    is walked again with it (region_emit retries). */
+/* A leaf instance of this many values or fewer (an accessor, a one-operation method) is never cut by the line cap: calling it emits more code than its body. */
+#define RG_CUT_MIN_VALUES 8
 static uint64_t g_cut[1024];
 static int g_ncut, g_cut_retry, g_fcut_mark;
 /* A walk that fails inside an inlined instance cuts that instance (the innermost, once per walk): the next walk calls it out of line, so one callee the region cannot
@@ -8329,6 +8331,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
             int anc_gone = 0;
             if (Ik == NULL || gone[k] || Ik->ool || Ik->fresh || Ik->wrap || Ik->cons > 0 || Ik->par < 0) continue;
             if (pass_ == 0 && !has_ch[k] && Ik->q.nvalues <= 120) continue;
+            if (!has_ch[k] && Ik->q.nvalues <= RG_CUT_MIN_VALUES) continue;
             for (a = Ik->par; a >= 0 && !anc_gone; a = c->in[a]->par) { if (gone[a]) anc_gone = 1; if (a == 0) break; }
             if (anc_gone) continue;
             if (best < 0 || cnt[k] < cnt[best] || (cnt[k] == cnt[best] && sub[k] > sub[best])) best = k;
