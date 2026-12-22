@@ -125,4 +125,36 @@ for m in stk reg aot; do
   fi
   echo "ok   $m ($got)"
 done
+# a function with a counting getter `bind` of its own, whose bound calls a region expands
+cat > "$W/bind.js" <<'JS'
+let gets = 0;
+function target(f, q, a) { q.pending = a; f.lanes = (f.lanes + a) | 0; return f.lanes; }
+var hook = function () { };
+function loop(n) {
+  var f = { lanes: 3 }, q = { pending: 0 }, h = 0;
+  for (var i = 0; i < n; i++) { var d = target.bind(null, f, q); h = (h * 31 + d(i & 7)) | 0; }
+  return (h + q.pending) | 0;
+}
+hook();
+var t = 0;
+for (var k = 0; k < 60; k++) t = (t + loop(3000)) | 0;
+print(t + ":" + gets);
+JS
+sed 's/^var hook = function () { };/var hook = function () { Object.defineProperty(target, "bind", { get() { gets++; return Function.prototype.bind; } }); };/' "$W/bind.js" > "$W/bind-run.js"
+"$W/qjsc-stk" "$W/bind-run.js" "$W/bind-stk.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/bind.js" "$W/bind-train.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/bind-run.js" "$W/bind-reg.bc" > /dev/null
+"$W/run-stk" "$W/bind-stk.bc" > "$W/bind-stk.out"
+QJS_AOT_PROFILE_OUT="$W/pb.qjsprof" "$W/run-prof" "$W/bind-train.bc" > /dev/null
+"$gen" --out "$W/b.c" --layout-header "$W/b-l.h" --profile "$W/pb.qjsprof" \
+  --min-calls 100 --min-loop-iters 100 "$W/bind-train.bc" > "$W/gen-b.log" 2>&1
+grep -q "qjs_aot_is_function_bind" "$W/b.c" || { echo "FAIL: no region looks up bind at its set-up"; exit 1; }
+clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/b.c" -o "$W/b.o"
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-bind" "$W/run.c" "$W/aot.o" "$W/b.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+"$W/run-bind" "$W/bind-reg.bc" > "$W/bind-aot.out" 2>&1 || true
+if ! cmp -s "$W/bind-stk.out" "$W/bind-aot.out"; then
+  echo "FAIL bind: got '$(head -3 "$W/bind-aot.out")', want '$(cat "$W/bind-stk.out")'"
+  exit 1
+fi
+echo "ok   getter bind ($(cat "$W/bind-aot.out"))"
 echo "PASS region-init-read-test"
