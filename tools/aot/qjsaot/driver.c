@@ -6471,8 +6471,9 @@ int qjsaot_driver_main(int argc, char **argv) {
            below 2^53 prints as that integer (and -0 prints as 0). */
         "    if (b.k != 3 && !(b.k == 1 && (b.i == 0 || b.i == 10))) return 0;\n"
         "    if (a.k == 1) { *out = JS_MKVAL(JS_TAG_INT, a.i); return 1; }\n"
-        "    if (!(fabs(a.d) < 9007199254740992.0) || a.d != floor(a.d)) return 0;\n"
-        "    r = a.d + 0.0; break;\n"
+        /* A fraction of at least 1e-6 in magnitude prints without an exponent, so its parse is its integer part; a negative one below 1 parses as -0. */
+        "    if (!(fabs(a.d) < 9007199254740992.0) || (a.d != 0 && fabs(a.d) < 1e-6)) return 0;\n"
+        "    r = a.d == 0 ? 0.0 : trunc(a.d); break;\n"
         "  default: return 0;\n"
         "  }\n"
         "  *out = E_BOX_F64(r);\n"
