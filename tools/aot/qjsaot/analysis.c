@@ -882,7 +882,11 @@ static void e_types_mod32(const Q2Func *fn, const EFacts *facts, ETypes *t) {
     if (in->ndef != 1 || in->own != 0) continue;
     d = in->def[0];
     if (d >= (Q2ValueId)nv || t->lb[d] != E_LB_F64) continue;
-    if (facts != NULL && facts->fwd[i] != Q2_NO_VALUE) continue;
+    if (facts != NULL && facts->fwd[i] != Q2_NO_VALUE) {
+      /* a load another value was forwarded to is a copy of that value */
+      if (in->rop == ROP_get_element && in->op == Q2_OP_GET_ELEMENT) st[d] = M;
+      continue;
+    }
     if (in->rop == ROP_get_element && in->op == Q2_OP_GET_ELEMENT && in->nuse == 2) {
       if (fn->values[d].has_prof && fn->values[d].ptypes == (Q2_T_INT32 | Q2_T_NUM) && !fn->values[d].frac && e_mod_whole(fn, in->use[0])) {
         st[d] = M;
@@ -900,10 +904,6 @@ static void e_types_mod32(const Q2Func *fn, const EFacts *facts, ETypes *t) {
       if (v < (Q2ValueId)nv && t->lb[v] == E_LB_F64 && fn->blocks[b].npreds > 0) st[v] = M;
     }
   }
-  /* a value another load was forwarded from has uses under a second name */
-  for (i = 0; i < fn->ninsns && facts != NULL; i++) {
-    if (facts->fwd[i] != Q2_NO_VALUE && facts->fwd[i] < (Q2ValueId)nv) st[facts->fwd[i]] = 0;
-  }
   for (changed = any; changed;) {
     changed = 0;
 #define E_MOD_DROP(v_) do { if (st[v_]) { st[v_] = 0; changed = 1; } } while (0)
@@ -912,6 +912,12 @@ static void e_types_mod32(const Q2Func *fn, const EFacts *facts, ETypes *t) {
       Q2ValueId d = in->ndef >= 1 ? in->def[0] : Q2_NO_VALUE;
       int bit = in->own == 0 && in->op != Q2_OP_FALLBACK && in->ndef == 1 && e_mod_bitwise(in);
       int thru = d != Q2_NO_VALUE && d < (Q2ValueId)nv && st[d] != 0;
+      /* the source of a forwarded load has the uses of the load's result too, and gives it its representation */
+      if (facts != NULL && facts->fwd[i] != Q2_NO_VALUE && facts->fwd[i] < (Q2ValueId)nv) {
+        Q2ValueId u = facts->fwd[i];
+        if (thru && st[u] != M && t->lb[u] != E_LB_I32) { E_MOD_DROP(d); thru = 0; }
+        if (st[u] && !(thru && st[u] == M)) E_MOD_DROP(u);
+      }
       for (k = 0; k < in->nuse; k++) {
         Q2ValueId u = in->use[k];
         if (u >= (Q2ValueId)nv) continue;
