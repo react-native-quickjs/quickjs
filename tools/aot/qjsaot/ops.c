@@ -7107,6 +7107,18 @@ static int e_spread_site(const Q2Func *fn, int pc);
 static int e_op_reg(const Q2Insn *x, int a);
 
 static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int reg);
+/* The test that runs a builtin call in place, for a call site whose one callee is slice, a removing splice or a one-array concat: text that ends
+   before the statement making the ordinary call. Empty for any other site. */
+static void e_arr_inplace_text(char *buf, size_t n_, const char *callee, int na, const char *fnv, const char *recv, const char *a0, const char *a1) {
+  int sl = strcmp(callee, "js_array_slice:0") == 0 && (na == 1 || na == 2), sp = strcmp(callee, "js_array_slice:1") == 0 && na == 2;
+  buf[0] = 0;
+  if (getenv("QJS_AOT_NOINLINEARR") != NULL) return;
+  if (sl || sp)
+    snprintf(buf, n_, "        if (Q2_FORCE_MISS || !q2_array_slice(ctx, %s, %s, %d, %d, %s, %s, 8u, &_o))\n", fnv, recv, sp, na, a0, na == 2 ? a1 : "JS_UNDEFINED");
+  else if (strcmp(callee, "js_array_concat:0") == 0 && na == 1)
+    snprintf(buf, n_, "        if (Q2_FORCE_MISS || !q2_array_concat1(ctx, %s, %s, %s, 8u, &_o))\n", fnv, recv, a0);
+}
+
 static int emit_typed_opcall(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     const uint64_t *live, char hex[33], int fi, int b) {
@@ -10144,7 +10156,12 @@ static int emit_inl_nested_call(
     for (k = 0; k < n && k < 4; k++)
       if (NC_OK(k) && kind[k] == 4) any_thru = 1;
     if (!any_thru) {
-      char pushg[512];
+      char pushg[512], ip_[512] = "", a0_[80], a1_[80];
+      if (n == 1 && kind[0] == 2 && !aa) {
+        snprintf(a0_, sizeof(a0_), "(%s)[0]", winp);
+        snprintf(a1_, sizeof(a1_), "(%s)[1]", winp);
+        e_arr_inplace_text(ip_, sizeof(ip_), callee[0], na, cexp, recv, a0_, a1_);
+      }
       snprintf(
           pushg, sizeof(pushg),
           "        JSAotFlRec ir_;\n"
@@ -10157,10 +10174,10 @@ static int emit_inl_nested_call(
       fprintf(
           f,
           "    if (%sJS_IsFunction(ctx, %s)) {\n"
-          "        JSValue _o; int _r = 1; (void)_r;\n%s%s"
+          "        JSValue _o; int _r = 1; (void)_r;\n%s%s%s"
           "        _o = JS_Call(ctx, %s, %s, %s, %s);\n"
           "%s        if (__builtin_expect(JS_IsException(_o), 0)) %s\n",
-          aex, cexp, allleaf ? spl : "", pushg, cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp, popr, excret);
+          aex, cexp, allleaf ? spl : "", pushg, ip_, cexp, recv, aa ? nas : (snprintf(nas, sizeof(nas), "%d", na), nas), aa ? wina : winp, popr, excret);
       g_e_inl_dirty = 1;
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, resslot, "        ");
       if (g_e_epoch_skip || g_e_nolazy) e_store_typed_def(f, fn, in, t, dv);
@@ -13447,6 +13464,11 @@ static int emit_copy_real_call(
         "      } else\n"
         "#endif\n",
         callee[k], na);
+  }
+  if (n == 1 && kind[0] == 2) {
+    char ip_[320];
+    e_arr_inplace_text(ip_, sizeof(ip_), callee[0], na, "cw_[0]", "cw_[1]", "cw_[2]", "cw_[3]");
+    fprintf(f, "%s", ip_);
   }
   {
     /* builtins only at this site: the engine's direct call of a builtin, which takes the general call when the callee is another */
