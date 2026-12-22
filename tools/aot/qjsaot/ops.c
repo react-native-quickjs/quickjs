@@ -9076,6 +9076,29 @@ int e_arrayop_site(const Q2Func *fn, const Q2Insn *in) {
   return 0;
 }
 
+/* Room to reserve in the array `dv` made at `pc`: the average number of turns of a later loop that appends to it, at most E_ROOM_MAX. */
+#define E_ROOM_MAX 64
+int qjs_aot_prof_loop_turns(const uint8_t dg[16], int from, int pc);
+static int e_fill_room(const Q2Func *fn, Q2ValueId dv, int pc) {
+  int i, room = 0;
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *st = &fn->insns[i];
+    Q2ValueId a;
+    int guard = 0, n;
+    if ((st->rop != ROP_put_element && st->rop != ROP_put_element_xfer) || st->own != 0 || st->nuse < 3 || !elem_pc_store_misses(fn, st)) continue;
+    a = st->use[0];
+    while (a != dv && a < (Q2ValueId)fn->nvalues && fn->values[a].insn >= 0 && guard++ < 16) {
+      const Q2Insn *di = &fn->insns[fn->values[a].insn];
+      if (di->op != Q2_OP_MOVE || di->nuse != 1) break;
+      a = di->use[0];
+    }
+    if (a != dv) continue;
+    n = qjs_aot_prof_loop_turns(fn->g->digest, pc, st->pc);
+    if (n > room) room = n;
+  }
+  return room > E_ROOM_MAX ? E_ROOM_MAX : room;
+}
+
 /* How many places read the value `v`: instruction operands, argument windows, redefinitions and edge arguments. */
 static int e_value_uses(const Q2Func *fn, Q2ValueId v) {
   int i, k, n = 0;
@@ -13716,6 +13739,25 @@ static int emit_typed_call(
         e_builtin_call_tail(f, fn, in, t, cur, dv, off);
         fprintf(f, "      }\n    }\n");
       }
+    }
+  }
+
+  /* slice, a removing splice and a one-array concat of plain dense arrays, done in place (q2_array_slice, q2_array_concat1). */
+  if (!g_e_quiet && !g_e_inl && !g_e_fl && n == 1 && kind[0] == 2 && th >= 0 && cur != NULL && t->lb[dv] == E_LB_TAG && getenv("QJS_AOT_NOINLINEARR") == NULL) {
+    int sl = strcmp(callee[0], "js_array_slice:0") == 0 && (na == 1 || na == 2), sp = strcmp(callee[0], "js_array_slice:1") == 0 && na == 2;
+    int cc1 = strcmp(callee[0], "js_array_concat:0") == 0 && na == 1;
+    if (sl || sp || cc1) {
+      char b0[96], b1[96] = "JS_UNDEFINED";
+      int room = e_fill_room(fn, dv, in->pc);
+      if (room < 8) room = 8;
+      e_reg_box(b0, sizeof(b0), fn, t, cur, in->win_reg);
+      if (na == 2) e_reg_box(b1, sizeof(b1), fn, t, cur, in->win_reg + 1);
+      if (cc1)
+        fprintf(f, "    { JSValue _o;\n      if (!Q2_FORCE_MISS && q2_array_concat1(ctx, %s, %s, %s, %du, &_o)) {\n", cexp, recv, b0, room);
+      else
+        fprintf(f, "    { JSValue _o;\n      if (!Q2_FORCE_MISS && q2_array_slice(ctx, %s, %s, %d, %d, %s, %s, %du, &_o)) {\n", cexp, recv, sp, na, b0, b1, room);
+      e_builtin_call_tail(f, fn, in, t, cur, dv, off);
+      fprintf(f, "      }\n    }\n");
     }
   }
 
