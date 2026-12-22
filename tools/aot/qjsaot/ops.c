@@ -22121,7 +22121,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         if (osr_blk[j] == sb) dup = 1;
       if (dup) continue;
       osr_blk[osr_n] = sb;
-      osr_ypc[osr_n] = si->pc;
+      /* a generator parked by its first suspension rests after that instruction, not on it */
+      osr_ypc[osr_n] = si->rop == ROP_initial_yield && getenv("QJS_AOT_NOSTARTRESUME") == NULL ? -1 : si->pc;
       g_e_osr_res[g_e_osr_res_n++] = fn->blocks[sb].start_pc;
       osr_pc[osr_n++] = fn->blocks[sb].start_pc;
     }
