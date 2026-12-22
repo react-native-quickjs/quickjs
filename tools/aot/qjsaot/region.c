@@ -3700,6 +3700,7 @@ static int g_rg_fwd;   /* rg_call is expanding a wrapper's apply_arguments as a 
 static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc);
 static int rg_rty_typed(const RInst *I);
 static int rg_virt_at(RCtx *c, const RInst *I, int u0, int thisop, const char *nm, int *fio);
+static int rg_virt_brand(const RCons *K, int j);
 static void rg_virt_put(RCtx *c, FILE *o, const RInst *I, int ki, int j, int u1, const char *recv);
 static void rg_virt_get(RCtx *c, FILE *o, int ki, int j, const char *dst, const char *recv, int dty);
 int g_vty_dv = -1;   /* the value whose typed local a virtual read just wrote: its load wrapper has nothing left to convert */
@@ -8386,6 +8387,7 @@ static void rg_sk_fref(RCtx *c) {
    vcls: the boxing the old store gave the field's value: 0 an int (JS_MKVAL INT), 1 a double made by arithmetic (double-tagged), 2 a typed double through the normalised box. A field
    is virtual only if every store to it has the same class, so the block a materialise writes holds what the last store of the old code held. */
 static int rg_virt_off(void) { static int v = -1; if (v < 0) v = getenv("QJS_AOT_REGION_NOVIRT") != NULL || getenv("QJS_AOT_REGION_F64NARROWEXIT") != NULL || getenv("QJS_AOT_REGION_F64NOCLAIM") != NULL; return v; }
+static int rg_virt_brand(const RCons *K, int j) { return strncmp(K->names[j], "#<brand:", 8) == 0 && getenv("QJS_AOT_REGION_NOVBRAND") == NULL; }
 static void rg_virt_decide(RCtx *c) {
   int ki, nv = 0, nmix = 0, nrej = 0;
   int why = getenv("QJS_AOT_REGION_WHY") != NULL;
@@ -8393,11 +8395,13 @@ static void rg_virt_decide(RCtx *c) {
     RCons *K = &c->cons[ki];
     unsigned full;
     int q, j, cls[16], ok = 1, fresh_;
-    unsigned mixf_ = 0, noint_ = 0, seen_ = 0;
+    unsigned mixf_ = 0, noint_ = 0, seen_ = 0, brand_ = 0;
     const char *r = "";
     K->virt = 0;
     if (rg_virt_off() || !K->stack || K->kind != 0) continue;
     full = K->nn >= 32 ? 0xffffffffu : (1u << K->nn) - 1;
+    /* the brand of the class's private methods: its slot holds undefined, as the block is made, and nothing reads or stores it (a brand test looks at the shape) */
+    for (j = 0; j < K->nn && j < 32; j++) if (rg_virt_brand(K, j)) brand_ |= 1u << j;
     { static char rb_[160]; rb_[0] = 0;
       if (!K->direct) strcat(rb_, "!direct ");
       if (K->fref != 0) strcat(rb_, "fref ");
@@ -8415,9 +8419,9 @@ static void rg_virt_decide(RCtx *c) {
       if (K->nn <= 0 || K->nn > 16) strcat(rb_, "nn ");
       if (K->nkvis <= 0) strcat(rb_, "nokvis ");
       if (rb_[0]) r = rb_; }
-    if (!r[0] && (K->vcov & full) != full) r = "a field the constructor does not store on every path";
+    if (!r[0] && ((K->vcov | brand_) & full) != full) r = "a field the constructor does not store on every path";
     if (r[0]) { if (why) fprintf(stderr, "virtual: root %.8s cons %d stays a block (%s)\n", c->hex, ki, r); nrej++; continue; }
-    for (j = 0; j < 16; j++) cls[j] = -1;
+    for (j = 0; j < 16; j++) cls[j] = (brand_ >> j) & 1u ? 0 : -1;
     for (q = 0; ok && q < K->nst; q++) {
       int n = K->st[q][0], v = K->st[q][1], fx = K->st[q][2], ix = K->st[q][3], ty, cl;
       RInst *I;
@@ -8447,7 +8451,7 @@ static void rg_virt_decide(RCtx *c) {
     }
     if (ok) for (j = 0; j < K->nn; j++) if (cls[j] < 0) { ok = 0; r = "a field that is never stored"; break; }
     /* a fields initializer's value is held by the field's local: a number, and an int for an int field */
-    if (ok) for (j = 0; j < K->nn; j++) if (((K->fibad >> j) & 1u) || (((K->fidbl >> j) & 1u) && cls[j] == 0)) { ok = 0; r = "a fields initializer value the field's local cannot hold"; break; }
+    if (ok) for (j = 0; j < K->nn; j++) if ((((K->fibad & ~brand_) >> j) & 1u) || (((K->fidbl >> j) & 1u) && cls[j] == 0)) { ok = 0; r = "a fields initializer value the field's local cannot hold"; break; }
     if (ok && getenv("QJS_AOT_REGION_MIXLOOSE") == NULL && (mixf_ & (noint_ | ~seen_))) { ok = 0; r = "stores of different boxing classes (no plain store whose claim allows both an int and a double)"; nmix++; }
     if (ok) for (j = 0; j < K->nn; j++) if (cls[j] == 3) cls[j] = 2;
     if (!ok) { if (why) fprintf(stderr, "virtual: root %.8s cons %d stays a block (%s)\n", c->hex, ki, r); nrej++; continue; }

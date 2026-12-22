@@ -203,6 +203,7 @@
               if (fi_.kind[q_] == 1) K->fidbl |= 1u << ni;
               if (fi_.kind[q_] == 3) K->firef |= 1u << ni;
               if (!c->emit) continue;
+              if (K->virt && rg_virt_brand(K, ni)) continue;   /* the slot holds undefined as the block is made */
               if (K->virt) {
                 /* a virtual field: its local (an int field holds an int constant, a double field either) */
                 if (fi_.kind[q_] >= 2 || (fi_.kind[q_] == 1 && K->vty[ni] == RT_I32)) return rg_fail(c, "pc %d: .%s: a fields initializer value the field's local cannot hold", in->pc, fi_.nm[q_]);

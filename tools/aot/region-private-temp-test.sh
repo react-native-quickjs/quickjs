@@ -44,12 +44,23 @@ function main() {
 globalThis.result = main();
 if (typeof print === 'function') print(globalThis.result);
 JS
-"$B/qjsc" --aot-input "$W/t.js" "$W/t.bc" > /dev/null || exit 2
-want=$(QJS_AOT_PROFILE_OUT="$W/t.qjsprof" "$B/run-prof" "$W/t.bc" 2>&1 | head -1)
-QJS_AOT_FN_LINE_CAP=0 QJS_AOT_REGION_WHY=1 "$gen" --out "$W/t.c" --layout-header "$W/t-l.h" --profile "$W/t.qjsprof" --min-calls 100 --min-loop-iters 100 "$W/t.bc" > "$W/gen.log" 2>&1 || exit 2
-grep -aq "is virtual" "$W/gen.log" || { echo "FAIL: no object is kept in registers"; exit 1; }
-clang $CF -I"$W" -ffp-contract=off -c "$W/t.c" -o "$W/t.o" || exit 2
-clang $CF -o "$W/run-aot" "$B/run.c" "$W/t.o" "$B/eng.o" "$B/libregexp.o" "$B/libunicode.o" "$B/dtoa.o" -lm -lpthread || exit 2
-got=$("$W/run-aot" "$W/t.bc" 2>&1 | head -1)
-[ -n "$want" ] && [ "${got#result }" = "${want#result }" ] || { echo "FAIL: got '$got', want '$want'"; exit 1; }
-echo "PASS region-private-temp-test ($want)"
+# The same with a private method, whose brand is one more slot of every object. After the profiled loop a field changes its type: the region leaves in the middle of the loop, and the temporary it
+# held in registers goes on in the interpreter, which tests its brand.
+sed -e 's|^  sum() .*|  #m() { return this.#x * 3 + this.#y; }\n  sum() { return this.#m(); }|' -e 's|t += d.sum();|t += d.sum() + p.sum();|' \
+    -e 's|^  ray(n) {|  odd() { this.#pos = new V("0.5", 7.25); }\n  ray(n) {|' -e 's|^  return t;|  c.odd();\n  return t + c.ray(10);|' "$W/t.js" > "$W/brand.js"
+run() {
+  local n=$1 want got
+  "$B/qjsc" --aot-input "$W/$n.js" "$W/$n.bc" > /dev/null || return 2
+  want=$(QJS_AOT_PROFILE_OUT="$W/$n.qjsprof" "$B/run-prof" "$W/$n.bc" 2>&1 | head -1)
+  QJS_AOT_FN_LINE_CAP=0 QJS_AOT_REGION_WHY=1 "$gen" --out "$W/$n.c" --layout-header "$W/$n-l.h" --profile "$W/$n.qjsprof" --min-calls 100 --min-loop-iters 100 "$W/$n.bc" > "$W/$n-gen.log" 2>&1 || return 2
+  grep -aq "is virtual" "$W/$n-gen.log" || { echo "FAIL $n: no object is kept in registers"; return 1; }
+  clang $CF -I"$W" -ffp-contract=off -c "$W/$n.c" -o "$W/$n.o" || return 2
+  clang $CF -o "$W/run-$n" "$B/run.c" "$W/$n.o" "$B/eng.o" "$B/libregexp.o" "$B/libunicode.o" "$B/dtoa.o" -lm -lpthread || return 2
+  got=$("$W/run-$n" "$W/$n.bc" 2>&1 | head -1)
+  [ -n "$want" ] && [ "${got#result }" = "${want#result }" ] || { echo "FAIL $n: got '$got', want '$want'"; return 1; }
+  echo "ok   $n ($want)"
+}
+run t & a=$!
+run brand & b=$!
+wait $a && wait $b || exit 1
+echo "PASS region-private-temp-test"
