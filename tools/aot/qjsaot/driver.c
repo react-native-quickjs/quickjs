@@ -2041,6 +2041,20 @@ int qjs_aot_prof_store_uncached(const uint8_t dg[16], int site, int pc) {
   return qjs_aot_prof_pc_exec(dg, pc) >= 16;
 }
 
+/* Whether most of the site's stores took neither an own slot nor a property add: they ran a setter. */
+int qjs_aot_prof_store_setter(const uint8_t dg[16], int site) {
+  const ProfEntry *e = g_prof ? prof_entry(g_prof, g_nprof, dg) : NULL;
+  int i;
+  if (!e || !g_prof_sitekinds) return 0;
+  for (i = 0; i < e->nsites; i++) {
+    const ProfSite *ps = &e->sites[i];
+    if (ps->site == site && ps->ahas) return ps->aoth >= 16 && ps->aoth >= ps->aown + ps->aadd;
+  }
+  for (i = 0; i < e->naonly; i++)
+    if (e->aonly[i].site == site) return e->aonly[i].oth >= 16 && e->aonly[i].oth >= e->aonly[i].own + e->aonly[i].add;
+  return 0;
+}
+
 /* Whether the instruction at `pc` is hot: it ran, and at least 2% as often as the function's most executed instruction (a branch taken in a
    percent or two of the iterations is cold, however many times it ran in absolute terms; a loop body is hot whatever the function's entries).
    A profile without execution counts falls back to the sampler. */
@@ -10274,6 +10288,73 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (!((flags & 2) && q2_ga_hit(ga, v, rt)) && qjs_aot_get_atom_plain(v, atom, out)) return 1;\n"
         "  if ((flags & 1) && m->gt.slot >= 0 && qjs_aot_get_getter_fill(ctx, v, atom, &m->gt, out)) return 1;\n"
         "  return 0;\n"
+        "}\n");
+    /* A named store that runs a prototype's setter: the setter by receiver shape. qjs_aot_getter_of proves the lookup (a non-exotic receiver
+       without the name, the accessor on a prototype up to 7 levels above it) and marks the shape observed; the setter is read from the same
+       property, once per shape. It is the same for every object of the shape while no prototype changes (the invalidation epoch, which a
+       redefined accessor moves too) and the shape is not freed or edited (shape_obs_epoch). The setter is borrowed: the prototype holds it.
+       An accessor with no getter, or with no setter, is not learned and takes the engine's store. */
+    fprintf(
+        f,
+        "typedef struct { uint32_t iep, oep; uint8_t n, next, fail; const void *sh[4]; JSObject *s[4]; QJSAotGetPoly g; } Q2SetPoly;\n"
+        "static __attribute__((noinline, cold)) JSObject *q2_setter_fill(JSContext *ctx, Q2SetPoly *c, JSValue recv, uint32_t atom)\n"
+        "{\n"
+        "  const uint8_t *rt = *(const uint8_t *const *)((const uint8_t *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  JSObject *g, *s = NULL;\n"
+        "  JSValue o;\n"
+        "  uint32_t iep, oep;\n"
+        "  int d, i;\n"
+        "  if (c->fail >= 32) return NULL;\n"
+        "  g = qjs_aot_getter_of(ctx, recv, (JSAtom)atom, &c->g);\n"
+        "  if (g == NULL) { c->fail++; return NULL; }\n"
+        "  o = JS_GetPrototype(ctx, recv);\n"
+        "  for (d = 1; d < 8 && JS_VALUE_GET_TAG(o) == JS_TAG_OBJECT; d++) {\n"
+        "    JSPropertyDescriptor ds;\n"
+        "    JSValue p;\n"
+        "    int k = JS_GetOwnProperty(ctx, &ds, o, (JSAtom)atom);\n"
+        "    if (k < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); break; }\n"
+        "    if (k > 0) {\n"
+        "      if ((ds.flags & JS_PROP_GETSET) && JS_VALUE_GET_TAG(ds.getter) == JS_TAG_OBJECT && (JSObject *)JS_VALUE_GET_PTR(ds.getter) == g &&\n"
+        "          JS_VALUE_GET_TAG(ds.setter) == JS_TAG_OBJECT) s = (JSObject *)JS_VALUE_GET_PTR(ds.setter);\n"
+        "      JS_FreeValue(ctx, ds.getter); JS_FreeValue(ctx, ds.setter); JS_FreeValue(ctx, ds.value);\n"
+        "      break;\n"
+        "    }\n"
+        "    p = JS_GetPrototype(ctx, o);\n"
+        "    JS_FreeValue(ctx, o);\n"
+        "    o = p;\n"
+        "  }\n"
+        "  JS_FreeValue(ctx, o);\n"
+        "  if (s == NULL) { c->fail++; return NULL; }\n"
+        "  iep = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_PIC_EPOCH + 4);\n"
+        "  oep = *(const uint32_t *)(rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4);\n"
+        "  if (c->g.n == 0 || c->g.iep != iep || c->g.oep != oep) return s;\n"
+        "  if (c->iep != iep || c->oep != oep) { c->n = 0; c->next = 0; c->iep = iep; c->oep = oep; }\n"
+        "  i = c->n < 4 ? c->n++ : (c->next++ & 3);\n"
+        "  c->sh[i] = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(recv) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  c->s[i] = s;\n"
+        "  return s;\n"
+        "}\n"
+        /* The store through the setter: 1 done, 0 nothing done, -1 with the exception pending. The registers are in the frame. */
+        "static __attribute__((noinline)) int q2_put_setter(JSContext *ctx, JSRegRun *f, Q2SetPoly *c, JSValue recv, uint32_t atom, JSValue v)\n"
+        "{\n"
+        "  const uint8_t *rt = *(const uint8_t *const *)((const uint8_t *)ctx + QJS_AOT_OFF_CTX_RT);\n"
+        "  const void *sh;\n"
+        "  JSObject *s = NULL;\n"
+        "  JSValue r, sv, a[1];\n"
+        "  int i, k;\n"
+        "  if (JS_VALUE_GET_TAG(recv) != JS_TAG_OBJECT) return 0;\n"
+        "  sh = *(const void *const *)((const unsigned char *)JS_VALUE_GET_PTR(recv) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  if (__builtin_expect(c->iep == *(const uint32_t *)(rt + QJS_AOT_OFF_RT_PIC_EPOCH + 4) &&\n"
+        "                       c->oep == *(const uint32_t *)(rt + QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH + 4), 1))\n"
+        "    for (i = 0; i < c->n; i++) if (c->sh[i] == sh) { s = c->s[i]; break; }\n"
+        "  if (s == NULL && (s = q2_setter_fill(ctx, c, recv, atom)) == NULL) return 0;\n"
+        "  sv = JS_MKPTR(JS_TAG_OBJECT, s);\n"
+        "  a[0] = v;\n"
+        "  k = qjs_aot_call_light(ctx, f, 1, sv, recv, a, &r);\n"
+        "  if (k == 0) { r = JS_Call(ctx, sv, recv, 1, a); k = JS_IsException(r) ? -1 : 1; }\n"
+        "  if (k < 0) return -1;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(r)) JS_FreeValue(ctx, r);\n"
+        "  return 1;\n"
         "}\n");
     /* The same for a field a copy reads off receivers of several shapes: shape -> slot offset of an own data property (a function of the shape
        alone, so only a shape freed or edited retires an entry: shape_obs_epoch). */

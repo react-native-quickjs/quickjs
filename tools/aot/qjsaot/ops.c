@@ -3285,6 +3285,7 @@ static int e_lmt_site(const Q2Insn *in, int fvlb) {
          in->arg[2].off >= 0 && getenv("QJS_AOT_NOLMT") == NULL;
 }
 int qjs_aot_prof_store_uncached(const uint8_t dg[16], int site, int pc);
+int qjs_aot_prof_store_setter(const uint8_t dg[16], int site);
 int qjs_aot_prof_site(const uint8_t dg[16], int site, int *nshapes, uint64_t shapes[4]);
 /* A frameless or inline read at a site whose receivers have many shapes that all keep the field at one index: the slot, for a read by
    position (qjs_aot_slot_atom_hit) before the site's cells. 0 when the site is not one. QJS_AOT_NOFLATOMSLOT=1 turns it off. */
@@ -15358,7 +15359,7 @@ static int emit_typed_field_write(
     int have_types, char hex[33], int fi, int b) {
   const ERole *role = e_roles[in->rop];
   Q2ValueId rv, vv;
-  int site, rreg, vreg, r;
+  int site, rreg, vreg, r, setarm = 0;
 
   if (!have_types || t == NULL) return e_np_bail(fn, in);
   if (in->rop != ROP_put_field) return e_np_bail(fn, in);
@@ -15448,6 +15449,28 @@ static int emit_typed_field_write(
   fprintf(f, "      } else {\n");
   /* An add-property store replays its cached transition first: that only grows the
      property array, so the registers need not be published. */
+  {
+    /* a site whose stores run a prototype's setter: the setter is entered directly (q2_put_setter); any other store goes on below */
+    int ss_ = -1;
+    const uint8_t *sd_ = e_site_dg(fn, site, &ss_);
+    if (!g_e_fl && in->narg > 1 && in->arg[1].kind == 'a' && in->own == 0 && qjs_aot_prof_store_setter(sd_, ss_) &&
+        getenv("QJS_AOT_NOSETTER") == NULL) {
+      int r3;
+      setarm = 1;
+      for (r3 = 0; r3 < fn->norig; r3++) {
+        Q2ValueId lv3 = cur != NULL ? cur[r3] : Q2_NO_VALUE;
+        if (lv3 == Q2_NO_VALUE || lv3 == E_UNDEF || lv3 >= (Q2ValueId)t->nvalues || t->lb[lv3] != E_LB_TAG) continue;
+        fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r3 * 16, (unsigned)lv3);
+      }
+      fprintf(f,
+              "        static Q2SetPoly sp_%d; int sr_;\n"
+              "        E_CAP(f, %d);\n"
+              "        sr_ = Q2_FORCE_MISS ? 0 : q2_put_setter(ctx, f, &sp_%d, v%u, qjs_aot_ld_u32(q2_code(f) + %d), %s);\n"
+              "        if (__builtin_expect(sr_ < 0, 0)) return qjs_aot_throw_here(ctx, f, %d);\n"
+              "        if (__builtin_expect(sr_ == 0, 0)) {\n",
+              in->pc, in->pc, in->pc, (unsigned)rv, in->arg[1].off, boxed, in->pc);
+    }
+  }
   if (!g_e_fl && in->narg > 1 && in->arg[1].kind == 'a')
     fprintf(f, "        static uint64_t _pa[%d];\n"
                "        int _ar = Q2_FORCE_MISS ? 0 : (q2_put_add(ctx, pic, holders, q2_ns, v%u, %d, %s) ? 1 :\n"
@@ -15484,7 +15507,7 @@ static int emit_typed_field_write(
         "                  (int)qjs_aot_ld_u32(q2_code(f) + %d), %d, _pv) < 0)\n"
         "              return qjs_aot_throw_here(ctx, f, %d); }\n",
         boxed, in->pc, (unsigned)rv, in->arg[1].off, site, in->pc);
-    fprintf(f, "        }\n");
+    fprintf(f, setarm ? "        } }\n" : "        }\n");
     e_emit_group_recheck(f, fn, in, cur);
     fprintf(f, "      }\n");
     fprintf(f, "    }\n");
