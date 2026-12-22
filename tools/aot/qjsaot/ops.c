@@ -4862,6 +4862,51 @@ static void e_exit_expr_own(char *buf, size_t n, Q2ValueId v) {
   }
   else e_exit_expr(buf, n, v);
 }
+/* The yield at `pc`, when it can be parked and resumed in compiled code: a plain `yield` of the function's own body. Its register operands are byte offsets. Off: QJS_AOT_NOINLYIELD. */
+static const Q2Insn *e_yield_at(const Q2Func *fn, int pc) {
+  int i;
+  if (g_e_fl || g_e_inl || getenv("QJS_AOT_NOINLYIELD") != NULL) return NULL;
+  for (i = 0; i < fn->ninsns; i++)
+    if (fn->insns[i].pc == pc && fn->insns[i].own == 0 && fn->insns[i].rop == ROP_yield && fn->insns[i].narg == 3) return &fn->insns[i];
+  return NULL;
+}
+
+/* Park the frame at the yield `in`, whose live registers are in the frame already: what the engine's own yield leaves (the register file and the
+   handshake slots own their values, the depth of the control stack in slot 0, the yielded value in slot 1, the resting pointers in the frame).
+   A register nothing reads after the resumption is cleared instead of keeping its old value alive. A handler is entered by the unwinder with
+   the registers of the frame, which the live set does not name: a function with one keeps them all. */
+static void e_emit_park(FILE *f, const Q2Func *fn, const Q2Insn *in, const char *hex) {
+  const uint64_t *lv = q2_live_out(fn, (int)(in - fn->insns));
+  int s = (int)in->arg[0].val / 16, d = (int)in->arg[1].val / 16, d2 = (int)in->arg[2].val / 16, r, i, keep = 0;
+  for (i = 0; i < fn->ninsns; i++)
+    if (fn->insns[i].rop == ROP_catch_enter || fn->insns[i].rop == ROP_finally_enter) keep = 1;
+  fprintf(f, "    { uint8_t *sf_ = *(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_SF);\n"
+             "      JSValue y_ = AOT_REG(fr, %d); q2_dup(y_);\n", s * 16);
+  for (r = 0; r < fn->norig; r++) {
+    int live = r != s && (keep || (r != d && r != d2 && ((lv[r >> 6] >> (r & 63)) & 1)));
+    if (live) fprintf(f, "      q2_dup(AOT_REG(fr, %d));\n", r * 16);
+    else fprintf(f, "      AOT_REG(fr, %d) = JS_UNDEFINED;\n", r * 16);
+  }
+  fprintf(f, "      for (int r_ = %d; r_ < Q2_FR_%s; r_++) AOT_REG(fr, r_ * 16) = JS_UNDEFINED;\n"
+             "      AOT_REG(fr, Q2_FR_%s * 16) = JS_MKVAL(JS_TAG_INT, *(const uint16_t *)((const uint8_t *)f + QJS_AOT_OFF_REGRUN_NCTL));\n"
+             "      AOT_REG(fr, Q2_FR_%s * 16 + 16) = y_;\n"
+             "      *(uint8_t **)(sf_ + QJS_AOT_OFF_SF_CUR_PC) = q2_code(f) + %d;\n"
+             "      *(JSValue **)(sf_ + QJS_AOT_OFF_SF_CUR_SP) = &AOT_REG(fr, Q2_FR_%s * 16 + 32);\n"
+             "      *(sf_ + QJS_AOT_OFF_SF_RV_OWNS_REGS) = 1;\n"
+             "      return JS_MKVAL(JS_TAG_INT, 1); }\n",
+          fn->norig, hex, hex, hex, in->pc, hex);
+}
+
+/* The resumption at the yield `in`: the value and the kind of the resumption move from the handshake slots to their registers. */
+static void e_emit_unpark(FILE *f, const Q2Insn *in, const char *hex) {
+  int d = (int)in->arg[1].val / 16, d2 = (int)in->arg[2].val / 16;
+  fprintf(f, "      JSValue y_ = AOT_REG(fr, Q2_FR_%s * 16 + 16), k_ = AOT_REG(fr, Q2_FR_%s * 16 + 32);\n"
+             "      AOT_REG(fr, Q2_FR_%s * 16 + 16) = JS_UNDEFINED; AOT_REG(fr, Q2_FR_%s * 16 + 32) = JS_UNDEFINED;\n"
+             "      if (JS_VALUE_HAS_REF_COUNT(y_)) qjs_aot_set_reg_p(ctx, fr, %d, y_); else AOT_REG(fr, %d) = y_;\n"
+             "      AOT_REG(fr, %d) = k_;\n"
+             "      *(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_RESUME_MARKER) = NULL;\n", hex, hex, hex, hex, d * 16, d * 16, d2 * 16);
+}
+
 static void e_exit_store(FILE *f, Q2ValueId v, int reg) {
   /* The register to write is the one being synced, NOT the one the value was
      defined in: an edge can move a value into another register's param, and
@@ -5655,6 +5700,11 @@ static void e_emit_exit(
         sus = rl != NULL && rl->control == E_CF_SUSPEND;
         break;
       }
+    if (sus && e_yield_at(fn, pc) != NULL) {
+      e_emit_park(f, fn, e_yield_at(fn, pc), hex);
+      fprintf(f, "    }\n");
+      return;
+    }
     if (sus) {
       fprintf(
           f,
@@ -23542,16 +23592,25 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     int h, q, o2;
     for (h = 0; h < osr_n; h++) {
       const Q2Block *hb = &fn->blocks[osr_blk[h]];
+      const Q2Insn *yin = osr_ypc[h] > 0 ? e_yield_at(fn, osr_ypc[h]) : NULL;
+      char lbl_[32];
+      snprintf(lbl_, sizeof(lbl_), "    osrs_%d:;\n", osr_ypc[h]);
+      if (yin != NULL) {
+        fprintf(f, "    osrs_%d:;\n    if (__builtin_expect(*(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_RESUME_MARKER) == q2_code(f) + %d, 1)) {\n",
+                osr_ypc[h], osr_ypc[h]);
+        e_emit_unpark(f, yin, hex);
+        fprintf(f, "    } else\n");
+      }
       if (osr_ypc[h] > 0)
         fprintf(
             f,
-            "    osrs_%d:;\n"
+            "%s"
             "    { uint8_t *code_ = q2_code(f), *ip_ = qjs_aot_step(code_ + %d, fr, f, ctx);\n"
             "      if (__builtin_expect(ip_ == NULL, 0)) return qjs_aot_throw_here(ctx, f, UINT32_MAX);\n"
             "      if (__builtin_expect(ip_ != code_ + %d, 0)) {\n"
             "          if (ip_ == QJS_AOT_COLD_RET || ip_ == QJS_AOT_SUSPEND) return qjs_aot_ret(f);\n"
             "          return aot_g_%s(ctx, f, fr, (uint32_t)(ip_ - code_)); } }\n",
-            osr_ypc[h], osr_ypc[h], osr_pc[h], hex);
+            yin != NULL ? "" : lbl_, osr_ypc[h], osr_pc[h], hex);
       fprintf(f, "    osr_%d:;\n    {\n", osr_pc[h]);
       /* A loop-invariant run (see plan_invariants) executes once per entry to its loop, at the first iteration. Entering at the header skips the code before
          the loop, so a value such a run reads that is defined outside the loop and is not one of the registers reloaded below would be read uninitialised

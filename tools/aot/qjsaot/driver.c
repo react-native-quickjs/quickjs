@@ -5224,6 +5224,11 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define QJS_AOT_OFF_REGRUN_HDR_PACK %uu\n"
           "#define QJS_AOT_OFF_REGRUN_CAP_IP %uu\n"
           "#define QJS_AOT_OFF_FNBC_REALM %uu\n"
+          "#define QJS_AOT_OFF_REGRUN_NCTL %uu\n"
+          "#define QJS_AOT_OFF_REGRUN_RESUME_MARKER %uu\n"
+          "#define QJS_AOT_OFF_SF_CUR_PC %uu\n"
+          "#define QJS_AOT_OFF_SF_CUR_SP %uu\n"
+          "#define QJS_AOT_OFF_SF_RV_OWNS_REGS %uu\n"
           "#define QJS_AOT_OFF_RT_REGVM_CUR %uu\n"
           "#define QJS_AOT_OFF_RT_STACK_LIMIT %uu\n"
           "#define QJS_AOT_OFF_RT_FL_TOP %uu\n"
@@ -5339,6 +5344,8 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.off_rt_layout_shape, lay.off_rt_layout_count, lay.off_rt_htmldda,
           lay.off_regrun_ret_ip, lay.off_regrun_fr, lay.off_regrun_var_refs,
           lay.off_regrun_hdr_pack, lay.off_regrun_cap_ip, lay.off_fnbc_realm,
+          lay.off_regrun_nctl, lay.off_regrun_resume_marker,
+          lay.off_sf_cur_pc, lay.off_sf_cur_sp, lay.off_sf_rv_owns_regs,
           lay.off_rt_regvm_cur, lay.off_rt_stack_limit, lay.off_rt_fl_top,
           lay.off_rt_zpark, lay.off_rt_zpark_len, lay.off_rt_zpark_cap, lay.off_rt_zct_nobj, lay.off_rt_drc_pend, lay.off_rt_drc_pend_i,
           lay.off_rt_drc_in_reconcile, lay.off_rt_gc_phase, lay.off_zct_back, lay.zct_mask, lay.class_object,
