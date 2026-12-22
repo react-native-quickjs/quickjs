@@ -251,6 +251,7 @@ static void e_slot_off(char *out, size_t n, int g, int site);
 static int e_group_layout(int g);
 static int e_entry_skip(int g);
 static int e_group_recap(int g);
+static int e_group_missfill(int g);
 static void e_group_test(
     char *out, size_t n, int skip, int cellskip, const char *recv, int g, int site, int write);
 /* The guard that reads a number into an int32 local: the exact int32, or the residue modulo 2^32 of a whole number. */
@@ -16463,9 +16464,11 @@ static void e_group_test(
     snprintf(out, n, "%s", cell);
   } else if (cellskip) {
     if (e_group_recap(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && !E_GRC%d(%s))", recv, g, g, recv);
+    else if (e_group_missfill(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && E_GMF%d(%s))", recv, g, g, recv);
     else snprintf(out, n, "q2_shape_ne(%s, gsh%d)", recv, g);
   } else {
     if (e_group_recap(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && !E_GRC%d(%s)) || %s", recv, g, g, recv, cell);
+    else if (e_group_missfill(g)) snprintf(out, n, "(q2_shape_ne(%s, gsh%d) && E_GMF%d(%s)) || %s", recv, g, g, recv, cell);
     else snprintf(out, n, "q2_shape_ne(%s, gsh%d) || %s", recv, g, cell);
   }
   if (skip)
@@ -21488,6 +21491,34 @@ static int e_group_recap(int g) {
   }
   return 1;
 }
+static int e_group_site_write(const EGroup *gr, int q);
+/* An inline copy whose group has a cached method or a prototype read, and no filled cell: the entry lets it in with a shape no object has,
+   and its first access fills the group's empty cells for the object it met (qjs_aot_group_fill) before it leaves, so the next entry
+   validates them. Without it nothing fills them when the function's own body is a region, which reads no cell: the copy was refused
+   at every call. QJS_AOT_NOMISSFILL=1 turns it off. */
+static int e_group_missfill(int g) {
+  const EGroup *gr;
+  int q, n = 0;
+  if (!g_e_inl || g_e_facts == NULL || g < 0 || g >= g_e_facts->ngroups || !g_e_group_used[g] || e_entry_skip(g) || e_group_layout(g) != 0 ||
+      g_e_facts->groups[g].own != 0 || e_group_recap(g) || getenv("QJS_AOT_NOMISSFILL") != NULL)
+    return 0;
+  gr = &g_e_facts->groups[g];
+  for (q = 0; q < gr->nsites; q++) {
+    if (e_facts_site_proto(g_e_facts, gr->sites[q]) == 2) return 0;
+    if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) n++;
+  }
+  return n;
+}
+static void e_group_missfill_macro(FILE *f, int g) {
+  const EGroup *gr = &g_e_facts->groups[g];
+  int q, k = 0, n = e_group_missfill(g);
+  fprintf(f, "#define E_GMF%d(r_) ({ static uint8_t t_;  if (gsh%d == E_NO_SHAPE && t_ < 255 && JS_VALUE_GET_TAG(r_) == JS_TAG_OBJECT) { t_++;"
+             "    static const uint16_t s_[%d] = {", g, g, n);
+  for (q = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) fprintf(f, "%s%d", k++ ? ", " : "", gr->sites[q]);
+  fprintf(f, "};    static const uint32_t a_[%d] = {", n);
+  for (q = 0, k = 0; q < gr->nsites; q++) if (!e_group_site_write(gr, q) && e_site_atom_off(gr->sites[q]) >= 0) fprintf(f, "%s%du", k++ ? ", " : "", e_site_atom_off(gr->sites[q]));
+  fprintf(f, "};    qjs_aot_group_fill(ctx, NULL, (struct JSFunctionBytecode *)cb, r_, s_, a_, %d); } 1; })\n", n);
+}
 /* A store site of a group: its cell may stay empty, so the shape itself is asked for the writable slot the body stores to. */
 static int e_group_site_write(const EGroup *gr, int q) {
   int z;
@@ -21579,6 +21610,9 @@ static void e_grc_macros(FILE *f, int define) {
     if (e_group_recap(g)) {
       if (define) e_group_recap_macro(f, g);
       else fprintf(f, "#undef E_GRC%d\n", g);
+    } else if (e_group_missfill(g)) {
+      if (define) e_group_missfill_macro(f, g);
+      else fprintf(f, "#undef E_GMF%d\n", g);
     }
 }
 static int g_e_sm_stat, g_e_sm_on;
@@ -22541,7 +22575,9 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
            step executor with the same bump. The entry reads the epoch before it fills the statics, and the
            statics are written only after every cell passed, so a refused entry leaves the last good set. */
         for (g = 0; g < g_e_mc_n; g++) {
-          char pinid[160] = "";
+          char pinid[160] = "", nosh[48] = "";
+          /* a group whose cells its first access fills has no method yet */
+          if (e_group_missfill(g_e_mc_grp[g])) snprintf(nosh, sizeof(nosh), "gsh%d != E_NO_SHAPE && ", g_e_mc_grp[g]);
           if (!e_oldpin()) snprintf(pinid, sizeof(pinid), " && q2_ident_of(mcv%d) != e_mono_%d[%d]", g, g_e_mono_id, g);
                     fprintf(
               f,
@@ -22554,12 +22590,12 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
               "        mcv%d = *q2_hslotp_sh(gsh%d, q2_cell_off(pic, %d));\n"
               "      }\n"
               "      mce%d = q2_entry_of(mcv%d);\n"
-              "      if (__builtin_expect(e_mono_%d[%d] != NULL && mce%d != e_mono_%d[%d]%s, 0)) {\n"
+              "      if (__builtin_expect(%se_mono_%d[%d] != NULL && mce%d != e_mono_%d[%d]%s, 0)) {\n"
               "        E_REFUSE_NOTE(%d);\n"
               "        return %s;\n"
               "      }\n",
               g, g_e_mc_grp[g], g_e_mc_grp[g], g_e_mc_site[g], fi, gen0, g, g_e_mc_grp[g],
-              g_e_mc_site[g], g, g, g_e_mono_id, g, g, g_e_mono_id, g, pinid, fi, gen0);
+              g_e_mc_site[g], g, g, nosh, g_e_mono_id, g, g, g_e_mono_id, g, pinid, fi, gen0);
         }
         /* The nullish tests of this body look at the tag alone, which holds while no object with the
            exotic `== null` behaviour exists. The flag moves the cache epoch when it is set, so a body
