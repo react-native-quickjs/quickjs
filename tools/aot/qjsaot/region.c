@@ -8733,9 +8733,10 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       }
     }
   }
-  if (rg_trust_on() && c->ncb == 0 && getenv("QJS_AOT_REGION_NUMERIC") == NULL && !rg_any_construct(c) && !rg_any_ool(c) &&
+  if (rg_trust_on() && c->ncb == 0 && getenv("QJS_AOT_REGION_NUMERIC") == NULL && !rg_any_construct(c) && (!rg_any_ool(c) || (c->ncls == 0 && c->ngd == 0 && rg_stores_double(c))) &&
       ((c->ncls == 0 && (c->nin == 1 || (getenv("QJS_AOT_REGION_NOINLGATE") == NULL && rg_stores_double(c))) && !rg_any_dispatch(c)) || (getenv("QJS_AOT_REGION_DBLGATE") != NULL && c->ngd == 0 && rg_stores_double(c)))) {   /* rule (b) is off by default (f64 S2): QJS_AOT_REGION_DBLGATE=1 brings it back */
-    /* nothing a region does better than the ordinary body: no object is made, nothing is called out of line, and either nothing is inlined and no class is bound (a loop of
+    /* nothing a region does better than the ordinary body: no object is made, nothing is called out of line (unless the work only stores doubles and binds no class:
+       the ordinary body makes the same calls, and checks the arrays of a loop once instead of at each access), and either nothing is inlined and no class is bound (a loop of
        numbers and arrays), or no call is resolved by class or method (no guard at all: plain calls of constant functions,
        field reads and writes of one known class, element reads, numbers), nothing is called out of line, and the work stores doubles. The ordinary body is typed and unboxed
        (a double stays in a register); the region would box every double it stores. */
