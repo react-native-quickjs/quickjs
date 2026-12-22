@@ -7936,9 +7936,8 @@ static int emit_typed_local_rmw_branch(
 /* `div` / `mod` ("rrr": dest, a, b) as typed arithmetic. The f64 form needs no
    exit: a double division cannot trap, and `1/0` is Infinity exactly as JS says.
    `mod` on doubles is `fmod`, which IS JavaScript's `%` for doubles (the sign
-   follows the dividend). An i32 result declines to the wrapper: JS integer
-   division can produce a fraction, and `x % 0` is NaN, so there is no int32 form
-   that is correct in general. */
+   follows the dividend). The int32 forms leave on the operands whose result is no
+   int32: a fraction, a zero divisor, -0. */
 static int emit_typed_divmod(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b,
@@ -7968,6 +7967,25 @@ static int emit_typed_divmod(
         "    i%u = i%u / i%u;\n",
         (unsigned)bv, (unsigned)av, (unsigned)bv, (unsigned)av, (unsigned)bv, (unsigned)av, (unsigned)bv, in->pc, (unsigned)dv, (unsigned)av,
         (unsigned)bv);
+    if (cur != NULL) cur[ldi] = dv;
+    return 1;
+  }
+  /* int32 remainder: the C remainder has the sign of the dividend, as JavaScript's does. A zero divisor (NaN), a zero remainder of a
+     negative dividend (-0) and the one overflowing pair leave before the instruction. */
+  if (in->rop == ROP_mod && t->lb[dv] == E_LB_I32 && t->lb[av] == E_LB_I32 && t->lb[bv] == E_LB_I32) {
+    int ldi = fn->values[dv].reg;
+    if (ldi < 0 || ldi >= fn->nregs) return 0;
+    e_note_stub(g_e_ox, g_e_ox_cur, g_e_ox_blk, &g_e_ox_n, in->pc, cur, NULL);
+    fprintf(
+        f,
+        "    { int32_t _m;\n"
+        "      if (__builtin_expect(i%u == 0 || i%u == -1, 0)) E_GOTO(ox, %d);\n"
+        "      /* a power of two needs no division */\n"
+        "      _m = i%u >= 0 && i%u > 0 && (i%u & (i%u - 1)) == 0 ? i%u & (i%u - 1) : i%u %% i%u;\n"
+        "      if (__builtin_expect(_m == 0 && i%u < 0, 0)) E_GOTO(ox, %d);\n"
+        "      i%u = _m; }\n",
+        (unsigned)bv, (unsigned)bv, in->pc, (unsigned)av, (unsigned)bv, (unsigned)bv, (unsigned)bv, (unsigned)av, (unsigned)bv, (unsigned)av,
+        (unsigned)bv, (unsigned)av, in->pc, (unsigned)dv);
     if (cur != NULL) cur[ldi] = dv;
     return 1;
   }
