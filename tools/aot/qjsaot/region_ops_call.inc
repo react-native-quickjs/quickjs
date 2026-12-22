@@ -16,6 +16,7 @@
             int npt_ = qjs_aot_bundle_targets(I->g, in->pc, ptg_, 2), pn_ = 0, qc_ = -1, inl_ = 0, a_, ji_, na_ = 0, cpok_;
             struct RVB *vbc_ = rg_vb_of(I, u0);
             char an_[16][40];
+            if (npt_ != 1 && vbc_ == NULL && rg_prof_target(I, in, ptg_)) npt_ = 1;
             if (vbc_ != NULL) {
               /* the callee is a bound function that was never made: the target is the bind's receiver, its arguments the bound ones then the call's */
               for (a_ = 0; a_ < vbc_->nb; a_++) snprintf(an_[na_++], 40, "%sv%d", I->pfx, vbc_->av[a_]);
@@ -131,6 +132,7 @@
             const JSAotGenFunc *ptg_[2];
             int npt_ = qjs_aot_bundle_targets(I->g, in->pc, ptg_, 2), nb_ = in->win_n;
             char phx_[33] = "";
+            if (npt_ != 1 && rg_prof_target(I, in, ptg_)) npt_ = 1;
             if (npt_ == 1 && ptg_[0] != NULL && getenv("QJS_AOT_REGION_NODIRECTCALL") == NULL) { rg_hexof(ptg_[0], phx_); if (ptg_[0]->arg_count > nb_) nb_ = ptg_[0]->arg_count; }
             rg_note_park(c, ii);   /* the result is owned to the region's end (or until a back edge frees it) */
             fprintf(o, "        { JSValue av_[%d];\n", nb_ > 0 ? nb_ : 1);

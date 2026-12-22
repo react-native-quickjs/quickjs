@@ -1788,6 +1788,18 @@ static int rg_dominates(RInst *I, int a, int b) {
   for (i = 0; b != a && i < fn->nblocks; i++) { b = I->idom[b]; if (b < 0 || I->idom[b] == b) return b == a; }
   return b == a;
 }
+int qjs_aot_prof_callees(const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4], unsigned long long hits[4]);
+int qjs_aot_prof_callees(const uint8_t dg[16], int pc, int *n, char hex[4][33], int kind[4], unsigned long long hits[4]);
+int qjs_aot_unit_has(const char hex[33]);
+/* The one function the profile saw called at `in` of `I`, for a call the analysis does not resolve and whose callee is a value read at run time (a closure variable, a local):
+   the emitted call or copy tests that the value is that function. 0 when the profile saw another callee, or the unit lacks it. */
+static int rg_prof_target(RInst *I, const Q2Insn *in, const JSAotGenFunc **out) {
+  char hx[4][33], pth[4][40];
+  int kd[4], n = 0, pn = 0;
+  unsigned long long hits[4];
+  if (getenv("QJS_AOT_REGION_NOPROFCALL") != NULL || in->nuse < 1 || rg_cpath(&I->q, (int)rg_base(&I->q, in->use[0]), pth, &pn)) return 0;
+  return qjs_aot_prof_callees(I->g->digest, in->next, &n, hx, kd, hits) && n == 1 && kd[0] == 1 && qjs_aot_unit_has(hx[0]) && (out[0] = qjs_aot_unit_func(hx[0])) != NULL;
+}
 /* Whether every path through the constructor of `K` that reaches a return passes the block being walked in `I` (the constructor's own instance, or one it calls on the
    object): such stores, met in this order, are made in this order on every path. */
 static int rg_every_path(RCtx *c, const RCons *K, RInst *I) {
