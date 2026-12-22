@@ -7591,6 +7591,10 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
       /* a read of the object's private field (the operands are the destination, the object, the key) */
       if (pos != 1) return sr_no(__LINE__, 0);
       break;
+    case ROP_check_brand:
+      /* the brand test looks for the brand in the object's shape, which a stack object has from its construction, and keeps no reference (a miss leaves, and the exit migrates) */
+      if (pos == 0 && kind == 0 && getenv("QJS_AOT_REGION_NOBRANDUSE") == NULL) break;
+      return sr_no(__LINE__, 0);
     case ROP_put_private:
     case ROP_put_field: case ROP_put_field_xfer:
       { const JSAotGenFunc *sg_ = g_rg_curg; int ok_; g_rg_curg = A->g; ok_ = rg_atom(in, nm, sizeof(nm)); g_rg_curg = sg_; if (!ok_) return sr_no(__LINE__, 0); }
