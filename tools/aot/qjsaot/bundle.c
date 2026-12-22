@@ -4796,6 +4796,13 @@ int qjs_aot_bundle_global_toplevel_only(const char *name) {
   }
   return n > 0;
 }
+/* Whether the program defines or stores a global of this name, or declares a class of it anywhere. */
+int qjs_aot_bundle_global_defined(const char *name) {
+  int nid;
+  if (bundle_prepare() != 0 || name == NULL) return 0;
+  nid = bn_lookup(name);
+  return nid >= 0 && g_gdef[nid];
+}
 /* Whether every value the program stores in the global is an object (sites, no number / string / undefined / unknown): a namespace or a class binding, never a counter or a flag. */
 int qjs_aot_bundle_global_objonly(const char *name) {
   int nid, g;

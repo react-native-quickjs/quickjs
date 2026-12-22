@@ -2460,6 +2460,7 @@ static int rg_atom_n(const Q2Insn *in, int which, char *out, size_t cap) {
 /* TRUST: whether value v is a constant path `G.f1...fk` (a global read, then field reads of plain properties, k <= 3): the names in out[0..*n). */
 int qjs_aot_bundle_global_objonly(const char *name);
 int qjs_aot_bundle_site_proto_field(int site, const char *name);
+int qjs_aot_bundle_global_defined(const char *name);
 int qjs_aot_bundle_global_toplevel_only(const char *name);
 static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
   int b = rg_base(fn, (Q2ValueId)v), di;
@@ -5851,6 +5852,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             /* `new C(..)` where C is a closure cell: const cells bind against the global of the same name; non-const cells (module-local `var`) bind lazily
                from the cell value on first construct and are checked against that exact object on every construct */
             int is_const_ = I->g->closure_const[(int)cd->arg[1].val];
+            /* a const of an enclosing function is no global: its cell's value is learned as a non-const cell's is */
+            if (is_const_ && getenv("QJS_AOT_REGION_NOCONSTCELL") == NULL && (qjs_aot_bundle_targets(I->g, in->pc, tg1, 2) != 1 || !qjs_aot_bundle_global_defined(I->g->closure_name[(int)cd->arg[1].val]))) is_const_ = 0;
             int ki_ = rg_cons(c, I->id, in->pc);
             K->npath = 1;
             if (!is_const_) K->varcell = 1;
