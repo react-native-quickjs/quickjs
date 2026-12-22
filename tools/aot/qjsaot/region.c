@@ -1776,6 +1776,9 @@ static int rg_dominates(RInst *I, int a, int b) {
 }
 /* Whether an instruction leaves every object's shape as it was: it only computes on values, reads a local or a plain stored slot, or stores into a slot that already exists. A field access is judged by
    its emitter (it confirms through rg_verify); everything else (a call, an add or delete of a property, a generic read that may run a getter) is not. */
+static int rg_dominates(RInst *I, int a, int b);
+static int rg_blkcse_on(const RInst *I);
+static int rg_cse_ok(RInst *I, int a, int b);
 static int rg_shape_stable(int rop) {
   switch (rop) {
     case ROP_load_undefined: case ROP_load_null: case ROP_load_true: case ROP_load_false: case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_this:
@@ -1786,10 +1789,14 @@ static int rg_shape_stable(int rop) {
     case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_mod: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_eq: case ROP_neq:
     case ROP_strict_eq: case ROP_strict_neq: case ROP_not: case ROP_inc: case ROP_dec: case ROP_neg: case ROP_unary: case ROP_binary_cpool: case ROP_shl: case ROP_shr: case ROP_sar:
     case ROP_to_numeric: case ROP_load_const:
+    /* reads of a closure variable or a private field, and a brand test: they read or leave the region */
+    case ROP_get_var_ref: case ROP_var_ref_check: case ROP_get_private: case ROP_check_brand:
       return 1;
     default: return 0;
   }
 }
+/* Whether a test made in block `blk` of I holds where the walk is: the same block, or one the test's block dominates with only forward paths between (rg_cse_ok) */
+static int rg_ck2_at(RInst *I, int blk) { return blk == I->curb || (rg_blkcse_on(I) && rg_cse_ok(I, blk, I->curb)); }
 static int rg_field_rop(int rop) {
   switch (rop) {
     case ROP_get_field: case ROP_get_field2: case ROP_get_field2_own: case ROP_get_field_chain: case ROP_get_field_chain_own: case ROP_get_field_own: case ROP_get_this_field:
@@ -1800,11 +1807,11 @@ static int rg_field_rop(int rop) {
 }
 /* A test already made on `val` in this block with no shape-changing instruction since (km is the test's kind: a class mask, or RG_CK_PROTO): 1 if it need not be made again, else 0 and it is recorded. */
 #define RG_CK_PROTO 0xffffffffu
-static int rg_ck2_seen(RCtx *c, const RInst *I, const char *val, unsigned km) {
+static int rg_ck2_seen(RCtx *c, RInst *I, const char *val, unsigned km) {
   int i;
   if (getenv("QJS_AOT_REGION_NONCDEDUP") != NULL) return 0;
   for (i = 0; i < c->nck2; i++)
-    if (c->ck2[i].inst == I->id && c->ck2[i].blk == I->curb && c->ck2[i].epoch == c->ck_epoch && c->ck2[i].km == km && strcmp(c->ck2[i].val, val) == 0) return 1;
+    if (c->ck2[i].inst == I->id && c->ck2[i].epoch == c->ck_epoch && c->ck2[i].km == km && strcmp(c->ck2[i].val, val) == 0 && rg_ck2_at(I, c->ck2[i].blk)) return 1;
   if (c->nck2 < 64) {
     i = c->nck2++;
     c->ck2[i].inst = I->id; c->ck2[i].blk = I->curb; c->ck2[i].epoch = c->ck_epoch; c->ck2[i].km = km; snprintf(c->ck2[i].val, sizeof(c->ck2[i].val), "%s", val);
@@ -1819,7 +1826,7 @@ static void rg_recv_guard(RCtx *c, RInst *I, const char *val, const char *xl) {
      delete or redefine a property (rg_shape_stable), sees the shape the first one tested. */
   if (g_rg_chk_nc && g_rg_chk_km != 0 && getenv("QJS_AOT_REGION_NONCDEDUP") == NULL)
     for (i = 0; i < c->nck2; i++)
-      if (c->ck2[i].inst == I->id && c->ck2[i].blk == I->curb && c->ck2[i].epoch == c->ck_epoch && c->ck2[i].km == g_rg_chk_km && strcmp(c->ck2[i].val, val) == 0) return;
+      if (c->ck2[i].inst == I->id && c->ck2[i].epoch == c->ck_epoch && c->ck2[i].km == g_rg_chk_km && strcmp(c->ck2[i].val, val) == 0 && rg_ck2_at(I, c->ck2[i].blk)) return;
   fprintf(c->o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT", val);
   if (g_rg_chk_km != 0) {
     fprintf(c->o, " || (");

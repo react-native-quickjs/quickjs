@@ -234,4 +234,42 @@ if ! cmp -s "$W/proxy-stk.out" "$W/proxy-aot.out"; then
   exit 1
 fi
 echo "ok   proxy parent ($(cat "$W/proxy-aot.out"))"
+# A receiver tested once is tested again after a call that can move its slots: trained with a class that never changes, run with a hook that deletes enough
+# properties for the engine to compact the object, which moves the private field.
+cat > "$W/shift.js" <<'JS'
+var mutate = function (o, f) { for (let i = 0; i < 0; i++); };
+class Shift {
+  a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9;
+  #t = 20;
+  u = 300;
+  bump() { this.#t++; }
+  change(f) { mutate(this, f); }
+  read(f) { const x = this.#t; this.change(f); return x * 1000 + this.#t; }
+}
+function shifts() {
+  let s = 0;
+  for (let i = 0; i < 2000; i++) { const o = new Shift(), f = i % 250 === 249; s += o.read(f); }
+  return s;
+}
+let t = 0;
+for (let k = 0; k < 40; k++) t += shifts();
+print(t);
+JS
+sed 's/^var mutate = .*/var mutate = function (o, f) { for (let i = 0; i < 0; i++); if (f) { delete o.a; delete o.b; delete o.c; delete o.d; delete o.e; delete o.f; delete o.g; delete o.h; delete o.i; o.bump(); } };/' "$W/shift.js" > "$W/shift-run.js"
+"$W/qjsc-stk" "$W/shift-run.js" "$W/shift-stk.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/shift.js" "$W/shift-train.bc" > /dev/null
+"$W/qjsc-reg" --aot-input "$W/shift-run.js" "$W/shift-reg.bc" > /dev/null
+"$W/run-stk" "$W/shift-stk.bc" > "$W/shift-stk.out"
+QJS_AOT_PROFILE_OUT="$W/ps.qjsprof" "$W/run-prof" "$W/shift-train.bc" > /dev/null
+"$gen" --out "$W/h.c" --layout-header "$W/h-l.h" --profile "$W/ps.qjsprof" \
+  --min-calls 100 --min-loop-iters 100 "$W/shift-train.bc" > "$W/gen-h.log" 2>&1
+grep -q "!= rk_s_" "$W/h.c" || { echo "FAIL: no region tests a receiver's class shape around the call"; exit 1; }
+clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/h.c" -o "$W/h.o"
+clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-shift" "$W/run.c" "$W/aot.o" "$W/h.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
+"$W/run-shift" "$W/shift-reg.bc" > "$W/shift-aot.out" 2>&1 || true
+if ! cmp -s "$W/shift-stk.out" "$W/shift-aot.out"; then
+  echo "FAIL shift: got '$(head -3 "$W/shift-aot.out")', want '$(cat "$W/shift-stk.out")'"
+  exit 1
+fi
+echo "ok   moved slots ($(cat "$W/shift-aot.out"))"
 echo "PASS private-region-test"
