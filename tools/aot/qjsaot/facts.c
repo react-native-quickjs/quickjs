@@ -887,6 +887,21 @@ int e_ta_class(const Q2Func *fn, const Q2Insn *in) {
   return 0;
 }
 
+/* Whether an element site saw both plain dense arrays of numbers and 32-bit integer arrays, and nothing else. */
+int e_ta_mix(const Q2Func *fn, const Q2Insn *in) {
+  int i;
+  if (in->rop != ROP_get_element && in->rop != ROP_put_element && in->rop != ROP_put_element_xfer) return 0;
+  if (fn->prof == NULL || getenv("QJS_AOT_NOTAMIX") != NULL) return 0;
+  for (i = 0; i < fn->nprof; i++) {
+    unsigned e = fn->prof[i].elem;
+    if (fn->prof[i].pc != in->pc) continue;
+    return (e & Q2_ELEM_TA) != 0 && (e & (Q2_ELEM_INT | Q2_ELEM_FLOAT)) != 0 &&
+           (e & (Q2_ELEM_HOLEY | Q2_ELEM_OBJECT | Q2_ELEM_MIXED | Q2_ELEM_BOOL)) == 0 && fn->prof[i].pk == Q2_PK_GENERIC &&
+           fn->prof[i].ta != 0 && (fn->prof[i].ta & ~((1u << 5) | (1u << 6))) == 0;
+  }
+  return 0;
+}
+
 /* The packed storage kind an element site was seen with, as a group code: E_GRP_PK_I32 or
    E_GRP_PK_F64 when the site saw exactly one packed kind and no hole, object, mixed or typed-array
    element, else 0 (today's code). The profile's `pk=` records the kind of the array the site
@@ -928,6 +943,7 @@ static int elem_region_ok(const Q2Func *fn, const Q2Insn *in) {
       if (packed == (Q2_PK_I32 | Q2_PK_F64)) return 0;
     }
     /* A typed array of one class: reads and stores are numbers by construction. */
+    if (e_ta_mix(fn, in)) return 1;
     if ((fn->prof[i].elem & Q2_ELEM_TA) != 0)
       return e_ta_class(fn, in) != 0 && (fn->prof[i].elem & (Q2_ELEM_HOLEY | Q2_ELEM_OBJECT | Q2_ELEM_MIXED)) == 0;
     /* No miss and no typed array was seen. A read may yield any element (a number or an
@@ -1181,6 +1197,7 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
       if (cls == 0) {
         int pk = 0;
         if (e_pk_grp(fn, in, &pk) != 0) cls = 100 + pk;
+        else if (e_ta_mix(fn, in)) cls = -E_GRP_MIX32;
       }
       if (fs_has_shape(s, E_ARRV(rv), cls)) {
         f->arrskip[insn] = 1;
@@ -1198,7 +1215,7 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
         }
       }
       f->arr_used[rv] = 1;
-      if (cls >= 101) f->arr_pk[rv] = 1;   /* a packed region: it has its own storage locals */
+      if (cls == 101 || cls == 102) f->arr_pk[rv] = 1;   /* a packed region: it has its own storage locals */
     }
   }
 
@@ -1406,7 +1423,7 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
     apply_store_kills(s, &st);
     /* A store into a typed array converts the value (wraps, clamps, rounds to a float): the element
        does not hold the stored value, so the location is not made current by it. */
-    if (!(st.kind == E_K_ELEM && e_ta_class(fn, in)) && fs_set_avail(s, &st.key, st.val) < 0) return -1;
+    if (!(st.kind == E_K_ELEM && (e_ta_class(fn, in) || e_ta_mix(fn, in))) && fs_set_avail(s, &st.key, st.val) < 0) return -1;
   }
 
   /* 5. A safepoint loses every shape and every location, except
@@ -1662,6 +1679,7 @@ static int plan_hoists(const Q2Func *fn, EFacts *out, int grouped_exit) {
              kinds, so reaching here with a packed site means exactly one kind. */
           agrp = e_ta_class(fn, in) ? -100 - e_ta_class(fn, in) : -2;
           if (e_pk_grp(fn, in, NULL) != 0) agrp = e_pk_grp(fn, in, NULL);
+          else if (e_ta_mix(fn, in)) agrp = E_GRP_MIX32;
           for (q = 0; q < out->nhoist; q++)
             if (out->hoist_hdr[q] == h && out->hoist_val[q] == (int)v && out->hoist_grp[q] == agrp) dup = 1;
           if (dup) continue;
@@ -2116,6 +2134,8 @@ int e_facts_run(const Q2Func *fn, EFacts *out, int grouped_exit) {
             if (fs_add_shape(&cur, E_ARRV(out->hoist_val[k]), 0) < 0) goto done;
           } else if (out->hoist_grp[k] <= -101 && out->hoist_grp[k] >= -112) {
             if (fs_add_shape(&cur, E_ARRV(out->hoist_val[k]), -100 - out->hoist_grp[k]) < 0) goto done;
+          } else if (out->hoist_grp[k] == E_GRP_MIX32) {
+            if (fs_add_shape(&cur, E_ARRV(out->hoist_val[k]), -E_GRP_MIX32) < 0) goto done;
           } else if (out->hoist_grp[k] == E_GRP_PK_I32 || out->hoist_grp[k] == E_GRP_PK_F64) {
             /* a packed region: the same fact the dense entry seeds, with the kind's class code
                (100 + kind), so a later access in the loop finds the region and skips its entry */

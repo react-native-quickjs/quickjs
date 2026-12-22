@@ -254,6 +254,9 @@ int e_ta_class(const Q2Func *fn, const Q2Insn *in);
 /* The packed storage kind of an element site (1 int32, 2 float64) and the group code a packed
    region uses for it, or 0 when the site is not a packed one. */
 #define E_GRP_PK_I32 (-121)
+/* A region over a receiver that is a dense array on some entries and an Int32Array or Uint32Array on others: `am<root>` says which. */
+#define E_GRP_MIX32 (-120)
+int e_ta_mix(const Q2Func *fn, const Q2Insn *in);
 #define E_GRP_PK_F64 (-122)
 int e_pk_grp(const Q2Func *fn, const Q2Insn *in, int *kindp);
 int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs, int *nwebs, Q2Rewrite **rw, int *nrw);

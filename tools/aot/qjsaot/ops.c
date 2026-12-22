@@ -3582,7 +3582,7 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
         const Q2Insn *in = &fn->insns[idx];
         Q2ValueId y, root, yp = Q2_NO_VALUE;
         if (!fa->elemreg[idx] || in->nuse < 2) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 18\n", fn->g->name, li); continue; }
-        if (e_ta_class(fn, in)) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 19\n", fn->g->name, li); continue; }
+        if (e_ta_class(fn, in) || e_ta_mix(fn, in)) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 19\n", fn->g->name, li); continue; }
         pk = e_pk_grp(fn, in, NULL) != 0;
         y = in->use[1];
         root = in->use[0];
@@ -6310,7 +6310,7 @@ static void e_emit_arm(
         }
         if (g_e_types != NULL && rv < (Q2ValueId)g_e_types->nvalues &&
             g_e_types->lb[rv] == E_LB_TAG &&
-            (g_e_facts->hoist_grp[q] == -2 || (g_e_facts->hoist_grp[q] <= -101 && g_e_facts->hoist_grp[q] >= -112) ||
+            (g_e_facts->hoist_grp[q] == -2 || g_e_facts->hoist_grp[q] == E_GRP_MIX32 || (g_e_facts->hoist_grp[q] <= -101 && g_e_facts->hoist_grp[q] >= -112) ||
              g_e_facts->hoist_grp[q] == E_GRP_PK_I32 || g_e_facts->hoist_grp[q] == E_GRP_PK_F64)) {
           char fl[32];
           snprintf(fl, sizeof(fl), "E_GOTO(vx, %d)", hb->start_pc);
@@ -15603,9 +15603,28 @@ static void e_arr_region_start_pk(FILE *f, Q2ValueId av, Q2ValueId root, const c
       (unsigned)av, fail, (unsigned)av, kind, fail, (unsigned)root, (unsigned)root);
 }
 
+/* The entry of a region over a dense array or a 32-bit integer array: the storage and the count are in the same place in both, and
+   `am<root>` is 0 for an array of values, 1 for int32 words and 2 for uint32 words. */
+static void e_arr_region_start_mix(FILE *f, Q2ValueId av, Q2ValueId root, const char *fail) {
+  fprintf(
+      f,
+      "      if (__builtin_expect(Q2_FORCE_MISS || JS_VALUE_GET_TAG(v%u) != JS_TAG_OBJECT, 0)) %s;\n"
+      "      { const unsigned char *_ap = (const unsigned char *)JS_VALUE_GET_PTR(v%u);\n"
+      "        const unsigned _ac = *(const uint16_t *)(_ap + QJS_AOT_OFF_JSOBJECT_CLASS_ID);\n"
+      "        if (_ac == QJS_AOT_CLASS_ARRAY) { if (__builtin_expect(QJS_AOT_ARR_ODD(_ap), 0)) %s; am%u = 0; }\n"
+      "        else if (_ac == QJS_AOT_CLASS_INT32_ARRAY) am%u = 1;\n"
+      "        else if (_ac == QJS_AOT_CLASS_UINT32_ARRAY) am%u = 2;\n"
+      "        else %s;\n"
+      "        ap%u = *(JSValue *const *)(_ap + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES);\n"
+      "        an%u = *(const uint32_t *)(_ap + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); }\n",
+      (unsigned)av, fail, (unsigned)av, fail, (unsigned)root, (unsigned)root, (unsigned)root, fail, (unsigned)root, (unsigned)root);
+}
+
 static void e_arr_region_start_grp(FILE *f, Q2ValueId av, Q2ValueId root, const char *fail, int grp) {
   if (grp <= -101 && grp >= -112)
     e_arr_region_start_cls(f, av, root, fail, -100 - grp);
+  else if (grp == E_GRP_MIX32)
+    e_arr_region_start_mix(f, av, root, fail);
   else if (grp == E_GRP_PK_I32)
     e_arr_region_start_pk(f, av, root, fail, 1);
   else if (grp == E_GRP_PK_F64)
@@ -15916,7 +15935,7 @@ static int e_find_arr_last(const Q2Func *fn, const Q2Insn *in, const ETypes *t,
   if (g_e_facts == NULL || !g_e_facts->elemreg[eidx] ||
       ein->nuse < 2 || ein->ndef < 1 || ein->use[0] != rv || ein->use[1] != kv)
     return 0;
-  if (e_ta_class(fn, ein)) return 0;
+  if (e_ta_class(fn, ein) || e_ta_mix(fn, ein)) return 0;
   {
     int pk = 0;
     if (e_pk_grp(fn, ein, &pk) != 0) return 0;
@@ -15934,7 +15953,7 @@ static int e_find_arr_last(const Q2Func *fn, const Q2Insn *in, const ETypes *t,
 static int emit_elem_region_read(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
   Q2ValueId dv = in->def[0], av = in->use[0], kv = in->use[1], root;
-  int dreg, idx = e_insn_idx(fn, in);
+  int dreg, idx = e_insn_idx(fn, in), mix = e_ta_mix(fn, in);
   char fail[32];
   if (e_ta_class(fn, in)) return emit_ta_region_read(f, fn, in, t, cur, e_ta_class(fn, in));
   {
@@ -15955,7 +15974,9 @@ static int emit_elem_region_read(
   e_group_exit_stub(f, in, cur, av);
   e_sweep_guard(f, "vx", in->pc);
   fprintf(f, "    {\n");
-  if (!g_e_facts->arrskip[idx]) {
+  if (!g_e_facts->arrskip[idx] && mix) {
+    e_arr_region_start_mix(f, av, root, fail);
+  } else if (!g_e_facts->arrskip[idx]) {
     g_e_region_ro = !e_root_elem_stores(fn, root) && getenv("QJS_AOT_REGION_HOLECHK") == NULL;
     e_arr_region_start(f, av, root, fail);
     g_e_region_ro = 0;
@@ -15963,7 +15984,19 @@ static int emit_elem_region_read(
   e_region_index(f, t, kv, in->pc);
   if (!g_e_facts->bndskip[idx] && !e_bnd_skipped(fn, in)) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
   else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
-  fprintf(f, "      JSValue _e = ap%u[_i];\n", (unsigned)root);
+  if (mix && t->lb[dv] == E_LB_BOOL) fprintf(f, "      if (am%u) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
+  if (mix && t->lb[dv] == E_LB_I32) {
+    fprintf(f, "      if (am%u) {\n        i%u = ((const int32_t *)ap%u)[_i];\n", (unsigned)root, (unsigned)dv, (unsigned)root);
+    if (!t->mod32[dv]) fprintf(f, "        if (__builtin_expect(am%u == 2 && i%u < 0, 0)) E_GOTO(vx, %d);\n", (unsigned)root, (unsigned)dv, in->pc);
+    fprintf(f, "      } else {\n");
+  }
+  if (mix && t->lb[dv] != E_LB_I32)
+    fprintf(f,
+            "      JSValue _e = am%u == 0 ? ap%u[_i] : am%u == 2 && ((const int32_t *)ap%u)[_i] < 0 ? qjs_aot_box_num((double)((const uint32_t *)ap%u)[_i], 0)\n"
+            "                                                   : JS_MKVAL(JS_TAG_INT, ((const int32_t *)ap%u)[_i]);\n",
+            (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root);
+  else
+    fprintf(f, "      JSValue _e = ap%u[_i];\n", (unsigned)root);
   if (t->lb[dv] == E_LB_I32)
     fprintf(
         f,
@@ -15991,6 +16024,7 @@ static int emit_elem_region_read(
         "", in->pc,
         (unsigned)dv);
   }
+  if (mix && t->lb[dv] == E_LB_I32) fprintf(f, "      }\n");
   fprintf(f, "    }\n");
   if (e_arrlast_has(fn, idx))
     fprintf(f, "    s_la_%d: (void)0;\n", idx);
@@ -16073,7 +16107,7 @@ static int emit_pk_region_write(
 static int emit_elem_region_write(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
   Q2ValueId av = in->use[0], kv = in->use[1], vv = in->use[2], root;
-  int idx = e_insn_idx(fn, in);
+  int idx = e_insn_idx(fn, in), mix = e_ta_mix(fn, in);
   char fail[32], vb[48];
   if (e_ta_class(fn, in)) return emit_ta_region_write(f, fn, in, t, cur, e_ta_class(fn, in));
   {
@@ -16100,10 +16134,15 @@ static int emit_elem_region_write(
   e_group_exit_stub(f, in, cur, av);
   e_sweep_guard(f, "vx", in->pc);
   fprintf(f, "    {\n");
-  if (!g_e_facts->arrskip[idx]) e_arr_region_start(f, av, root, fail);
+  if (!g_e_facts->arrskip[idx] && mix) e_arr_region_start_mix(f, av, root, fail);
+  else if (!g_e_facts->arrskip[idx]) e_arr_region_start(f, av, root, fail);
   e_region_index(f, t, kv, in->pc);
   if (!g_e_facts->bndskip[idx] && !e_bnd_skipped(fn, in)) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
   else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
+  /* the engine's own store of a number into an integer array: it refuses an immutable buffer */
+  if (mix)
+    fprintf(f, "      if (am%u) { if (__builtin_expect(!qjs_aot_typed_put(v%u, _i, %s), 0)) E_GOTO(vx, %d); }\n      else {\n", (unsigned)root, (unsigned)av, vb,
+            in->pc);
   fprintf(f, "      JSValue *_s = &ap%u[_i];\n", (unsigned)root);
   /* The slot being overwritten is known to hold a number or boolean when an earlier load or store of this very element in the region put one there. */
   {
@@ -16115,7 +16154,7 @@ static int emit_elem_region_write(
   fprintf(f, "      { JSValue _nv = %s;\n", vb);
   if (t->lb[vv] == E_LB_TAG)
     fprintf(f, "        if (__builtin_expect(JS_VALUE_GET_TAG(_nv) < 0, 0)) E_GOTO(vx, %d);\n", in->pc);
-  fprintf(f, "        *_s = _nv; }\n    }\n");
+  fprintf(f, "        *_s = _nv; }\n%s    }\n", mix ? "      }\n" : "");
   e_inl_store_mark(f);
   if (t->lb[kv] == E_LB_I32) e_idx_mark(kv);
   g_e_miss_exit_seen = 1;
@@ -22387,6 +22426,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
     int nv = fn->nvalues;
     int any = 0;
     uint8_t *mu = getenv("QJS_AOT_INIT_LOCALS") != NULL ? NULL : e_maybe_undef(fn, osr_blk, osr_n);
+    int any_mix = 0;
+    for (k = 0; k < fn->ninsns && !any_mix; k++) any_mix = e_ta_mix(fn, &fn->insns[k]);
     e_vrs_compute(fn, &types, osr_n);
     for (k = 0; k < nv; k++) {
       if (g_steal_src != NULL && k < g_steal_nv && g_steal_src[k]) fprintf(f, "    int own%u = 0;\n", (unsigned)k);
@@ -22395,6 +22436,8 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
          the `b79`/`v79` class of bug. */
       if (g_e_facts != NULL && k < g_e_facts->narr_vals && g_e_facts->arr_used[k])
         fprintf(f, "    JSValue *ap%u = NULL; uint32_t an%u = 0;\n", (unsigned)k, (unsigned)k);
+      if (g_e_facts != NULL && k < g_e_facts->narr_vals && g_e_facts->arr_used[k] && any_mix)
+        fprintf(f, "    unsigned am%u = 0; (void)am%u;\n", (unsigned)k, (unsigned)k);
       if (g_e_facts != NULL && k < g_e_facts->narr_vals && g_e_facts->arr_pk[k])
         fprintf(f, "    void *pkp%u = NULL; uint32_t pkn%u = 0;\n", (unsigned)k, (unsigned)k);
       switch (e_rep_prefix((Q2ValueId)k)[0]) {
@@ -23286,7 +23329,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             continue;
           }
           if (rv < (Q2ValueId)types.nvalues && types.lb[rv] == E_LB_TAG &&
-              (g_e_facts->hoist_grp[o2] == -2 || (g_e_facts->hoist_grp[o2] <= -101 && g_e_facts->hoist_grp[o2] >= -112) ||
+              (g_e_facts->hoist_grp[o2] == -2 || g_e_facts->hoist_grp[o2] == E_GRP_MIX32 || (g_e_facts->hoist_grp[o2] <= -101 && g_e_facts->hoist_grp[o2] >= -112) ||
                g_e_facts->hoist_grp[o2] == E_GRP_PK_I32 || g_e_facts->hoist_grp[o2] == E_GRP_PK_F64))
             e_arr_region_start_grp(f, rv, rv, "goto osr_fail", g_e_facts->hoist_grp[o2]);
           else if (rv < (Q2ValueId)types.nvalues && types.lb[rv] == E_LB_TAG)
