@@ -221,6 +221,7 @@ typedef struct RCtx {
   char ownres[256][24];   /* TRUST: the names of call results every path of whose call put in the owned list (held to the region's end) */
   int nownres;
   int t3used, t3maxv, t3maxc, max_ifr;   /* some stub calls the tier-3 builder: emit it and shared exit arrays */
+  struct { int inst, insn; char nm[24]; } *hseen; int nhseen, hseencap;   /* the values an out-of-line call that always runs has put in the owned list, with the call (rg_hold_stands) */
   RStr ools;              /* TRUST: the frame states the out-of-line calls hold (their values must be set where their instances begin) */
   int nsc; int sc_site[96]; char sc_text[96][48]; char sc_dg[96][33];   /* TRUST: the constructor path (`NS.P`) of an allocation site whose constructor is not a global, from the construct that makes it */
   RCls cls[RG_MAXCL];     /* TRUST: the class table */
@@ -3517,7 +3518,101 @@ static int rg_root_held(RCtx *c, const char *cv) {
   g_rv_made = g_rv_over = 0;
   return rg_root_value(c, cv, seen, &nseen) && (!(g_rv_made && g_rv_over) || getenv("QJS_AOT_REGION_NOOVER") != NULL);
 }
-static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
+/* Whether the natural loop of header h holds block b; -1 when a back edge to h leaves a block h does not dominate. */
+static int rg_loop_has(RInst *I, int h, int b) {
+  const Q2Func *fn = &I->q;
+  uint8_t *in = calloc((size_t)fn->nblocks, 1);
+  int *st = malloc(sizeof(int) * (size_t)(fn->nblocks + 1)), n = 0, k, r;
+  if (in == NULL || st == NULL) abort();
+  in[h] = 1;
+  for (k = 0; k < fn->blocks[h].npreds; k++) {
+    int p = fn->blocks[h].preds[k];
+    if (p < 0 || p >= fn->nblocks || fn->rpo_pos[p] < 0 || fn->rpo_pos[p] < fn->rpo_pos[h]) continue;
+    if (!rg_dominates(I, h, p)) { free(in); free(st); return -1; }
+    if (!in[p]) { in[p] = 1; st[n++] = p; }
+  }
+  while (n > 0) {
+    int x = st[--n];
+    for (k = 0; k < fn->blocks[x].npreds; k++) {
+      int p = fn->blocks[x].preds[k];
+      if (p >= 0 && p < fn->nblocks && fn->rpo_pos[p] >= 0 && !in[p]) { in[p] = 1; st[n++] = p; }
+    }
+  }
+  r = in[b];
+  free(in); free(st);
+  return r;
+}
+static int rg_insn_block(const Q2Func *fn, int insn) {
+  int b;
+  for (b = 0; b < fn->nblocks; b++) if (insn >= fn->blocks[b].first_insn && insn < fn->blocks[b].first_insn + fn->blocks[b].ninsns) return b;
+  return -1;
+}
+/* Whether no back edge reaches h: rg_loop_has then answers for h alone. */
+static int rg_loop_only(const RInst *I, int h) {
+  int k;
+  for (k = 0; k < I->q.blocks[h].npreds; k++) { int p = I->q.blocks[h].preds[k]; if (p >= 0 && p < I->q.nblocks && I->q.rpo_pos[p] >= I->q.rpo_pos[h]) return 0; }
+  return 1;
+}
+/* The name a register move copied `nm` from, through every move: the same object, whose definition dominates the move. */
+static void rg_hold_name(RCtx *c, const char *nm, char *out, size_t cap) {
+  int n, k;
+  unsigned v;
+  snprintf(out, cap, "%s", nm);
+  if (sscanf(nm, "r%d_v%u", &n, &v) != 2 || n < 0 || n >= c->nin_total || c->in[n] == NULL) return;
+  for (k = 0; k < 16; k++) {
+    const Q2Func *q = &c->in[n]->q;
+    const Q2Insn *d;
+    if ((int)v >= q->nvalues || q->values[v].insn < 0 || q->values[v].insn >= q->ninsns) break;
+    d = &q->insns[q->values[v].insn];
+    if ((d->rop != ROP_move && d->rop != ROP_move_s && d->rop != ROP_move_xfer) || d->nuse < 1 || (int32_t)d->use[0] < 0) break;
+    v = (unsigned)d->use[0];
+  }
+  snprintf(out, cap, "%sv%u", c->in[n]->pfx, v);
+}
+/* Whether the owned list still holds `nm` at the call at instruction `at` of instance ii, from an earlier call whose hold always runs before this one. The earlier call's block
+   dominates this one (seen in the instance the earlier call is in), so the name has not been set again since: its definition dominates both. The list shrinks at a back edge only,
+   by what the loop added, so no loop may hold the earlier call and not this one. */
+static int rg_hold_stands(RCtx *c, int ii, int at, const char *nm0) {
+  int e;
+  char nm[40];
+  rg_hold_name(c, nm0, nm, sizeof(nm));
+  if (getenv("QJS_AOT_REGION_NOHOLDONCE") != NULL) return 0;
+  for (e = 0; e < c->nhseen; e++) {
+    RInst *A;
+    int a = ii, prev = -1, here, b1, b2, h;
+    if (strcmp(c->hseen[e].nm, nm) != 0) continue;
+    while (a >= 0 && a != c->hseen[e].inst) { prev = a; a = c->in[a]->par; }
+    if (a < 0) continue;
+    A = c->in[a];
+    here = prev < 0 ? at : rg_insn_at(&A->q, c->in[prev]->par_call_pc);
+    if (here < 0 || A->q.rpo_pos == NULL) continue;
+    b1 = rg_insn_block(&A->q, c->hseen[e].insn); b2 = rg_insn_block(&A->q, here);
+    if (b1 < 0 || b2 < 0 || (b1 == b2 ? c->hseen[e].insn > here || (c->hseen[e].insn == here && prev >= 0) : !rg_dominates(A, b1, b2))) continue;
+    for (h = 0; h < A->q.nblocks; h++) {
+      if (A->q.blocks[h].resume) break;
+      if (A->q.rpo_pos[h] < 0) continue;
+      if (rg_loop_has(A, h, b1) != 0 && !rg_loop_only(A, h) && rg_loop_has(A, h, b2) != 1) break;
+    }
+    if (h == A->q.nblocks) return 1;
+  }
+  return 0;
+}
+static void rg_hold_note(RCtx *c, int ii, int at, const char *nm0) {
+  int n;
+  unsigned v;
+  char nm[40];
+  rg_hold_name(c, nm0, nm, sizeof(nm));
+  if (sscanf(nm, "r%d_v%u", &n, &v) != 2 || strlen(nm) >= sizeof(c->hseen[0].nm)) return;
+  if (c->nhseen == c->hseencap) {
+    c->hseencap = c->hseencap ? c->hseencap * 2 : 32;
+    c->hseen = realloc(c->hseen, sizeof(*c->hseen) * (size_t)c->hseencap);
+    if (c->hseen == NULL) abort();
+  }
+  c->hseen[c->nhseen].inst = ii; c->hseen[c->nhseen].insn = at;
+  snprintf(c->hseen[c->nhseen++].nm, sizeof(c->hseen[0].nm), "%s", nm);
+}
+/* `always`: the code written here runs whenever the call's instruction does. */
+static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, int always, FILE *o) {
   RStr live = {0};
   RInst *I = c->in[ii];
   int at = (int)(call - I->q.insns), prev = -1, a2, reg;
@@ -3532,6 +3627,8 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
       if (sscanf(A->cur[reg], "%11[^v]v%u", px_, &vn_) == 2 && strcmp(px_, A->pfx) == 0 && ((kidx >= 0 && !rg_live_after(&A->q, kidx, (Q2ValueId)vn_, reg)) || rg_val_is_nonref(&A->q, (int)vn_))) continue;
       if (rg_held_name(c, A->cur[reg], 0)) continue;   /* a reference the call cannot drop: the root's frame, the region's own construct or owned call result, an inlined result of those */
       if (getenv("QJS_AOT_REGION_NOROOTVALUE") == NULL && rg_root_held(c, A->cur[reg])) continue;
+      if (c->emit && rg_hold_stands(c, ii, at, A->cur[reg])) continue;
+      if (c->emit && always) rg_hold_note(c, ii, at, A->cur[reg]);
       if (getenv("QJS_AOT_REGION_OWNSTAT") != NULL && c->emit) {
         { int seen_[1024], nseen_ = 0; g_rvwhy = 1; fprintf(stderr, "HOLDWHY %s %d %s:", c->hex, call->pc, A->cur[reg]); (void)rg_root_value(c, A->cur[reg], seen_, &nseen_); fprintf(stderr, "\n"); g_rvwhy = 0; }
         /* a temporary per-site counter: the generator names the site, the unit counts its executions and prints them at exit */
@@ -3557,6 +3654,8 @@ static void rg_ool_live(RCtx *c, int ii, const Q2Insn *call, FILE *o) {
       snprintf(nm, sizeof(nm), "%sv%d", I->pfx, v);
       snprintf(line, sizeof(line), "        rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, %s);\n", nm);
       if (rg_held_name(c, nm, 0) || rg_root_held(c, nm) || (live.p != NULL && strstr(live.p, line) != NULL)) continue;
+      if (c->emit && rg_hold_stands(c, ii, at, nm)) continue;
+      if (c->emit && always) rg_hold_note(c, ii, at, nm);
       rs_add(&live, "%s", line);
     }
   }
@@ -4406,7 +4505,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
               fprintf(o, "#if !defined(Q2_NATIVE_%s) || !defined(RG_LENT_%s) || (RG_LENT_%s & %uu) != %uu\n#error \"a stack object is lent to a function that does not take it\"\n#endif\n", hx_, hx_, hx_, lneed, lneed);
               if (lpre.p) fputs(lpre.p, o);
             }
-            rg_ool_live(c, ii, call, o);
+            rg_ool_live(c, ii, call, nt == 1, o);
             rg_emit_cap(c, ii, call->pc, o);
             {
               int q_;
@@ -9640,7 +9739,7 @@ done:
   free(c->cen); free(c->effcnt);
   free(c->in);
   free(c->xit);
-  free(c->ools.p); free(c->hoist.p); free(c->orig);
+  free(c->ools.p); free(c->hseen); free(c->hoist.p); free(c->orig);
   free(c->invn);
   g_rgc = NULL;
   rg_ctx_free(c);

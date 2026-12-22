@@ -156,7 +156,7 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
       fprintf(o, "              (%sq2_is_intr(fm_, %s, 0)) && q2_intr_str(ctx, %s, fl_, q2_numv(av_[0]), &o_)) { %s = o_; goto nd_%d_%d; } }\n", rg_nat_kn() ? "nk_ == 1 || " : "", fast, fast, resvar, ii, call->pc);
     }
     if (rg_nat_kn()) fprintf(o, "        if (nk_ != 4) {\n");
-    rg_ool_live(c, ii, call, o);
+    rg_ool_live(c, ii, call, 0, o);
     if (rg_nat_kn()) fprintf(o, "        }\n");
     rg_emit_cap(c, ii, call->pc, o);
     if (rg_nat_kn()) fprintf(o, "        { static JSValue nc_; static int nh_; JSValue r_; if (nk_ == 2) { if (!nh_) { nh_ = 1; nc_ = JS_GetProperty(ctx, %s, nat_%d); } r_ = JS_Call(ctx, nc_, %s, %d, av_); } else r_ = JS_Invoke(ctx, %s, nat_%d, %d, av_);\n", rv, call->pc, rv, call->win_n, rv, call->pc, call->win_n);
@@ -213,7 +213,7 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
        need no reference and no engine call is made; anything else takes the engine read */
     fprintf(o, "        { static Q2NC nc_%d[Q2_NC_N]; JSValue r_;\n", in->pc);
     fprintf(o, "        if (__builtin_expect(q2_nc_read(%s, nat_%d, nc_%d, &r_), 1)) q2_dup_p(r_);\n        else {\n", rv, in->pc, in->pc);
-    rg_ool_live(c, ii, in, o);
+    rg_ool_live(c, ii, in, 0, o);
     rg_emit_cap(c, ii, in->pc, o);
     fprintf(o, "          r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
     rg_emit_uncap(c, ii, o);
@@ -256,7 +256,7 @@ static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn
       fprintf(o, "        if (__builtin_expect(!qjs_aot_global_get(ctx, (uint32_t)nat_%d, &cv_) || !JS_IsConstructor(ctx, cv_), 0)) goto %s;\n", in->pc, xl);
     }
     if (rg_nat_kn()) { rg_nat_kn_decl(o); fprintf(o, "        if (nk_ != 4) {\n"); }
-    rg_ool_live(c, ii, in, o);
+    rg_ool_live(c, ii, in, 0, o);
     if (rg_nat_kn()) fprintf(o, "        }\n");
     rg_emit_cap(c, ii, in->pc, o);
     fprintf(o, "        cv_ = JS_DupValue(ctx, cv_);\n");

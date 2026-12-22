@@ -276,7 +276,7 @@ static int rg_arrcb(RCtx *c, int ii, const Q2Insn *call, int exit_pc, char (*roo
     int reg;
     rg_note_park(c, ii);
     fprintf(o, "      { JSValue fn_, r_;\n");
-    rg_ool_live(c, ii, call, o);
+    rg_ool_live(c, ii, call, 0, o);
     rg_emit_cap(c, ii, call->pc, o);
     fprintf(o, "        if (__builtin_expect(qjs_aot_make_closure(ctx, f, %du, &fn_) < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n", P.cpool);
     if (P.reduce) fprintf(o, "        r_ = qjs_aot_array_reduce_resume(ctx, JS_DupValue(ctx, %s), fn_, %d, JS_DupValue(ctx, cbr_%d), cbk_%d, cbl_%d);\n", arr_, P.special, bi, bi, bi);

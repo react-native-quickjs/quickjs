@@ -143,7 +143,7 @@
             /* the callee runs here and its effects are taken: a later guard resumes after the call, never at the stretch start before it,
                which would run the callee again */
             if (getenv("QJS_AOT_REGION_NOCALLEFF") == NULL) rg_mark_eff(c, ii);
-            rg_ool_live(c, ii, in, o);
+            rg_ool_live(c, ii, in, 1, o);
             rg_emit_cap(c, ii, in->pc, o);
             if (phx_[0]) {
               char csln_[48] = "";
