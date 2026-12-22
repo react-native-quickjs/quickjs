@@ -5873,6 +5873,14 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             break;
           }
           nt1 = qjs_aot_bundle_targets(I->g, in->pc, tg1, 2);
+          if (nt1 != 1 && K->varcell && getenv("QJS_AOT_REGION_NOPROFCTOR") == NULL) {
+            /* the analysis does not resolve the cell: the one function the profile saw constructed here. The learner takes the cell's value only when it is a function of
+               that digest, and every construct compares the cell with the function learned */
+            char pc_[4][33];
+            int pk_[4], pn_ = 0;
+            unsigned long long ph_[4];
+            if (qjs_aot_prof_callees(I->g->digest, in->next, &pn_, pc_, pk_, ph_) && pn_ == 1 && pk_[0] == 1 && qjs_aot_unit_has(pc_[0]) && (tg1[0] = qjs_aot_unit_func(pc_[0])) != NULL) nt1 = 1;
+          }
           if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: construct pc %d path %d targets %d\n", in->pc, K->npath, nt1);
           if (nt1 == 1 && rg_noinl(tg1[0])) nt1 = 0;
           if (nt1 == 1 && rg_cut_has(rg_fncut_key(tg1[0])) && getenv("QJS_AOT_REGION_NOCTORCUT") == NULL) nt1 = 0;   /* a constructor whose expansion refused the region runs out of line */
