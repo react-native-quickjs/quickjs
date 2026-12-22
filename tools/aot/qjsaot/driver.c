@@ -7375,17 +7375,18 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  return 1;\n"
         "}\n\n"
         /* A store at index == count into a fast, extensible array of the context's initial array
-           shape, with a standard array prototype, when `length` already covers the new element and
-           the storage has room: the engine's own fast case of an append, without the length update
-           or the growth (those, and every other case, take the engine's path). The value carries no
-           reference. */
+           shape, with a standard array prototype: the engine's own fast case of an append. `length` is
+           writable in that shape and is raised when it does not cover the new element. An array whose
+           length is its count and whose storage is full grows as a push grows it; every other case
+           takes the engine's path. The value carries no reference. */
+        "static __attribute__((noinline)) int q2_elem_append_grow(JSContext *ctx, JSValue arr, JSValue v);\n"
         "static inline __attribute__((always_inline)) int q2_elem_append(JSContext *ctx, JSValue arr, JSValue k, "
         "JSValue v)\n"
         "{\n"
         "  unsigned char *p;\n"
         "  const unsigned char *c = (const unsigned char *)ctx;\n"
         "  uint32_t i, count;\n"
-        "  const JSValue *lenp;\n"
+        "  JSValue *lenp;\n"
         "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT) return 0;\n"
         "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT || JS_VALUE_GET_TAG(v) < 0) return 0;\n"
         "  p = (unsigned char *)JS_VALUE_GET_PTR(arr);\n"
@@ -7399,9 +7400,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      *(const void *const *)(c + QJS_AOT_OFF_CTX_ARRAY_SHAPE))\n"
         "    return 0;\n"
         "  if (!(c[QJS_AOT_OFF_CTX_STD_ARRAY_PROTO_BYTE] & QJS_AOT_CTX_STD_ARRAY_PROTO_MASK)) return 0;\n"
-        "  lenp = (const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
-        "                           QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
-        "  if (JS_VALUE_GET_TAG(*lenp) != JS_TAG_INT || (uint32_t)JS_VALUE_GET_INT(*lenp) <= count) return 0;\n"
+        "  lenp = (JSValue *)(*(unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) +\n"
+        "                     QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  if (JS_VALUE_GET_TAG(*lenp) != JS_TAG_INT || count >= (uint32_t)INT32_MAX) return 0;\n"
         "#if QJS_AOT_PACKED_ARRAYS\n"
         "  if (p[QJS_AOT_OFF_JSOBJECT_ARR_KIND]) {\n"
         "    unsigned kind = p[QJS_AOT_OFF_JSOBJECT_ARR_KIND], tag = (unsigned)JS_VALUE_GET_TAG(v);\n"
@@ -7422,12 +7423,14 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      ((double *)*(void *const *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[count] =\n"
         "          JS_VALUE_GET_FLOAT64(v);\n"
         "    *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n"
+        "    if ((uint32_t)JS_VALUE_GET_INT(*lenp) <= count) *lenp = JS_MKVAL(JS_TAG_INT, (int32_t)(count + 1));\n"
         "    return 1;\n"
         "  }\n"
         "#endif\n"
-        "  if (count + 1 > *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_SIZE)) return 0;\n"
+        "  if (count + 1 > *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_SIZE)) return q2_elem_append_grow(ctx, arr, v);\n"
         "  (*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[count] = v;\n"
         "  *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n"
+        "  if ((uint32_t)JS_VALUE_GET_INT(*lenp) <= count) *lenp = JS_MKVAL(JS_TAG_INT, (int32_t)(count + 1));\n"
         "  return 1;\n"
         "}\n\n"
         /* The step of a for-of over a dense array that reads its elements from an Array Iterator
