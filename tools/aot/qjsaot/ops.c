@@ -16741,6 +16741,16 @@ static int emit_group_write(
       fprintf(f, "      JSValue _xv = %s;\n", boxed);
       if (!g_e_fl && !g_e_inl)
         fprintf(f, "      if (__builtin_expect(Q2_FORCE_MISS || !(q2_put_add(ctx, pic, holders, q2_ns, %s, %d, _xv) || qjs_aot_put_add(ctx, f, %s, _xv, %d) > 0), 0)) E_GOTO(vx, %d);\n", recv, site, recv, site, in->pc);
+      else if (in->own == 0 && in->narg > 1 && in->arg[1].kind == 'a' && in->arg[1].off >= 0 && getenv("QJS_AOT_NOINLADDC") == NULL)
+        /* a body with no frame: an add that has to grow the property storage, or whose cell is not filled, is made through the site's own
+           transitions, as in emit_typed_put_field. Nothing it does can collect; an exception (out of memory) is returned. */
+        fprintf(f, "      if (__builtin_expect(Q2_FORCE_MISS || !q2_put_add(ctx, pic, holders, q2_ns, %s, %d, _xv), 0)) {\n"
+                   "        static uint64_t _pa[%d];\n"
+                   "        int _ar = Q2_FORCE_MISS ? 0 : qjs_aot_put_add_cb(ctx, cb, %s, _xv, %d, qjs_aot_ld_u32(ecb + %d), _pa);\n"
+                   "        if (__builtin_expect(_ar < 0, 0)) %s\n"
+                   "        if (_ar == 0) E_GOTO(vx, %d);\n"
+                   "      }\n",
+                recv, site, 8 * 3 + 2, recv, site, in->arg[1].off, g_e_inl ? "{ *out = JS_EXCEPTION; return 1; }" : "return JS_EXCEPTION;", in->pc);
       else
         fprintf(f, "      if (__builtin_expect(Q2_FORCE_MISS || !q2_put_add(ctx, pic, holders, q2_ns, %s, %d, _xv), 0)) E_GOTO(vx, %d);\n", recv, site, in->pc);
       {
