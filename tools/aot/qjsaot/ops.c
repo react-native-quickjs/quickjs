@@ -13011,7 +13011,7 @@ static int emit_inl_guard(
         for (rj = 0; rj < fn->ninsns; rj++)
           if (fn->insns[rj].own == in->inlg && e_copy_arm_this_read(fn, &fn->insns[rj]) && (int)fn->insns[rj].arg[3].val == seen[ri]) break;
         if (rj < fn->ninsns && fn->insns[rj].rop == ROP_get_field2)
-          fprintf(f, "    static JSValue amv_%d_%d; static const void *ame_%d_%d;\n", ik, seen[ri], ik, seen[ri]);
+          fprintf(f, "    static JSValue amv_%d_%d; static const void *ame_%d_%d; static uint32_t aoff_%d_%d;\n", ik, seen[ri], ik, seen[ri], ik, seen[ri]);
         else
           fprintf(f, "    static uint32_t aoff_%d_%d;\n", ik, seen[ri]);
       }
@@ -13039,9 +13039,11 @@ static int emit_inl_guard(
         if (rd->rop == ROP_get_field2) {
           fprintf(
               f,
-              "      { JSValue mv_; if (!qjs_aot_shape_method(sh_, qjs_aot_ld_u32(icode_%d + %d), &mv_)) E_GOTO(vx, %d);\n"
-              "        amv_%d_%d = mv_; ame_%d_%d = q2_entry_of(mv_); }\n",
-              ik, rd->arg[2].off, in->pc, ik, seen[ri], ik, seen[ri]);
+              /* a method of the prototype, or a field of the object itself (`this.n++` keeps the receiver too) */
+              "      { JSValue mv_; if (qjs_aot_shape_method(sh_, qjs_aot_ld_u32(icode_%d + %d), &mv_)) {\n"
+              "        amv_%d_%d = mv_; ame_%d_%d = q2_entry_of(mv_); aoff_%d_%d = UINT32_MAX;\n"
+              "      } else if (!qjs_aot_shape_slot(sh_, qjs_aot_ld_u32(icode_%d + %d), &aoff_%d_%d)) E_GOTO(vx, %d); }\n",
+              ik, rd->arg[2].off, ik, seen[ri], ik, seen[ri], ik, seen[ri], ik, rd->arg[2].off, ik, seen[ri], in->pc);
           continue;
         }
         fprintf(
@@ -17754,9 +17756,9 @@ static int emit_typed_field_read(
       /* the entry names a method the call on it compares; a value kept untagged is no callee */
       if (e_rep_prefix(dv)[0] == 'v') {
         g_pm_flag[dv] = 1;
-        fprintf(f, "    pme%u = ame_%d_%d;\n", (unsigned)dv, in->own - 1, site);
+        fprintf(f, "    pme%u = aoff_%d_%d == UINT32_MAX ? ame_%d_%d : NULL;\n", (unsigned)dv, in->own - 1, site, in->own - 1, site);
       }
-      fprintf(f, "    { JSValue _f = amv_%d_%d;\n", in->own - 1, site);
+      fprintf(f, "    { JSValue _f = aoff_%d_%d == UINT32_MAX ? amv_%d_%d : *q2_slotp(v%u, aoff_%d_%d);\n", in->own - 1, site, in->own - 1, site, (unsigned)rv, in->own - 1, site);
     } else {
       fprintf(f, "    { JSValue _f = *q2_slotp(v%u, aoff_%d_%d);\n", (unsigned)rv, in->own - 1, site);
     }
