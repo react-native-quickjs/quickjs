@@ -5506,9 +5506,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             fprintf(o, "        if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_STRING) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)(*(const uint32_t *)JS_VALUE_GET_PTR(%sv%d) & QJS_AOT_STRING_LEN_MASK));\n"
                        "        else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_STRING_ROPE && *(const uint32_t *)JS_VALUE_GET_PTR(%sv%d) <= 0x7fffffffu) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)JS_VALUE_GET_PTR(%sv%d));\n        else\n",
                     I->pfx, u0, I->pfx, dv, I->pfx, u0, I->pfx, u0, I->pfx, u0, I->pfx, dv, I->pfx, u0);
-            fprintf(o, "        { if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%sv%d) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) goto %s;\n"
-                       "          %sv%d = *q2_slotp(%sv%d, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s; }\n",
-                    I->pfx, u0, I->pfx, u0, xl, I->pfx, dv, I->pfx, u0, I->pfx, dv, xl);
+            fprintf(o, "        { if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_OBJECT || *(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(%sv%d) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY, 0)) {\n"
+                       "            static uint32_t lsi_; int32_t ln_; if (!q2_plain_length(ctx, %sv%d, &lsi_, &ln_)) goto %s; %sv%d = JS_MKVAL(JS_TAG_INT, ln_); }\n"
+                       "          else { %sv%d = *q2_slotp(%sv%d, 0); if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s; } }\n",
+                    I->pfx, u0, I->pfx, u0, I->pfx, u0, xl, I->pfx, dv, I->pfx, dv, I->pfx, u0, I->pfx, dv, xl);
             break;
           }
           if (c->emit) fprintf(o, "        { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"

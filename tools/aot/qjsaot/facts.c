@@ -269,6 +269,17 @@ static int kp_field_atom(void *arg, const EKey *k) {
   return k->kind == E_K_FIELD && k->b == *(const int64_t *)arg;
 }
 
+/* An object's `length` is read by get_length and stored by the field ops: a store to a field of that name on any receiver may be to the same object. */
+static int kp_len(void *arg, const EKey *k) {
+  (void)arg;
+  return k->kind == E_K_ELEM && k->b == E_ELEM_LEN;
+}
+int qjs_aot_bundle_atom_name(uint32_t atom, char *out, size_t cap);
+static int fc_len_atom(int64_t atom) {
+  char nm[16];
+  return atom > 0 && qjs_aot_bundle_atom_name((uint32_t)atom, nm, sizeof(nm)) && strcmp(nm, "length") == 0;
+}
+
 static int kp_elem(void *arg, const EKey *k) {
   (void)arg;
   return k->kind == E_K_ELEM;
@@ -831,6 +842,7 @@ static void apply_store_kills(FactSet *s, const Access *stp) {
          the same object, so it kills them all. */
       int64_t atom = st.key.b;
       fs_kill(s, kp_field_atom, &atom);
+      if (fc_len_atom(atom)) fs_kill(s, kp_len, NULL);
       break;
     }
     case E_K_ELEM: {
@@ -1882,6 +1894,7 @@ static int plan_invariants(const Q2Func *fn, EFacts *out) {
         } else if (in->rop == ROP_get_length && in->nuse == 1 && in->ndef == 1) {
           cls = 2;
           ok = HV_INV(in->use[0]);
+          { int j; for (j = 0; ok && j < nk; j++) if (fc_len_atom(katom[j])) ok = 0; }
         } else if (in->rop == ROP_get_global && in->ndef == 1 && !gstore) {
           cls = 2;
         } else if (e_roles[in->rop] != NULL && e_roles[in->rop]->mem == E_MEM_FIELD && insn_kind(in) == E_SK_FIELD &&

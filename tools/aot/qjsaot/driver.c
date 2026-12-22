@@ -7953,6 +7953,38 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  return *(void *const **)((unsigned char *)q2_b(f) +\n"
         "                           QJS_AOT_OFF_FNBC_REGVM_PIC_HOLDER);\n"
         "}\n\n"
+        /* The `length` of a plain object that holds it as an own value: the site keeps the index the field was found at, and the shape names the
+           field at that index on every read, so nothing the site keeps can go stale. An accessor, an inherited or absent `length`, and a value that is
+           not an int are left to the caller. Runs no user code and allocates nothing. */
+        "static uint32_t q2_len_atom = 0xffffffffu;\n"
+        "static __attribute__((noinline, cold, unused)) int q2_len_find(JSContext *ctx, const unsigned char *pw0, int n, uint32_t *site)\n"
+        "{\n"
+        "  int i;\n"
+        "  if (q2_len_atom == 0xffffffffu) q2_len_atom = JS_NewAtom(ctx, \"length\");   /* a predefined atom: the same number in every runtime */\n"
+        "  for (i = 0; i < n; i++)\n"
+        "    if (*(const uint32_t *)(pw0 + (size_t)i * QJS_AOT_SIZEOF_SHAPE_PROP + QJS_AOT_OFF_SHAPE_PROP_ATOM) == q2_len_atom) { *site = (uint32_t)i; return 1; }\n"
+        "  return 0;\n"
+        "}\n"
+        "static inline __attribute__((always_inline, unused)) int q2_plain_length(JSContext *ctx, JSValue v, uint32_t *site, int32_t *out)\n"
+        "{\n"
+        "  const unsigned char *p, *sh, *pw0, *pw;\n"
+        "  JSValue len;\n"
+        "  int n;\n"
+        "  if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(v);\n"
+        "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  sh = *(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_SHAPE);\n"
+        "  n = *(const int *)(sh + QJS_AOT_OFF_JSSHAPE_PROP_COUNT);\n"
+        "  pw0 = sh + QJS_AOT_OFF_JSSHAPE_HASH_TABLE + ((size_t)*(const uint32_t *)(sh + QJS_AOT_OFF_SHAPE_HASH_MASK) + 1) * 4;\n"
+        "  if (__builtin_expect(*site >= (uint32_t)n || *(const uint32_t *)(pw0 + (size_t)*site * QJS_AOT_SIZEOF_SHAPE_PROP + QJS_AOT_OFF_SHAPE_PROP_ATOM) != q2_len_atom, 0) &&\n"
+        "      !q2_len_find(ctx, pw0, n, site)) return 0;\n"
+        "  pw = pw0 + (size_t)*site * QJS_AOT_SIZEOF_SHAPE_PROP;\n"
+        "  if (__builtin_expect((*(const uint32_t *)pw & QJS_AOT_SHAPE_PROP_TMASK) != 0, 0)) return 0;\n"
+        "  len = *(const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) + (size_t)*site * QJS_AOT_SIZEOF_JSPROPERTY + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  if (__builtin_expect(JS_VALUE_GET_TAG(len) != JS_TAG_INT, 0)) return 0;\n"
+        "  *out = JS_VALUE_GET_INT(len);\n"
+        "  return 1;\n"
+        "}\n"
         /* The global-read site cache hit: the site names the global's property
            slot and the generation it was filled at, and a hit borrows the
            slot's value. Runs no user code and allocates nothing. */

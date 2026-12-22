@@ -8438,6 +8438,8 @@ static int emit_typed_length(
       "      if (__builtin_expect(!Q2_FORCE_MISS && q2_array_length(ctx, v%u, &_len, &ta_sh, &ta_ok), 1)) {\n",
       (unsigned)rv);
   fprintf(f, "        i%u = (int32_t)_len;\n", (unsigned)dv);
+  if (getenv("QJS_AOT_NOPLAINLEN") == NULL)
+    fprintf(f, "      } else if (({ static uint32_t lsi_; !Q2_FORCE_MISS && q2_plain_length(ctx, v%u, &lsi_, &i%u); })) {\n", (unsigned)rv, (unsigned)dv);
   fprintf(f, "      } else {\n");
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", rreg * 16, (unsigned)rv);
   /* A copied callee has no step engine behind it, so the miss cannot go through
