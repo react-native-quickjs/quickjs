@@ -289,11 +289,17 @@ def main():
                 cur_hex = None
     # A body this long is straight-line code whose optimisation takes more time and memory than the rest of its part, so a cold one is built
     # without optimisation. A hot one is optimised: unoptimised, every value lives in its own stack slot and every helper stays a call, and
-    # a function run often then costs more than the interpreter would (a 70,000-line body set a frame of 131 KB on each call).
+    # a function run often then costs more than the interpreter would (a 70,000-line body set a frame of 131 KB on each call). A region's
+    # weight is that of all the functions expanded in it (`body`): its root alone may run few operations of its own.
     fweight = {}
     if args.report:
         fw = re.compile(r'^func .* weight=([\d.]+)% .*hex=([0-9a-f]{32})')
+        bw = re.compile(r'^body hex=([0-9a-f]{32}) weight=([\d.]+)%')
         for l in open(args.report, errors='replace'):
+            m = bw.match(l)
+            if m:
+                fweight[m.group(1)] = max(fweight.get(m.group(1), 0.0), float(m.group(2)))
+                continue
             m = fw.match(l)
             if m:
                 fweight[m.group(2)] = max(fweight.get(m.group(2), 0.0), float(m.group(1)))

@@ -9750,6 +9750,19 @@ done:
   for (i = 0; i < c->nincap; i++) if (c->in[i] != NULL) { free(c->in[i]->mname); free(c->in[i]->mpc); free(c->in[i]->ty); free(c->in[i]->rw); if (i > 0) free(c->in[i]->cur); free(c->in[i]); }
   for (i = 0; i < c->nxit; i++) { free(c->xit[i].root); free(c->xit[i].rest); free(c->xit[i].t3); free(c->xit[i].t3pre); }
   free(c->cen); free(c->effcnt);
+  if (ok && f != NULL && e_report_file() != NULL) {
+    /* what the body holds of the profile: the root's share and that of every function expanded in it (the build decides by it whether a long body is
+       worth optimising) */
+    extern double qjs_aot_prof_weight(const uint8_t dg[16]);
+    double w_ = 0;
+    int a_, b_;
+    for (a_ = 0; a_ < c->nin; a_++) {
+      if (c->in[a_] == NULL) continue;
+      for (b_ = 0; b_ < a_; b_++) if (c->in[b_] != NULL && memcmp(c->in[b_]->g->digest, c->in[a_]->g->digest, 16) == 0) break;
+      if (b_ == a_) w_ += qjs_aot_prof_weight(c->in[a_]->g->digest);
+    }
+    fprintf(e_report_file(), "body hex=%s weight=%.1f%%\n", hex, w_);
+  }
   free(c->in);
   free(c->xit);
   free(c->ools.p); free(c->hseen); free(c->hoist.p); free(c->orig);
