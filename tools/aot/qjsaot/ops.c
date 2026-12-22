@@ -9737,6 +9737,7 @@ static int emit_inl_nested_call(
   int tlay = g_e_facts != NULL ? g_e_facts->thislay[e_insn_idx(fn, in)] : 0;
   /* `f.apply(thisArg, arguments)`: the callee is window register 0 and the receiver register 2; the arguments are this body's own */
   const int aa = in->rop == ROP_apply_arguments;
+  int apad = 0;   /* slots for a filled-up copy of forwarded arguments */
   char nas[16] = "", wina[16] = "", aex[96] = "";
   const char *popr = g_e_inl ? "        if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
 
@@ -9902,6 +9903,12 @@ static int emit_inl_nested_call(
     for (k = 0; k < n && k < 4; k++)
       if (NC_PAD_OK(k) && qjs_aot_unit_argc(callee[k]) > win_pad)
         win_pad = qjs_aot_unit_argc(callee[k]);
+    /* forwarded arguments (`apply(x, arguments)`) may be fewer than the callee's formals: a copy filled up with undefined goes in slots
+       of its own past the window, inside the published range (in a body laid out compactly) */
+    if (aa && !g_e_inl && getenv("QJS_AOT_NOAPPLYPAD") == NULL)
+      for (k = 0; k < n && k < 4; k++)
+        if (NC_OK(k) && qjs_aot_unit_argc(callee[k]) <= 8 && qjs_aot_unit_argc(callee[k]) > apad) apad = qjs_aot_unit_argc(callee[k]);
+    win_pad += apad;
     site_e = nsp + (win_pad < 1 ? 1 : win_pad);
     for (k = 0; k < n && k < 4; k++)
       if (NC_OK(k) && qjs_aot_inline_has(callee[k]) && qjs_aot_inline_rz(callee[k]) > srz) srz = qjs_aot_inline_rz(callee[k]);
@@ -9975,7 +9982,11 @@ static int emit_inl_nested_call(
     size_t sl = 0;
     if (!g_e_inl) {
       g_e_fl_calls = 1;
-      e_pub_text(spl, sizeof(spl), spv, nsp, in->win_n, in->next - 1, t->lb[dv] == E_LB_TAG && !dead, "    ");
+      if (!g_e_compact) apad = 0;
+      if (apad > 0)
+        fprintf(f, "    { int ap_; for (ap_ = 0; ap_ < %d; ap_++) ra_[%d + ap_] = argc < %d && ap_ < argc ? argv[ap_] : JS_UNDEFINED; }\n",
+                apad, nsp + in->win_n, apad);
+      e_pub_text(spl, sizeof(spl), spv, nsp, in->win_n + apad, in->next - 1, t->lb[dv] == E_LB_TAG && !dead, "    ");
     } else {
       for (k = 0; k < nsp && !e_scan(); k++)
         sl += (size_t)snprintf(
@@ -10004,12 +10015,14 @@ static int emit_inl_nested_call(
       for (pj_ = na0; pj_ < pad_to; pj_++)
         pl_ += (size_t)snprintf(pad_s + pl_, sizeof(pad_s) - pl_, "        ra_[%d] = JS_UNDEFINED;\n", nsp + pj_);
     }
-    if (aa) { snprintf(nA, sizeof(nA), "argc"); snprintf(gd, sizeof(gd), "argc >= %d && ", qjs_aot_unit_argc(callee[k])); }
+    if (aa) { snprintf(nA, sizeof(nA), "argc"); if (qjs_aot_unit_argc(callee[k]) > apad) snprintf(gd, sizeof(gd), "argc >= %d && ", qjs_aot_unit_argc(callee[k])); }
     else snprintf(nA, sizeof(nA), "%d", na);
     snprintf(cexp0, sizeof(cexp0), "%s", cexp);
     snprintf(recv0, sizeof(recv0), "%s", recv);
     snprintf(winp0, sizeof(winp0), "%s", winp);
-    if (aa) snprintf(winp, sizeof(winp), "argv");
+    if (aa && apad > 0 && qjs_aot_unit_argc(callee[k]) > 0 && qjs_aot_unit_argc(callee[k]) <= apad)
+      snprintf(winp, sizeof(winp), "(argc >= %d ? argv : &ra_[%d])", apad, nsp + in->win_n);
+    else if (aa) snprintf(winp, sizeof(winp), "argv");
     if (thru) {
       /* `X.call(thisArg, ...)`: X is the receiver register, thisArg the first window register and the arguments the rest. The builtin
          `call` is the callee register's value, tested with X's identity. */
@@ -10053,7 +10066,7 @@ static int emit_inl_nested_call(
       snprintf(
           idt, sizeof(idt), "%s%s, (const void *)aot_f_%s, %du)", e_cc_fnv(fn, in, cexp, callee[k]), cexp,
           callee[k], e_cc_ixv(fn, in, cexp, callee[k]));
-    if (aa && gd[0]) { char t2_[320]; snprintf(t2_, sizeof(t2_), "%s%s%s", aex, gd, idt); snprintf(idt, sizeof(idt), "%s", t2_); }
+    if (aa) { char t2_[320]; snprintf(t2_, sizeof(t2_), "%s%s%s", aex, gd, idt); snprintf(idt, sizeof(idt), "%s", t2_); }
     /* An inlined body has no frame; its record puts it in the backtrace. */
     if (g_e_inl)
       snprintf(
