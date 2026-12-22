@@ -1491,7 +1491,7 @@ static int rg_walk_inst(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *root
   int saved = c->xelig, ok = rg_walk_inst_(c, ii, rootcur, root);
   c->xelig = saved;
   if (!ok && ii > 0 && !g_fcut_mark && !g_cut_retry && rg_trust_on() && rg_failcut_on() && c->in[ii]->g != NULL && !c->in[ii]->ool && g_ncut < 1000 && !rg_cut_has(rg_fncut_key(c->in[ii]->g))) {
-    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "failcut: root %.8s inst %d (%s) out of line\n", c->hex, ii, c->in[ii]->g->name[0] ? c->in[ii]->g->name : "<anon>");
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "failcut: root %.8s inst %d (%s) out of line: %s\n", c->hex, ii, c->in[ii]->g->name[0] ? c->in[ii]->g->name : "<anon>", c->why);
     g_cut[g_ncut++] = rg_fncut_key(c->in[ii]->g);
     g_cut_retry = 1;
     g_fcut_mark = 1;
@@ -2475,7 +2475,7 @@ static int rg_cpath(const Q2Func *fn, int v, char (*out)[40], int *n) {
 static int rg_find_call(const Q2Func *fn, const Q2Block *B, int k, int v) {
   const Q2Block *T = B;
   int start = k + 1, hop, j;
-  for (hop = 0; hop < 5; hop++) {
+  for (hop = 0; hop < 32; hop++) {
     for (j = start; j < T->ninsns; j++) {
       const Q2Insn *cj = &fn->insns[T->first_insn + j];
       if (cj->rop == ROP_call_method && cj->nuse >= 2 && rg_base(fn, cj->use[0]) == v) return T->first_insn + j;
