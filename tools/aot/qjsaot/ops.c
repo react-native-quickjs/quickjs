@@ -8938,7 +8938,8 @@ static int emit_typed_elem_read(
 static int emit_typed_elem_write(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
-  char elemcall[512], sk[128] = "";
+  char elemcall[640], sk[128] = "", tk[96] = "";
+  int rc_;   /* the stored value may be counted: the store takes and drops references */
   const ERole *role = e_roles[in->rop];
   Q2ValueId av, kv, vv;
   int areg, kreg, vreg;
@@ -8997,6 +8998,10 @@ static int emit_typed_elem_write(
   if (t->lb[kv] == E_LB_TAG)
     snprintf(sk, sizeof(sk), " ||\n          qjs_aot_put_elem_str(ctx, v%u, v%u, %s)",
              (unsigned)av, (unsigned)kv, vb);
+  rc_ = t->lb[vv] == E_LB_TAG && getenv("QJS_AOT_NOPUTRC") == NULL;
+  /* the counted store is for a plain array only: a number may also go into a typed one */
+  if (rc_ && (fn->values[vv].ptypes == 0 || (fn->values[vv].ptypes & (Q2_T_INT32 | Q2_T_NUM))))
+    snprintf(tk, sizeof(tk), " ||\n          q2_elem_put(v%u, %s, %s)", (unsigned)av, kb, vb);
   fprintf(f, "    {\n");
   fprintf(
       f,
@@ -9005,8 +9010,9 @@ static int emit_typed_elem_write(
                           "q2_elem_put_rc(ctx, v%u, %s, %s)", (unsigned)av, kb, vb),
                  elemcall)
               : (snprintf(elemcall, sizeof(elemcall),
-                          "(q2_elem_put(v%u, %s, %s) || q2_elem_append(ctx, v%u, %s, %s)%s)",
-                          (unsigned)av, kb, vb, (unsigned)av, kb, vb, sk),
+                          rc_ ? "(q2_elem_put_rc(ctx, v%u, %s, %s) || q2_elem_append_rc(ctx, v%u, %s, %s)%s%s)"
+                              : "(q2_elem_put(v%u, %s, %s) || q2_elem_append(ctx, v%u, %s, %s)%s%s)",
+                          (unsigned)av, kb, vb, (unsigned)av, kb, vb, sk, tk),
                  elemcall));
   fprintf(f, "      } else {\n");
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);

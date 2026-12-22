@@ -9281,6 +9281,24 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    *slot = v;\n"
         "    if (JS_VALUE_HAS_REF_COUNT(old)) Q2Y_REL(JS_FreeValue(ctx, old)); }\n"
         "  return 1;\n"
+        "}\n\n"
+        /* q2_elem_append for a value that may be counted: the array takes a reference, unless it is young. */
+        "static inline __attribute__((always_inline)) int q2_elem_append_rc(JSContext *ctx, JSValue arr, JSValue k, JSValue v)\n"
+        "{\n"
+        "  unsigned char *p;\n"
+        "  uint32_t count;\n"
+        "  JSValue *lenp;\n"
+        "  if (!JS_VALUE_HAS_REF_COUNT(v)) return q2_elem_append(ctx, arr, k, v);\n"
+        "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_INT) return 0;\n"
+        "  p = (unsigned char *)JS_VALUE_GET_PTR(arr);\n"
+        "  if ((uint32_t)JS_VALUE_GET_INT(k) != *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT)) return 0;\n"
+        "  if (!q2_array_plain(ctx, p, &count, &lenp) || QJS_AOT_ARR_ODD(p) || count >= 0x7fffffffu) return 0;\n"
+        "  if (count + 1 > *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_SIZE)) { JSValue o_; return qjs_aot_array_push_slow(ctx, arr, v, &o_); }\n"
+        "  { Q2YD_R(arr); Q2Y_DUP(v); }\n"
+        "  (*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[count] = v;\n"
+        "  *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = count + 1;\n"
+        "  *lenp = JS_MKVAL(JS_TAG_INT, (int32_t)(count + 1));\n"
+        "  return 1;\n"
         "}\n\n");
     /* The inline own-slot store hit: the interpreter's REG_PIC_OWN_W test on
        an object that is not a prototype, and the store the engine's own fast
