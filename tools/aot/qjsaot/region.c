@@ -6378,6 +6378,14 @@ static void rg_emit_brand(RCtx *c) {
   }
   fprintf(o, "  }\n  return qjs_aot_check_brand_hit(ctx, o, f);\n}\n");
 }
+/* The images of the objects the region builds in its frame: declared before the functions that learn a class, which fill them. */
+static void rg_emit_images(RCtx *c) {
+  FILE *o = c->o;
+  const char *h = c->hex;
+  int q;
+  for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) { fprintf(o, "#ifndef RG_IMGW\n#define RG_IMGW(room) ((8 + QJS_AOT_OFF_OBJECT_U + (room) * QJS_AOT_SIZEOF_JSPROPERTY) / 8)\n#define RG_IMGPW ((8 + QJS_AOT_OFF_JSOBJECT_PROP) / 8)\n#define RG_IMGPU (8 + QJS_AOT_OFF_OBJECT_U)\nstatic int rg_img_build(JSContext *, void *, unsigned, uint64_t *, unsigned);\n#endif\n"); break; }
+  for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) fprintf(o, "#define RGIMGW_%s_%d RG_IMGW(%u)\nstatic uint64_t rg_img_%s_%d[RGIMGW_%s_%d]; static uint8_t rg_imgok_%s_%d;\n", h, q, rg_stack_room(&c->cons[q]), h, q, h, q, h, q);
+}
 static void rg_emit_init(RCtx *c) {
   FILE *o = c->o;
   const char *h = c->hex;
@@ -6497,8 +6505,6 @@ static void rg_emit_init(RCtx *c) {
   }
   fprintf(o, "static uint32_t rgga_%s[%d]; static uint32_t rg_bna_%s[%d]; static JSValue rgp_%s[%d]; static JSObject *rgp_o_%s[%d];\n", h, c->ngv > 0 ? c->ngv : 1, h, c->nbna > 0 ? c->nbna : 1, h, c->ncp > 0 ? c->ncp : 1, h, c->ncp > 0 ? c->ncp : 1);
   for (q = 0; q < c->ncons; q++) if (c->cons[q].kind == 0 && c->cons[q].direct && !c->cons[q].rslot) fprintf(o, "static void *rgc_s_%s_%d;\n", h, q);
-  for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) { fprintf(o, "#ifndef RG_IMGW\n#define RG_IMGW(room) ((8 + QJS_AOT_OFF_OBJECT_U + (room) * QJS_AOT_SIZEOF_JSPROPERTY) / 8)\n#define RG_IMGPW ((8 + QJS_AOT_OFF_JSOBJECT_PROP) / 8)\n#define RG_IMGPU (8 + QJS_AOT_OFF_OBJECT_U)\nstatic int rg_img_build(JSContext *, void *, unsigned, uint64_t *, unsigned);\n#endif\n"); break; }
-  for (q = 0; q < c->ncons; q++) if (rg_img_ok(&c->cons[q])) fprintf(o, "#define RGIMGW_%s_%d RG_IMGW(%u)\nstatic uint64_t rg_img_%s_%d[RGIMGW_%s_%d]; static uint8_t rg_imgok_%s_%d;\n", h, q, rg_stack_room(&c->cons[q]), h, q, h, q, h, q);
   fprintf(o, "static uint8_t rg_ini_%s, rg_itry_%s;\n", h, h);
   /* init failures and the entries the fallback (the speculative body, aot_fs_) served instead of the region; QJS_AOT_STATS=1 prints them at exit */
   fprintf(o, "static uint32_t rg_ifail_%s, rg_byp_%s;\nstatic JSValue aot_fs_%s(JSContext *, JSRegRun *, JSValue *, uint32_t);\n", h, h, h);
@@ -6988,6 +6994,7 @@ static void rg_emit_learners(RCtx *c) {
   }
   FILE *o = c->o;
   int gi, t, k;
+  if (rg_trust_on()) rg_emit_images(c);
   if (c->ncons > 0) {
     int ki;
     fprintf(o, "static int rg_data_%s(JSContext *ctx, JSValue obj, const char *name, JSValue *out)\n{\n  JSPropertyDescriptor d; JSAtom a; int r;\n", c->hex);
