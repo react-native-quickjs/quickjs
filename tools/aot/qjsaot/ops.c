@@ -6355,7 +6355,11 @@ static void e_emit_arm(
     int q;
     /* a loop with no call and no safepoint is the one whose body the counter's store slows down; a loop that calls keeps the
        shared counter, whose store its calls hide */
-    int leaf = 0;
+    int leaf = 0, calls = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL;   /* a loop the facts do not list can call */
+    if (g_e_facts != NULL) {
+      int ql;
+      for (ql = 0; ql < g_e_facts->nloops; ql++) if (g_e_facts->loop_hdr[ql] == sb && !g_e_facts->loop_calls[ql]) calls = 0;
+    }
     if (e_pollreg() && g_e_facts != NULL) {
       int ql;
       for (ql = 0; ql < g_e_facts->nloops; ql++)
@@ -6371,7 +6375,7 @@ static void e_emit_arm(
     if (leaf)
       fprintf(f, "      if (__builtin_expect(Q2_POLL_HITB(ctx, pq_), 0)) {\n");
     else
-      fprintf(f, "      if (__builtin_expect(Q2_POLL_HIT(ctx), 0)) {\n");
+      fprintf(f, "      if (__builtin_expect(%s(ctx), 0)) {\n", calls ? "Q2_POLL_HITD" : "Q2_POLL_HIT");
     /* The poll that fires may run an embedder's interrupt handler: what a loop-invariant run computed is recomputed after it
        (the hoists of shape checks assume the same: nothing in a loop changes what it read, the poll included). */
     if (g_e_facts != NULL && g_e_facts->nhv > 0) {

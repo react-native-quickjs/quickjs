@@ -6411,9 +6411,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (rg_trust_on() && getenv("QJS_AOT_REGION_POLLEXIT") == NULL)
             /* TRUST: the poll is served here and the loop goes on (a long-running region left at its first poll would run the rest generic); an
                interrupt leaves with its exception */
-            fprintf(o, "        %s\n        if (__builtin_expect(Q2_POLL_HIT(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); if (__builtin_expect(qjs_aot_poll_fl(ctx) < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; } }\n", edge[0]);
+            fprintf(o, "        %s\n        if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); if (__builtin_expect(qjs_aot_poll_fl(ctx) < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; } }\n", edge[0], ph_);
           else
-          fprintf(o, "        %s\n        if (__builtin_expect(Q2_POLL_HIT(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); goto rp_%d; }\n", edge[0], xi);
+          fprintf(o, "        %s\n        if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); goto rp_%d; }\n", edge[0], ph_, xi);
         } else {
           fprintf(o, "        %s\n", edge[0]);
         }
@@ -6437,6 +6437,7 @@ static void rg_emit_class_atom(FILE *o, const char *name, int j, const char *fv,
     return;
   }
   if (name[0] != '#') { fprintf(o, "    at_[%d] = (uint32_t)JS_NewAtom(ctx, ", j); rg_cstr(o, name); fprintf(o, ");\n"); return; }
+          const char *ph_ = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL && (c->ool || rg_any_construct(c)) ? "Q2_POLL_HITD" : "Q2_POLL_HIT";
   if (fs) { fprintf(o, "    rg_dbg_nm = "); rg_cstr(o, name); fprintf(o, ";\n"); }
   fprintf(o, "    at_[%d] = (uint32_t)rg_pn(ctx, %s, ", j, fv); rg_cstr(o, name); fprintf(o, ");\n");
   fprintf(o, "    if (!at_[%d]) { { int z_; for (z_ = 0; z_ < %d; z_++) JS_FreeAtom(ctx, (JSAtom)at_[z_]); } %s goto out; }\n", j, j, fs ? "fprintf(stderr, \"region init private name %s of %s\\n\", rg_dbg_nm, rg_dbg_cls);" : "");
