@@ -36,7 +36,7 @@
                function whose code is that function's compiled code) */
             int idg_ = !cpok_ && vbc_ == NULL && rg_trust_on() && rg_prof_on() && getenv("QJS_AOT_REGION_NOIDCALL") == NULL;
             if (idg_) { pn_ = 1; snprintf(pg_[0], sizeof(pg_[0]), "%s", npt_ == 1 && ptg_[0] != NULL && ptg_[0]->name[0] ? ptg_[0]->name : "<fn>"); }
-            if (mthis_ == NULL && getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && (cpok_ || idg_) && pn_ >= 1 && pn_ <= 4 &&
+            if (getenv("QJS_AOT_REGION_NOPLAININL") == NULL && npt_ == 1 && ptg_[0] != NULL && na_ <= 8 && (cpok_ || idg_) && pn_ >= 1 && pn_ <= 4 &&
                 ptg_[0]->func_kind == 0 && ((ptg_[0]->light_var_count == 0 && ptg_[0]->ctl_count == 0) || (ptg_[0]->ctl_count >= 1 && ptg_[0]->ctl_count <= 2 && ptg_[0]->light_var_count <= 16 && ptg_[0]->var_count <= 16 && ptg_[0]->reg_count + ptg_[0]->var_count + ptg_[0]->arg_count <= 250 && getenv("QJS_AOT_REGION_NOTRYINL") == NULL)) && I->depth < 12) {
               inl_ = 1;
               for (a_ = ii; a_ >= 0 && inl_; a_ = c->in[a_]->par) { if (c->in[a_]->g == ptg_[0]) inl_ = 0; if (a_ == 0) break; }
@@ -69,7 +69,7 @@
                 if (rg_has_loop(&J_->q)) inl_ = 0;
                 for (ji_ = 0; inl_ && ji_ < J_->q.ninsns; ji_++) {
                   int rp_ = J_->q.insns[ji_].rop;
-                  if (rp_ == ROP_load_this || rp_ == ROP_get_this_field || rp_ == ROP_get_this_field2) inl_ = 0;
+                  if (mthis_ == NULL && (rp_ == ROP_load_this || rp_ == ROP_get_this_field || rp_ == ROP_get_this_field2)) inl_ = 0;   /* without a receiver, a sloppy callee's `this` is the global object */
                 }
                 J_->key = I->key * 1000003ull + (uint64_t)in->pc * 131u + 5u;
                 if (inl_ && rg_trust_on() && g_ncut > 0 && (rg_cut_has(J_->key) || rg_cut_has(rg_fncut_key(ptg_[0])))) inl_ = 0;   /* cut: called out of line */
@@ -85,7 +85,7 @@
                   J_->cls1 = 0;
                   J_->depth = I->depth + 1;
                   snprintf(J_->pfx, sizeof(J_->pfx), "r%d_", ci_);
-                  snprintf(J_->self, sizeof(J_->self), "JS_UNDEFINED");
+                  snprintf(J_->self, sizeof(J_->self), "%s", mthis_ != NULL ? mthis_ : "JS_UNDEFINED");
                   J_->nargs = na_;
                   for (a_ = 0; a_ < J_->nargs; a_++) snprintf(J_->arg[a_], sizeof(J_->arg[0]), "%s", an_[a_]);
                   J_->owner_g = -1;
@@ -111,6 +111,7 @@
                     rg_hexof(ptg_[0], ih_);
                     fprintf(o, "#ifdef Q2_NATIVE_%s\n        if (__builtin_expect(!q2_call_entry(%sv%d, (const void *)aot_f_%s), 0)) goto %s;\n#else\n        goto %s;\n#endif\n", ih_, I->pfx, u0, ih_, xl, xl);
                   }
+                  if (c->emit && mthis_ != NULL) fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_OBJECT, 0)) goto %s;   /* a sloppy callee boxes a primitive receiver */\n", mthis_, xl);
                   rg_noeff_add(c, I->id, in->pc);   /* the call itself runs nothing the region does not see */
                   if (c->emit) fprintf(o, "    { /* %s() inlined at pc %d */\n", pg_[0], in->pc);
                   if (!rg_walk_inst(c, ci_, rootcur, root)) return 0;

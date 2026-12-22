@@ -43,6 +43,33 @@ class Shape {
 class Base { #p = null; constructor(p) { this.#p = p; } get p() { return this.#p; } }
 class Sub extends Base { #r = 0; constructor(p, r) { super(p); this.#r = r; } get r() { return this.#r; } }
 class Count { #n = 0; bump(v) { this.#n = this.#n + v; return this.#n; } }
+/* private methods expanded at their calls: a builtin call after several private reads, an exit from inside the body (a field
+   turns into a string), and a foreign receiver, whose TypeError comes before the argument is evaluated */
+let sides = 0;
+class Vec {
+  #x; #y;
+  constructor(x, y) { this.#x = x; this.#y = y; }
+  set(x) { this.#x = x; }
+  #mag() { return Math.sqrt((this.#x * this.#x) + (this.#y * this.#y)); }
+  #plus(v) { return this.#x + v; }
+  len() { return this.#mag(); }
+  plus(v) { return this.#plus(v); }
+  static plusOf(o) { return o.#plus(++sides); }
+}
+function foreign() { try { Vec.plusOf({}); } catch (e) { if (e instanceof TypeError) return 1; } return 0; }
+function vecs() {
+  const v = new Vec(3, 4), w = new Vec(6, 8);
+  let s = 0, t = "", thrown = 0;
+  for (let i = 0; i < 2000; i++) {
+    const x = i & 1 ? v : w;
+    s += x.len() + x.plus(1) + Vec.plusOf(x);
+    if (i % 500 === 499) {
+      v.set("3"); s += v.len(); t += v.plus(1); v.set(3);
+      thrown += foreign();
+    }
+  }
+  return [s, t, thrown, sides];
+}
 function run() {
   let s = 0, thrown = 0;
   const a = new Shape(new Mat(3, 1)), b = new Shape(new Mat(5, 2));
@@ -63,6 +90,9 @@ function run() {
 }
 
 print(run());
+let vs;
+for (let k = 0; k < 40; k++) vs = vecs();
+print(vs.join(":"));
 JS
 
 cat > "$W/run.c" <<'C'
@@ -140,6 +170,7 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$W/run-prof" "$W/repro-reg.bc" > /dev/null
 clang $CF -I"$W" -DQJS_REGVM=1 -DQJS_AOT=1 -ffp-contract=off -c "$W/u.c" -o "$W/u.o"
 clang $CF -DQJS_REGVM=1 -DQJS_AOT=1 -o "$W/run-aot" "$W/run.c" "$W/aot.o" "$W/u.o" "$W/libregexp.o" "$W/libunicode.o" "$W/dtoa.o" $LIBS
 "$W/run-aot" "$W/repro-reg.bc" > "$W/aot.out"
+grep -q "#mag() inlined\|<null>() inlined\|() inlined at" "$W/u.c" || { echo "FAIL: no private method is expanded"; exit 1; }
 grep -q "check_brand_hit" "$W/u.c" || { echo "FAIL: no region tests a private method's brand"; exit 1; }
 # the regions run: each is entered, its init succeeds and no entry is bypassed
 QJS_AOT_FASTSTATS=1 "$gen" --out "$W/s.c" --layout-header "$W/s-l.h" --profile "$W/p.qjsprof" \
@@ -151,7 +182,7 @@ grep -q "^region [0-9a-f]* entered [1-9]" "$W/stats.err" || { echo "FAIL: no reg
 if grep -q "init-failures\|region init" "$W/stats.err"; then echo "FAIL: a region is bypassed"; grep "init" "$W/stats.err" | head -3; exit 1; fi
 
 WANT=$(cat "$W/stk.out")
-case "$WANT" in *:40:40000) ;; *) echo "FAIL stk: got '$WANT', want 40 TypeErrors and 40000 counted reads"; exit 1;; esac
+case "$(head -1 "$W/stk.out")" in *:40:40000) ;; *) echo "FAIL stk: got '$WANT', want 40 TypeErrors and 40000 counted reads"; exit 1;; esac
 
 for m in stk reg aot; do
   got=$(cat "$W/$m.out")
