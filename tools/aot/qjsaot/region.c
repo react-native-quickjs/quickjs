@@ -7374,6 +7374,25 @@ static int sr_arg(RSR *s, int j, int idx, int kind) {
   }
   return 1;
 }
+/* Whether redefinition `rr` of instruction `ii` carries value v on: 1 yes, 0 no, -1 not known. A private read's result is the redefinition of its destination register, a value of its own; any
+   other register keeps what it held just before, which is v only when no later value was put there. */
+static int sr_redef_carries(const Q2Func *q, int ii, int rr, int v) {
+  const Q2Insn *in = &q->insns[ii];
+  int reg = in->redef_reg[rr], b, x, d;
+  const Q2Block *B = NULL;
+  if (in->rop == ROP_get_private && in->narg > 0 && (int)(in->arg[0].val / 16) == reg) return 0;
+  if (in->rop != ROP_get_private && in->rop != ROP_put_private && in->rop != ROP_check_brand) return -1;
+  for (b = 0; b < q->nblocks && B == NULL; b++) if (ii >= q->blocks[b].first_insn && ii < q->blocks[b].first_insn + q->blocks[b].ninsns) B = &q->blocks[b];
+  if (B == NULL) return -1;
+  for (x = ii - 1; x >= B->first_insn; x--) {
+    const Q2Insn *p = &q->insns[x];
+    for (d = 0; d < p->ndef; d++) if ((int)p->def[d] >= 0 && (int)p->def[d] < q->nvalues && q->values[p->def[d]].reg == reg) return (int)p->def[d] == v;
+    for (d = 0; d < p->nredef; d++) if (p->redef_reg[d] == reg) return (int)p->redef_val[d] == v;
+  }
+  for (d = 0; d < B->nparams; d++) if (B->param_reg[d] == reg) return (int)B->param_val[d] == v;
+  for (d = 0; d < B->nlive_in; d++) if (B->in_reg[d] == reg) return (int)B->in_val[d] == v;
+  return -1;
+}
 static int sr_obj(RSR *s, int n, int v, int kind) {
   RCtx *c = s->c;
   RInst *A = c->in[n];
@@ -7407,7 +7426,12 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
       /* a step the generator treats as writing every live register defines a new value of each: the object stays in its register, as the new value */
       int rr;
       for (rr = 0; rr < in->nredef; rr++)
-        if (in->redef_reg[rr] == A->q.values[v].reg && !sr_obj(s, n, (int)in->redef_val[rr], kind)) return sr_no(__LINE__, 0);
+        if (in->redef_reg[rr] == A->q.values[v].reg) {
+          int held_ = getenv("QJS_AOT_REGION_REDEFALL") != NULL ? 1 : sr_redef_carries(&A->q, k, rr, v);
+          if (held_ == 0) continue;
+          if (held_ < 0 && kind == 0) sr_vno_at(s, __LINE__, n, in->pc);
+          if (!sr_obj(s, n, (int)in->redef_val[rr], kind)) return sr_no(__LINE__, 0);
+        }
     }
     if (!sr_has_use(in, v, &pos)) continue;
     g_sr_at_n = n; g_sr_at_pc = in->pc; g_sr_at_pos = pos;
