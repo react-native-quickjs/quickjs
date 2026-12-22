@@ -9581,7 +9581,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    if (JS_SetPropertyUint32(ctx, arr, i, v) < 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n"
         "    return 1;\n"
         "  }\n"
-        "  q2_dup_p(v);\n"
+        "  if (!Q2_YCR(arr)) q2_dup_p(v);   /* a nursery array counts none of its elements */\n"
         "  (*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i] = v;\n"
         "  *(uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT) = i + 1;\n"
         "  return 1;\n"
