@@ -883,6 +883,10 @@ static void rs_add(RStr *s, const char *fmt, ...) {
 /* A leaf instance of this many values or fewer (an accessor, a one-operation method) is never cut by the line cap: calling it emits more code than its body. */
 #define RG_CUT_MIN_VALUES 8
 #define RG_CUT_NOENTRY_VALUES 200
+/* A callee this small that runs at least once per entry of the region is cut last: called, it allocates the object it returns, which its caller could keep in registers. The region gives this up
+   when it would pass RG_HOT_MAXV values. */
+#define RG_CUT_HOT_VALUES 160
+#define RG_HOT_MAXV 2400
 static uint64_t g_cut[1024];
 static int g_ncut, g_cut_retry, g_fcut_mark;
 /* A walk that fails inside an inlined instance cuts that instance (the innermost, once per walk): the next walk calls it out of line, so one callee the region cannot
@@ -8603,6 +8607,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     if (rg_line_cap() > 0 && g_ncut < 1000) {
       /* the line cap: estimate = lines-per-value * values of the instances not called out of line; cut the largest subtrees first, preserving small leaf callees */
       int cap = rg_line_cap(), lpv = rg_lines_per_value(), nin = c->nin, cut_any = 0, rounds = 0;
+      int hotv_ = getenv("QJS_AOT_REGION_HOTKEEP") != NULL ? atoi(getenv("QJS_AOT_REGION_HOTKEEP")) : RG_CUT_HOT_VALUES, over_ = 0;
+      unsigned long long rent_ = c->in[0]->g != NULL ? qjs_aot_prof_entries(c->in[0]->g->digest) : 0;
       long est;
       int *sub = calloc((size_t)nin, sizeof(int)), *gone = calloc((size_t)nin, sizeof(int)), *has_ch = calloc((size_t)nin, sizeof(int));
       unsigned long long *cnt = calloc((size_t)nin, sizeof(unsigned long long));
@@ -8625,7 +8631,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
           if (Ia->par >= 0) { sub[Ia->par] += sub[ia]; has_ch[Ia->par] = 1; }
           est += (long)Ia->q.nvalues * lpv;
         }
-        if (est <= cap || rounds++ > 400) break;
+        if (est <= cap || (over_ && est <= RG_HOT_MAXV * lpv) || rounds++ > 400) break;
         for (pass_ = 0; pass_ < 2 && best < 0; pass_++) {
           for (k = 1; k < nin; k++) {
             const RInst *Ik = c->in[k];
@@ -8635,12 +8641,14 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
             if (!has_ch[k] && Ik->q.nvalues <= RG_CUT_MIN_VALUES) continue;
             /* A callee that is not light can end up with no compiled entry (a region root has none): called out of line it goes through the interpreter, which costs more than
                a small body. A small one is kept whole: its own callees stay expanded in it, as they are in its body out of line. */
+            if (hotv_ > 0) { int kept_ = 0; for (a = k; a > 0 && !kept_; a = c->in[a]->par) kept_ = sub[a] <= hotv_ && cnt[a] != ~0ull && cnt[a] >= rent_ && rent_ > 0; if (kept_) continue; }
             { int kept_ = 0; for (a = k; a > 0 && !kept_; a = c->in[a]->par) kept_ = c->in[a]->g != NULL && !c->in[a]->g->light_ok && sub[a] <= RG_CUT_NOENTRY_VALUES; if (kept_) continue; }
             for (a = Ik->par; a >= 0 && !anc_gone; a = c->in[a]->par) { if (gone[a]) anc_gone = 1; if (a == 0) break; }
             if (anc_gone) continue;
             if (best < 0 || cnt[k] < cnt[best] || (cnt[k] == cnt[best] && sub[k] > sub[best])) best = k;
           }
         }
+        if (best < 0 && hotv_ > 0 && est > RG_HOT_MAXV * lpv) { hotv_ = 0; over_ = 1; continue; }   /* too large even so: the hot callees go too, the least called first, until it fits */
         if (best < 0) break;
         gone[best] = 1;
         if (g_ncut < 1024) { g_cut[g_ncut++] = c->in[best]->key; cut_any = 1; }
