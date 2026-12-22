@@ -2097,6 +2097,9 @@ static int rg_disp_plan(RCtx *c, RInst *I, const Q2Insn *in, const char *name, i
   memset(d, 0, sizeof(*d));
   if (!rg_trust_on() || !rg_disp_on() || I->g == NULL || name == NULL || qjsaot_region_mode() != 2) return 0;
   nr = qjs_aot_bundle_receivers_named(I->g, in->pc, write ? 1 : 0, name, cl, 32);
+  if (nr >= 1 && rg_prof_on() && getenv("QJS_AOT_REGION_NOCELLPROF") == NULL)
+    /* a receiver whose class no global path leads to (its constructor lives in a closure variable) cannot be bound at init: the access is served as one with no named receiver */
+    for (r = 0; r < nr; r++) if (cl[r].label[0] != '{' && !rg_clctor(c, &cl[r])[0]) { nr = 0; break; }
   if (nr < 1 && rg_prof_on()) {
     /* no receiver the analysis names: the shapes the profile saw at the site, each bound from a receiver that has it (a constructor-made shape: its prototype's
        constructor has the profiled digest) or, for an object literal, built on Object.prototype at init. A read is of an own data slot of a held shape, so the shape
