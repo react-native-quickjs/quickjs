@@ -5844,6 +5844,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           nt1 = qjs_aot_bundle_targets(I->g, in->pc, tg1, 2);
           if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: construct pc %d path %d targets %d\n", in->pc, K->npath, nt1);
           if (nt1 == 1 && rg_noinl(tg1[0])) nt1 = 0;
+          if (nt1 == 1 && rg_cut_has(rg_fncut_key(tg1[0])) && getenv("QJS_AOT_REGION_NOCTORCUT") == NULL) nt1 = 0;   /* a constructor whose expansion refused the region runs out of line */
           if (nt1 == 1 && rg_ctor_many_fields(tg1[0])) nt1 = 0;   /* more fields than a constructed object of the region holds: the constructor runs out of line */
           if (nt1 == 1 && getenv("QJS_AOT_REGION_FALLBACK") != NULL && (tg1[0]->light_var_count > 0 || tg1[0]->ctl_count != 0 || tg1[0]->func_kind != 0)) {
             /* a constructor with a variable area (a derived class's `this`) that is not the forwarding wrapper runs out of line */
