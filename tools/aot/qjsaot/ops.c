@@ -253,6 +253,8 @@ static int e_entry_skip(int g);
 static int e_group_recap(int g);
 static void e_group_test(
     char *out, size_t n, int skip, int cellskip, const char *recv, int g, int site, int write);
+/* The guard that reads a number into an int32 local: the exact int32, or the residue modulo 2^32 of a whole number. */
+static const char *e_i32_guard(const ETypes *t, Q2ValueId v) { return t->mod32 != NULL && t->mod32[v] ? "Q2_I32_MOD" : "Q2_I32_OK"; }
 static int emit_hit_result(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId dv, int dreg,
     const char *raw);
@@ -7345,9 +7347,9 @@ static int emit_typed_opcall(
         fprintf(
             f,
             "    { JSValue _r = AOT_REG(fr, %d);\n"
-            "      if (__builtin_expect(!Q2_I32_OK(_r, i%u), 0)) "
+            "      if (__builtin_expect(!%s(_r, i%u), 0)) "
             "E_GOTO(dx, %d); }\n",
-            reg * 16, (unsigned)v, in->next);
+            reg * 16, e_i32_guard(t, v), (unsigned)v, in->next);
         any = 1;
         break;
       case E_LB_F64:
@@ -8841,6 +8843,8 @@ static int emit_typed_elem_read(
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 &&
       t->lb[dv] != E_LB_F64)
     return 0;
+  if (t->lb[dv] == E_LB_I32 && t->mod32[dv] && t->lb[kv] == E_LB_I32)
+    fprintf(f, "    if (__builtin_expect(Q2_FORCE_MISS || !q2_elem_mod(v%u, (uint32_t)i%u, &i%u), 0))\n", (unsigned)av, (unsigned)kv, (unsigned)dv);
   fprintf(f, "    { JSValue _e;\n");
   /* A TAG key may be a string: an atom's own string (a for-in key) names a plain object's
      property through its shape, along a chain of plain objects, with no op call. */
@@ -8871,9 +8875,9 @@ static int emit_typed_elem_read(
       if (t->lb[dv] == E_LB_I32)
         fprintf(
             f,
-            "        if (__builtin_expect(!Q2_I32_OK(_e, i%u), "
+            "        if (__builtin_expect(!%s(_e, i%u), "
             "0)) { AOT_SET_B(ctx, fr, %d, _e); E_GOTO(dx, %d); }\n",
-            (unsigned)dv, dreg * 16, in->next);
+            e_i32_guard(t, dv), (unsigned)dv, dreg * 16, in->next);
       else if (t->lb[dv] == E_LB_F64)
         fprintf(
             f,
@@ -8995,6 +8999,7 @@ static int emit_typed_elem_write(
 static int emit_hit_result(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId dv,
     int dreg, const char *raw);
+#define E_TOI32_MAX 1440 /* room for the longest expression e_toi32_expr writes */
 static void e_toi32_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a);
 /* The exit stubs (dx) that take the owned result of a call to compiled code, by pc, with
    the register offset it was written to. */
@@ -15401,9 +15406,9 @@ static int emit_hit_result(
   if (t->lb[dv] == E_LB_I32)
     fprintf(
         f,
-        "        if (__builtin_expect(!Q2_I32_OK(%s, i%u), 0)) "
+        "        if (__builtin_expect(!%s(%s, i%u), 0)) "
         "{ AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
-        raw, (unsigned)dv, dreg * 16, raw, in->next);
+        e_i32_guard(t, dv), raw, (unsigned)dv, dreg * 16, raw, in->next);
   else if (t->lb[dv] == E_LB_F64)
     fprintf(
         f,
@@ -15672,7 +15677,7 @@ static int emit_ta_region_read(
           "        if (__builtin_expect(!(_y == _d && !(_y == 0 && signbit(_d))), 0)) E_GOTO(vx, %d);\n"
           "        i%u = _y; }\n",
           in->pc, in->pc, (unsigned)dv);
-    else if (ti.is_u32)
+    else if (ti.is_u32 && !t->mod32[dv])
       fprintf(
           f, "      if (__builtin_expect(_x > 2147483647u, 0)) E_GOTO(vx, %d);\n      i%u = (int32_t)_x;\n", in->pc,
           (unsigned)dv);
@@ -15913,8 +15918,8 @@ static int emit_elem_region_read(
   if (t->lb[dv] == E_LB_I32)
     fprintf(
         f,
-        "      if (__builtin_expect(!Q2_I32_OK(_e, i%u), 0)) E_GOTO(vx, %d);\n",
-        (unsigned)dv, in->pc);
+        "      if (__builtin_expect(!%s(_e, i%u), 0)) E_GOTO(vx, %d);\n",
+        e_i32_guard(t, dv), (unsigned)dv, in->pc);
   else if (t->lb[dv] == E_LB_F64)
     fprintf(
         f,
@@ -17781,7 +17786,7 @@ static int emit_typed_arith_cpool(
   if (kind != REG_CONST_CPOOL) return 0;
   if (sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR) {
     /* a bitwise op with a number constant: both sides go through ToInt32, the constant's at generation time */
-    char xn[160];
+    char xn[E_TOI32_MAX];
     int32_t k;
     const char *bop;
     if (!qjs_aot_pool_num(q2_insn_g(fn, in), idx, &c) || !__builtin_isfinite(c)) return 0;
@@ -17802,7 +17807,7 @@ static int emit_typed_arith_cpool(
     }
     bop = sub == REG_BIN_AND ? "&" : sub == REG_BIN_OR ? "|" : "^";
     {
-      char ex[240];
+      char ex[E_TOI32_MAX + 64];
       if (sub == REG_BIN_SHL) snprintf(ex, sizeof(ex), "(int32_t)((uint32_t)%s << ((uint32_t)%d & 31))", xn, k);
       else if (sub == REG_BIN_SAR) snprintf(ex, sizeof(ex), "(%s >> (%d & 31))", xn, k);
       else snprintf(ex, sizeof(ex), "(%s %s %d)", xn, bop, k);
@@ -17988,7 +17993,7 @@ static int emit_typed_bitwise(
   if (t->lb[a] != E_LB_I32 && t->lb[a] != E_LB_F64) return 0;
   if (t->lb[b] != E_LB_I32 && t->lb[b] != E_LB_F64) return 0;
   {
-    char an[48], bn[48];
+    char an[E_TOI32_MAX], bn[E_TOI32_MAX];
     e_toi32_expr(an, sizeof(an), t, a);
     e_toi32_expr(bn, sizeof(bn), t, b);
     ld = fn->values[d].reg;
@@ -18212,6 +18217,7 @@ static int emit_typed_inc_branch(
 /* A double built only from int32 values by add, subtract and multiply by an immediate is exact while its magnitude stays below 2^53,
    so its ToInt32 is the same arithmetic done modulo 2^32. Writes that wrapped expression into buf and the magnitude bound into *bound;
    returns 0 when a term is not such a value. */
+#define E_WRAP_MAX 1400
 static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int depth, double *bound) {
   const Q2Insn *di;
   if (a >= (Q2ValueId)t->nvalues) return 0;
@@ -18220,22 +18226,21 @@ static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int de
     *bound = 2147483648.0;
     return 1;
   }
-  if (depth > 6 || t->lb[a] != E_LB_F64 || g_e_fn == NULL || a >= (Q2ValueId)g_e_fn->nvalues || g_e_fn->values[a].insn < 0) return 0;
+  if (depth > 12 || t->lb[a] != E_LB_F64 || g_e_fn == NULL || a >= (Q2ValueId)g_e_fn->nvalues || g_e_fn->values[a].insn < 0) return 0;
   di = &g_e_fn->insns[g_e_fn->values[a].insn];
   if (di->own != 0 || di->ndef != 1 || di->def[0] != a) return 0;
   if (di->op == Q2_OP_BINARY && di->nuse == 2 && (di->sub == REG_BIN_ADD || di->sub == REG_BIN_SUB)) {
-    char l[160], r[160];
+    char l[E_WRAP_MAX / 2], r[E_WRAP_MAX / 2];
     double bl, br;
     if (!e_wrap_expr(l, sizeof(l), t, di->use[0], depth + 1, &bl) || !e_wrap_expr(r, sizeof(r), t, di->use[1], depth + 1, &br)) return 0;
     *bound = bl + br;
     if (*bound > 9007199254740992.0) return 0;
-    snprintf(buf, n, "(%s %c %s)", l, di->sub == REG_BIN_ADD ? '+' : '-', r);
-    return 1;
+    return snprintf(buf, n, "(%s %c %s)", l, di->sub == REG_BIN_ADD ? '+' : '-', r) < (int)n;
   }
   {
     int sub = -1;
     int32_t imm = 0;
-    char l[160];
+    char l[E_WRAP_MAX / 2];
     double bl;
     if (di->nuse != 1) return 0;
     if ((di->rop == ROP_binary_imm_s || di->rop == ROP_binary_imm) && di->narg >= 4 && di->arg[1].kind == 'b' &&
@@ -18253,8 +18258,7 @@ static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int de
     if (!e_wrap_expr(l, sizeof(l), t, di->use[0], depth + 1, &bl)) return 0;
     *bound = sub == REG_BIN_MUL ? bl * (imm < 0 ? -(double)imm : (double)imm) : bl + 2147483648.0;
     if (*bound > 9007199254740992.0) return 0;
-    snprintf(buf, n, "(%s %c (uint32_t)%d)", l, sub == REG_BIN_ADD ? '+' : sub == REG_BIN_SUB ? '-' : '*', imm);
-    return 1;
+    return snprintf(buf, n, "(%s %c (uint32_t)%d)", l, sub == REG_BIN_ADD ? '+' : sub == REG_BIN_SUB ? '-' : '*', imm) < (int)n;
   }
 }
 
@@ -18278,7 +18282,7 @@ static void e_toi32_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a) {
     }
   }
   {
-    char w[400];
+    char w[E_WRAP_MAX];
     double bd;
     if (t->lb[a] == E_LB_F64 && getenv("QJS_AOT_NOWRAPEXPR") == NULL && e_wrap_expr(w, sizeof(w), t, a, 0, &bd) && strlen(w) + 16 < n) {
       snprintf(buf, n, "(int32_t)%s", w);
@@ -18349,7 +18353,7 @@ static int emit_typed_arith_imm(
     int is_bit = sub == REG_BIN_OR || sub == REG_BIN_AND || sub == REG_BIN_XOR ||
                  sub == REG_BIN_SHL || sub == REG_BIN_SAR || sub == REG_BIN_SHR;
     if (is_bit) {
-      char xn[160];
+      char xn[E_TOI32_MAX];
       char xrep;
       if (t->lb[a] == E_LB_I32) {
         snprintf(xn, sizeof(xn), "i%u", (unsigned)a);

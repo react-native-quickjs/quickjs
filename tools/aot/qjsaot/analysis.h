@@ -327,6 +327,9 @@ typedef struct ETypes {
      cycle has no least fixpoint above BOT and the pass breaks it optimistically
      (the lowering guards the overflow). */
   uint8_t *loopcnt;
+  /* An I32 that holds its value modulo 2^32: a loaded whole number, or a copy or join of such, that is only ever converted by ToInt32 or
+     summed into something that is. */
+  uint8_t *mod32;
   /* Whether the value is part of the program the emitter will see: it has a
      defining instruction, or it is a live parameter of some block. The IR keeps
      value objects that trivial-parameter removal dropped from the graph (a

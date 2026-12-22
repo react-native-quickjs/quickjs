@@ -805,6 +805,162 @@ static int why_tagged(
   return E_WHY_UNKNOWN_RESULT;
 }
 
+/* ---- numbers used only modulo 2^32 ----------------------------------------
+   An element the profile saw as an int32 or a whole double, whose every use ends in ToInt32 (a bitwise operator, or a sum or difference
+   that itself only reaches one), can be held as an int32: exact sums of whole numbers agree modulo 2^32 with the sums of their
+   residues. The load checks that the number is whole and at most E_MOD_MAX in magnitude, and a chain of sums is accepted only while
+   its bound keeps the original double arithmetic exact. A way out may leave the residue in the frame, because the uses that remain in
+   the interpreter are the same ones. */
+#define E_MOD_MAX 281474976710656.0 /* 2^48 */
+
+static int e_mod_bitwise(const Q2Insn *in) {
+  int sub;
+  switch (in->rop) {
+    case ROP_bitand: case ROP_bitor: case ROP_bitxor: case ROP_shl: case ROP_sar: case ROP_shr:
+      return 1;
+    case ROP_binary_imm: case ROP_binary_imm_s: case ROP_binary_cpool:
+      if (in->narg < 2 || in->arg[1].kind != 'b') return 0;
+      sub = (int)in->arg[1].val;
+      return sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR ||
+             (sub == REG_BIN_SHR && in->rop != ROP_binary_cpool);
+    default:
+      return 0;
+  }
+}
+
+static int e_mod_sum(const Q2Insn *in) {
+  return in->op == Q2_OP_BINARY && in->ndef == 1 && in->own == 0 &&
+         (((in->rop == ROP_add || in->rop == ROP_sub) && in->nuse == 2) ||
+          ((in->rop == ROP_add_imm_s || in->rop == ROP_sub_imm_s) && in->nuse == 1));
+}
+
+static int e_mod_move(const Q2Insn *in) {
+  return (in->rop == ROP_move || in->rop == ROP_move_s) && in->op == Q2_OP_MOVE && in->ndef == 1 && in->nuse == 1 && in->own == 0;
+}
+
+/* Whether the profile proves the elements read through receiver `rv` whole: a copy of one has a numeric record with no fraction in it, and
+   no copy has one with a fraction. */
+static int e_mod_whole(const Q2Func *fn, Q2ValueId rv) {
+  int i, seen = 0;
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *in = &fn->insns[i], *di;
+    const Q2Value *v;
+    if (!e_mod_move(in) || in->use[0] >= (Q2ValueId)fn->nvalues || fn->values[in->use[0]].insn < 0) continue;
+    di = &fn->insns[fn->values[in->use[0]].insn];
+    if (di->rop != ROP_get_element || di->nuse != 2 || di->use[0] != rv) continue;
+    v = &fn->values[in->def[0]];
+    if (!v->has_prof || v->prof_src != 0) continue;
+    if (v->frac || v->nmin < -E_MOD_MAX || v->nmax > E_MOD_MAX) return 0;
+    if (v->nmin < v->nmax) seen = 1;
+  }
+  return seen;
+}
+
+static void e_types_mod32(const Q2Func *fn, const EFacts *facts, ETypes *t) {
+  enum { M = 1, S = 2 }; /* held modulo 2^32; an exact double sum used only modulo 2^32 */
+  int nv = fn->nvalues, i, b, k, n, p, changed, any = 0;
+  uint8_t *st;
+  double *bound;
+  if (getenv("QJS_AOT_NOMOD32") != NULL) return;
+  /* Registers that something reads without an operand naming them: an exception handler, a resumed generator, a closure or `arguments`
+     over the frame, an op that hands the whole frame to the interpreter. */
+  if (fn->g == NULL || fn->g->func_kind != 0 || fn->g->ctl_count != 0) return;
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *in = &fn->insns[i];
+    if (in->nredef > 0 || in->rop == ROP_make_closure || in->rop == ROP_special_object || in->rop == ROP_eval || in->rop == ROP_apply_eval) return;
+  }
+  st = calloc((size_t)nv, 1);
+  bound = calloc((size_t)nv, sizeof(*bound));
+  if (st == NULL || bound == NULL) {
+    free(st);
+    free(bound);
+    return;
+  }
+  for (i = 0; i < fn->ninsns; i++) {
+    const Q2Insn *in = &fn->insns[i];
+    Q2ValueId d;
+    if (in->ndef != 1 || in->own != 0) continue;
+    d = in->def[0];
+    if (d >= (Q2ValueId)nv || t->lb[d] != E_LB_F64) continue;
+    if (facts != NULL && facts->fwd[i] != Q2_NO_VALUE) continue;
+    if (in->rop == ROP_get_element && in->op == Q2_OP_GET_ELEMENT && in->nuse == 2) {
+      if (fn->values[d].has_prof && fn->values[d].ptypes == (Q2_T_INT32 | Q2_T_NUM) && !fn->values[d].frac && e_mod_whole(fn, in->use[0])) {
+        st[d] = M;
+        any = 1;
+      }
+    } else if (e_mod_move(in)) {
+      st[d] = M;
+    } else if (e_mod_sum(in)) {
+      st[d] = S;
+    }
+  }
+  for (b = 0; b < fn->nblocks && any; b++) {
+    for (k = 0; k < fn->blocks[b].nparams; k++) {
+      Q2ValueId v = fn->blocks[b].param_val[k];
+      if (v < (Q2ValueId)nv && t->lb[v] == E_LB_F64 && fn->blocks[b].npreds > 0) st[v] = M;
+    }
+  }
+  /* a value another load was forwarded from has uses under a second name */
+  for (i = 0; i < fn->ninsns && facts != NULL; i++) {
+    if (facts->fwd[i] != Q2_NO_VALUE && facts->fwd[i] < (Q2ValueId)nv) st[facts->fwd[i]] = 0;
+  }
+  for (changed = any; changed;) {
+    changed = 0;
+#define E_MOD_DROP(v_) do { if (st[v_]) { st[v_] = 0; changed = 1; } } while (0)
+    for (i = 0; i < fn->ninsns; i++) {
+      const Q2Insn *in = &fn->insns[i];
+      Q2ValueId d = in->ndef >= 1 ? in->def[0] : Q2_NO_VALUE;
+      int bit = in->own == 0 && in->op != Q2_OP_FALLBACK && in->ndef == 1 && e_mod_bitwise(in);
+      int thru = d != Q2_NO_VALUE && d < (Q2ValueId)nv && st[d] != 0;
+      for (k = 0; k < in->nuse; k++) {
+        Q2ValueId u = in->use[k];
+        if (u >= (Q2ValueId)nv) continue;
+        if (st[u] && !bit && !(thru && (e_mod_sum(in) || (e_mod_move(in) && st[u] == M)))) E_MOD_DROP(u);
+      }
+      /* a call reads its argument window in full */
+      for (k = 0; k < in->win_n && in->win_val != NULL; k++) {
+        if (in->win_val[k] < (Q2ValueId)nv) E_MOD_DROP(in->win_val[k]);
+      }
+      if (!thru || st[d] == 0) continue;
+      if (e_mod_move(in)) {
+        if (in->use[0] >= (Q2ValueId)nv || (st[in->use[0]] != M && t->lb[in->use[0]] != E_LB_I32)) E_MOD_DROP(d);
+      } else if (e_mod_sum(in)) {
+        double s = in->nuse == 1 ? 2147483648.0 : 0.0;
+        for (k = 0; k < in->nuse; k++) {
+          Q2ValueId u = in->use[k];
+          if (u >= (Q2ValueId)nv) s = 1e300;
+          else if (st[u] == M) s += E_MOD_MAX;
+          else if (st[u] == S) s += bound[u] > 0 ? bound[u] : E_MOD_MAX;
+          else if (t->lb[u] == E_LB_I32) s += 2147483648.0;
+          else s = 1e300;
+        }
+        if (s > 9007199254740992.0) E_MOD_DROP(d);
+        else if (s > bound[d]) { bound[d] = s; changed = 1; }
+      }
+    }
+    for (b = 0; b < fn->nblocks; b++) {
+      const Q2Block *pr = &fn->blocks[b];
+      for (n = 0; n < pr->nsucc; n++) {
+        const Q2Block *to = &fn->blocks[pr->succ_block[n]];
+        for (p = 0; p < pr->nedge_args[n] && p < to->nparams; p++) {
+          Q2ValueId a = pr->edge_arg[n][p], v = to->param_val[p];
+          if (a >= (Q2ValueId)nv || v >= (Q2ValueId)nv) continue;
+          if (st[v] == M && st[a] != M && t->lb[a] != E_LB_I32) E_MOD_DROP(v);
+          if (st[a] && (st[a] != M || st[v] != M)) E_MOD_DROP(a);
+        }
+      }
+    }
+#undef E_MOD_DROP
+  }
+  for (i = 0; i < nv && any; i++) {
+    if (st[i] != M) continue;
+    t->lb[i] = E_LB_I32;
+    t->mod32[i] = 1;
+  }
+  free(st);
+  free(bound);
+}
+
 int e_types_run(const Q2Func *fn, const EFacts *facts, ETypes *out) {
   uint8_t *w = NULL;
   uint8_t *fixed = NULL;
@@ -823,6 +979,7 @@ int e_types_run(const Q2Func *fn, const EFacts *facts, ETypes *out) {
   out->arith = calloc((size_t)nv, 1);
   out->loopcnt = calloc((size_t)nv, 1);
   out->live = calloc((size_t)nv, 1);
+  out->mod32 = calloc((size_t)nv, 1);
   w = calloc((size_t)nv, 1);
   fixed = calloc((size_t)nv, 1);
   narrowed = calloc((size_t)nv, 1);
@@ -1124,6 +1281,7 @@ int e_types_run(const Q2Func *fn, const EFacts *facts, ETypes *out) {
     if (lb == E_LB_BOT) lb = E_LB_TAG;
     out->lb[i] = (uint8_t)lb;
   }
+  if (out->mod32 != NULL) e_types_mod32(fn, facts, out);
   for (i = 0; i < fn->ninsns; i++) {
     const Q2Insn *in = &fn->insns[i];
     int d;
@@ -1219,6 +1377,7 @@ void e_types_free(ETypes *t) {
   free(t->arith);
   free(t->loopcnt);
   free(t->live);
+  free(t->mod32);
   memset(t, 0, sizeof(*t));
 }
 
