@@ -18005,10 +18005,10 @@ static int emit_typed_field_read(
         }
         fprintf(
             f,
-            "      static Q2Lmt lmt_%d;\n"
+            "      static Q2Lmt lmt_%d; static Q2StrCell sc_%d;\n"
             "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_lmt_hit(ctx, &lmt_%d, v%u, qjs_aot_ld_u32(%s + %d), &_f, %s) ||\n"
-            "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f)), 1)) {\n",
-            in->pc, in->pc, (unsigned)rv, cb_, in->arg[2].off, pms_, (unsigned)rv, site);
+            "          q2_own_read_hit(pic, holders, v%u, %d, (int)q2_ns, &_f) || q2_strproto_hit(ctx, v%u, &sc_%d, qjs_aot_ld_u32(%s + %d), &_f)), 1)) {\n",
+            in->pc, in->pc, in->pc, (unsigned)rv, cb_, in->arg[2].off, pms_, (unsigned)rv, site, (unsigned)rv, in->pc, cb_, in->arg[2].off);
         lmt_first = 1;
       } else
         fprintf(
