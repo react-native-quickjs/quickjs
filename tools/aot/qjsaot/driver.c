@@ -7232,6 +7232,20 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  *out = r;\n"
         "  return 1;\n"
         "}\n"
+        /* `o[k]` of a plain object by a key the caches above do not take: a symbol, or a string that is no atom's own (a computed name, the index a proxy's trap is given).
+           An own or inherited data property, or undefined where no link of the chain has the name; 0 for anything else. Runs no JavaScript; the value is borrowed. */
+        "static __attribute__((noinline, unused)) int q2_key_plain(JSContext *ctx, JSValue o, JSValue k, JSValue *out)\n"
+        "{\n"
+        "  JSAtom a_;\n"
+        "  int r_, t_ = JS_VALUE_GET_TAG(k);\n"
+        "  if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT || (t_ != JS_TAG_STRING && t_ != JS_TAG_SYMBOL)) return 0;\n"
+        "  if (*(const uint16_t *)((const unsigned char *)JS_VALUE_GET_PTR(o) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_OBJECT) return 0;\n"
+        "  a_ = JS_ValueToAtom(ctx, k);\n"
+        "  if (a_ == 0) { JS_FreeValue(ctx, JS_GetException(ctx)); return 0; }\n"
+        "  r_ = qjs_aot_get_atom_plain(o, a_, out);\n"
+        "  JS_FreeAtom(ctx, a_);\n"
+        "  return r_;\n"
+        "}\n"
         /* A named read `o.name` of a plain object at a site with more shapes than the region inlines: a per-site cache maps the
            receiver's shape to the slot of the name (32 sets of two ways). A hit is proven by the shape entry itself (the name at that slot, a data property),
            so a freed and reused shape address cannot give a wrong slot. A miss reads the own shape and the prototype chain when every

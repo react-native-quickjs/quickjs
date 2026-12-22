@@ -8901,7 +8901,7 @@ static int emit_typed_elem_read(
   /* A TAG key may be a string: an atom's own string (a for-in key) names a plain object's
      property through its shape, along a chain of plain objects, with no op call. */
   {
-    char sk[400] = "";
+    char sk[560] = "";
     if (t->lb[kv] == E_LB_TAG) {
       fprintf(f, "      static Q2KC _kc[Q2_KC_N];\n");
       snprintf(sk, sizeof(sk), " ||\n          q2_forin_read(ctx, v%u, v%u, &_e) ||\n"
@@ -8912,6 +8912,10 @@ static int emit_typed_elem_read(
         size_t n_ = strlen(sk);
         fprintf(f, "      static int32_t sks_ = -1;\n");
         snprintf(sk + n_, sizeof(sk) - n_, " ||\n          q2_priv_read(ctx, v%u, v%u, &sks_, &_e)", (unsigned)av, (unsigned)kv);
+      }
+      if (getenv("QJS_AOT_NOKEYPLAIN") == NULL) {
+        size_t n_ = strlen(sk);
+        snprintf(sk + n_, sizeof(sk) - n_, " ||\n          q2_key_plain(ctx, v%u, v%u, &_e)", (unsigned)av, (unsigned)kv);
       }
     }
     fprintf(

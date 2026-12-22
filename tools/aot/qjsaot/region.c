@@ -5747,11 +5747,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                                   "          } else if (__builtin_expect(!q2_elem_hit_lz(%sv%d, %sv%d, &e_, 1), 0)) {\n"
                                   /* a string key names a property of a plain object through its shape (a per-site cache of the slot found), with no code run; a
                                      key or receiver the cache does not serve leaves */
-                                  "            static Q2KC kc_[Q2_KC_N];\n"
-                                  "            %sif (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0)) goto %s;\n"
+                                  "            static Q2KC kc_[Q2_KC_N]; static int32_t sk_ = -1;\n"
+                                  "            %sif (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0) && !q2_priv_read(ctx, %sv%d, %sv%d, &sk_, &e_) && !q2_key_plain(ctx, %sv%d, %sv%d, &e_)) goto %s;\n"
                                   "          }\n"
                                   "          %sv%d = e_; }\n",
-                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, ab1_, I->pfx, u0, I->pfx, u1, ab2_, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
+                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, ab1_, I->pfx, u0, I->pfx, u1, ab2_, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
           break;
         }
 #include "region_ops_arith.inc"
