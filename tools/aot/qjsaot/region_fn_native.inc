@@ -228,9 +228,9 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
 }
 
 /* `new G(args)` where G is a global the bundle has no single compiled constructor for (a native class, or a constructor the unit does not have): the
-   constructor value is read from the global's binding every time, called by the engine, the result owned by the site's slot. A constructor that is not
+   constructor value is read from the global's binding every time (or, for a class held in a closure variable, is the value `cellv` the region read from it; -2 for a class at a path of fields, which no name finds: the region leaves), called by the engine, the result owned by the site's slot. A constructor that is not
    one leaves before any effect. */
-static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn, int dv, const char *xl) {
+static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn, int cellv, int dv, const char *xl) {
   RInst *I = c->in[ii];
   FILE *o = c->o;
   int k, ki, held_;
@@ -249,8 +249,12 @@ static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn
     fprintf(o, "    { /* new %s(...) at pc %d: a native or unresolved constructor, called out of line */\n", gn, in->pc);
     fprintf(o, "        JSValue av_[%d], cv_;\n", in->win_n > 0 ? in->win_n : 1);
     for (k = 0; k < in->win_n; k++) fprintf(o, "        av_[%d] = %sv%u;\n", k, I->pfx, (unsigned)in->win_val[k]);
-    rg_nat_atom(o, in->pc, gn);
-    fprintf(o, "        if (__builtin_expect(!qjs_aot_global_get(ctx, (uint32_t)nat_%d, &cv_) || !JS_IsConstructor(ctx, cv_), 0)) goto %s;\n", in->pc, xl);
+    if (cellv == -2) fprintf(o, "        cv_ = JS_UNDEFINED; goto %s;\n", xl);
+    else if (cellv >= 0) fprintf(o, "        cv_ = %sv%d;\n        if (__builtin_expect(!JS_IsConstructor(ctx, cv_), 0)) goto %s;\n", I->pfx, cellv, xl);
+    else {
+      rg_nat_atom(o, in->pc, gn);
+      fprintf(o, "        if (__builtin_expect(!qjs_aot_global_get(ctx, (uint32_t)nat_%d, &cv_) || !JS_IsConstructor(ctx, cv_), 0)) goto %s;\n", in->pc, xl);
+    }
     if (rg_nat_kn()) { rg_nat_kn_decl(o); fprintf(o, "        if (nk_ != 4) {\n"); }
     rg_ool_live(c, ii, in, o);
     if (rg_nat_kn()) fprintf(o, "        }\n");

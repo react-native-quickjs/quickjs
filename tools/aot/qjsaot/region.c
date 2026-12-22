@@ -5831,7 +5831,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             q2_free(&wq_);
             if (!wok_) nt1 = 0;
           }
-          if (nt1 != 1) { if (!rg_native_construct(c, ii, in, gn, dv, xl)) return 0; break; }   /* M5: a generic construct out of line (region_fn_native.inc) */
+          if (nt1 != 1) { if (!rg_native_construct(c, ii, in, gn, cd != NULL && cd->rop == ROP_get_var_ref ? bv : K->npath >= 2 ? -2 : -1, dv, xl)) return 0; break; }   /* M5: a generic construct out of line (region_fn_native.inc) */
           K->kind = 0;
           K->tg = tg1[0];
           {
