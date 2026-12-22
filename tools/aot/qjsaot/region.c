@@ -5816,6 +5816,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             char gn_[40];
             int q_;
             if (!rg_atom(in, gn_, sizeof(gn_))) return rg_fail(c, "pc %d: global name", in->pc);
+            /* a load the profile never ran is an exit: as a constant of the init it would keep the region from starting in a host that does not have the global
+               (`alert` on an error path) */
+            if (rg_cold(I, in) && getenv("QJS_AOT_REGION_NOCOLDGCONST") == NULL) {
+              if (c->emit) fprintf(o, "        goto %s; /* get_global: never executed in the profile */\n", xl);
+              break;
+            }
             {
               /* a global the bundle writes at most once (a declaration, or the engine's binding): its value is the constant the init bound, which a
                  fact on the binding keeps true while the word holds */
