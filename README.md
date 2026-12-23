@@ -220,6 +220,31 @@ build stops rather than shipping a bundle the app cannot read.
 Set `RNQJS_BYTECODE=0` (iOS) or `-PrnqjsBytecode=false` (Android) to ship plain
 JavaScript instead.
 
+### Babel preset
+
+React Native's Babel preset rewrites syntax that QuickJS runs as written. The
+package ships the same preset without those rewrites, which makes the bundle and
+its bytecode smaller. It is optional: name it in `babel.config.js` in place of
+`module:@react-native/babel-preset`, and start Metro once with `--reset-cache`.
+
+```js
+module.exports = {
+  presets: ['module:@react-native-quickjs/quickjs/babel-preset'],
+};
+```
+
+Private class members, `async` functions, destructuring, Unicode regular
+expressions and named capture groups are left as written. The preset takes the
+options of React Native's preset, and wraps the version the app has installed; a
+rewrite that version cannot turn off stays on.
+
+| Option | Default | |
+| --- | --- | --- |
+| `lowerBlockScoping` | `true` | Rewrite `let` and `const` to `var`. The bytecode is smaller that way. |
+
+The bundle then needs an engine with this syntax. Keep React Native's preset for
+an app that also ships with Hermes.
+
 ## Ahead-of-time compilation
 
 With `"vm": "register"`, a release build can compile the app's hot functions

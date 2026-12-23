@@ -23,6 +23,7 @@
   "files": [
     "CHANGELOG.md",
     "NOTICE",
+    "babel-preset.js",
     "src",
     "android",
     "apple",
