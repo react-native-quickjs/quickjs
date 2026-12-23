@@ -138,7 +138,7 @@ typedef struct RGlob { char g[40], f[40]; int obj; } RGlob;   /* obj: the value 
 
 /* A construct (`new F(args)` of a global F) in the region: the object is owned by the region (`rn_K`) until it returns or leaves. */
 #define RG_MAXC 256
-typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell, somepath; unsigned fiset, fibad, fidbl, firef; int alen, lone; } RCons;   /* alen: the constant length of a `new Array(n)`, 0 when it is not one; lone: a stack array of its own, not in the field of a stack object */   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
+typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell, somepath; unsigned fiset, fibad, fidbl, firef; int alen, lone, lead, nolead, nlead; } RCons;   /* lead: the leading fields stored on every path (nolead: the fields initializer defines some); nlead: how many of them an object that is not direct is made with */    /* alen: the constant length of a `new Array(n)`, 0 when it is not one; lone: a stack array of its own, not in the field of a stack object */   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
    kvis: the container's aliases (instance, value) the analysis followed, for the reads of `cfield` that would hand out the child */
 
 /* TRUST: a class of the region (AOT-REDESIGN.md, the class table): the allocation site, its constructor's global, and its fields in add order. At the region's first
@@ -2669,19 +2669,21 @@ static int rg_ctor_noreturn(const Q2Func *fn) {
 static int rg_num_field(RCtx *c, int ki, int ni, const char *name);
 static void rg_emit_filled(RCtx *c, FILE *o, int ki) {
   RCons *K = &c->cons[ki];
-  int j, nnum = 0;
+  int j, nnum = 0, nn = K->direct ? K->nn : K->nlead;
   unsigned long long left = 0;
   fprintf(o, "        if (*(const uint16_t *)((const unsigned char *)rgc_s_%s_%d + QJS_AOT_OFF_SHAPE_LAYOUT_ID) != 0", c->hex, ki);
+  /* an object that gained another field was checked by the engine as it took that shape */
+  if (!K->direct) fprintf(o, " && *(const void *const *)((const char *)JS_VALUE_GET_PTR(rn_%d) + QJS_AOT_OFF_JSOBJECT_SHAPE) == rgc_s_%s_%d", ki, c->hex, ki);
   /* a field that holds only numbers meets the claim "no reference" whatever the number is: when that is all the claims of the layout's first eight slots ask of such
      fields, and nothing is asked of the others, no slot has to be read */
-  for (j = 0; j < K->nn && K->nn <= 8; j++) {
+  for (j = 0; j < nn && nn <= 8; j++) {
     int num = rg_num_field(c, ki, j, K->names[j]);
     nnum += num;
     left |= (num ? 0xffull & ~(unsigned long long)QJS_AOT_CLAIM_NOREF : 0xffull) << (8 * j);
   }
   if (nnum > 0) fprintf(o, " && q2_claims_ask(rgc_s_%s_%d, 0x%llxull)", c->hex, ki, left);
   fprintf(o, " && (0");
-  for (j = 0; j < K->nn; j++) fprintf(o, " || Q2_CLAIM_BAD(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY, *q2_slotp(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY))", ki, j, ki, j);
+  for (j = 0; j < nn; j++) fprintf(o, " || Q2_CLAIM_BAD(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY, *q2_slotp(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY))", ki, j, ki, j);
   fprintf(o, ")) qjs_aot_object_filled(ctx, rn_%d);\n", ki);
 }
 
@@ -5574,16 +5576,22 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               if (K->nn >= 32 || strlen(nm) >= sizeof(K->names[0])) return rg_fail(c, "pc %d: too many fields in a constructed object", in->pc);
               snprintf(K->names[K->nn++], sizeof(K->names[0]), "%s", nm);
               if (!rg_every_path(c, K, I)) K->somepath = 1;
+              else if (!K->somepath) K->lead++;
             }
             if (K->esc) return rg_fail(c, "pc %d: .%s is stored by the constructor after the object was seen", in->pc, nm);
             K->seen |= 1u << ni;
-            if (c->emit && K->direct && rg_ty_num(I, u1) && rg_num_field(c, I->cons - 1, ni, nm))
+            if (c->emit && (K->direct || ni < K->nlead) && rg_ty_num(I, u1) && rg_num_field(c, I->cons - 1, ni, nm))
               /* a number over undefined or a number: nothing to count or to release, whether the object is young or not */
               fprintf(o, "        *q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY) = %sv%d;   /* .%s: numbers only until the object is seen */\n", I->pfx, u0, ni, I->pfx, u1, nm);
-            else if (c->emit && K->direct)
+            else if (c->emit && (K->direct || ni < K->nlead))
               /* the object was made in its final shape: the field's slot is its place in the list, and it held undefined */
               /* (a nursery cell's slot is uncounted: the store takes no count) */
               fprintf(o, "        { JSValue nv_ = %sv%d, *sp_ = q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY); if (Q2_YCR(%sv%d)) *sp_ = nv_; else { JSValue old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); } }\n", I->pfx, u1, I->pfx, u0, ni, I->pfx, u0);
+            else if (c->emit && getenv("QJS_AOT_REGION_NODEFCACHE") == NULL)
+              /* a field only some objects of the constructor get: the store's own cached transition, the engine's define when that has none */
+              fprintf(o, "        { static uint64_t ac_[4]; if (__builtin_expect(!qjs_aot_define_add_c(ctx, %sv%d, rgc_at_%s_%d[%d], %sv%d, ac_), 0)) {\n          JSValue nv_ = %sv%d; q2_dup_p(nv_);\n"
+                         "          if (__builtin_expect(JS_DefinePropertyValue(ctx, %sv%d, rgc_at_%s_%d[%d], nv_, JS_PROP_C_W_E) <= 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; } } }\n",
+                      I->pfx, u0, c->hex, I->cons - 1, ni, I->pfx, u1, I->pfx, u1, I->pfx, u0, c->hex, I->cons - 1, ni, xl);
             else if (c->emit)
               fprintf(o, "        { JSValue nv_ = %sv%d; q2_dup_p(nv_);\n          if (__builtin_expect(JS_DefinePropertyValue(ctx, %sv%d, rgc_at_%s_%d[%d], nv_, JS_PROP_C_W_E) <= 0, 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; } }\n",
                       I->pfx, u1, I->pfx, u0, c->hex, I->cons - 1, ni, xl);
@@ -6333,6 +6341,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                          "          if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n",
                       getenv("QJS_AOT_NOINLALLOC") != NULL ? "qjs_aot_new_from_shape_cap" : kr_[0] ? "q2_new_from_shape_k" : "q2_new_from_shape_cap", c->hex, ki, ccap_, kr_, xl, rel_, ki);
             }
+            else if (c->emit && K->nlead > 0)
+              /* made with the leading fields that every path stores (undefined until then), and with room for the others */
+              fprintf(o, "        { JSValue t_ = q2_new_from_shape_cap(ctx, rgc_s_%s_%d, %du);\n"
+                         "          if (__builtin_expect(JS_IsException(t_), 0)) { JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n",
+                      c->hex, ki, rg_cons_cap(K) > (unsigned)K->nn ? rg_cons_cap(K) : (unsigned)K->nn, xl, rel_, ki);
             else if (c->emit) {
               fprintf(o, "        { JSValue t_; int rc_ = qjs_aot_construct_this_cap(ctx, (JSObject *)JS_VALUE_GET_PTR(rgc_f_%s_%d), &t_, %du);\n"
                          "          if (__builtin_expect(rc_ <= 0, 0)) { if (rc_ < 0) JS_FreeValue(ctx, JS_GetException(ctx)); goto %s; }\n          %s; rn_%d = t_; }\n", c->hex, ki, rg_cons_cap(K), xl, rel_, ki);
@@ -6349,6 +6362,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               for (jn = 0; K->direct && jn < K->nn; jn++) if (!qjs_aot_bundle_site_field_name(K->site, jn, fn_, sizeof(fn_)) || strcmp(fn_, K->names[jn]) != 0) K->direct = 0;
               if (K->direct && qjs_aot_bundle_site_field_name(K->site, K->nn, fn_, sizeof(fn_))) K->direct = 0;
               if (!K->direct && getenv("QJS_AOT_REGION_NODIRECT") == NULL && K->nn > 0 && K->site <= 0 && !K->somepath) K->direct = 1;   /* no field list to compare with: every field is stored on every path */
+              /* some field is stored on some paths only: the object starts with the fields before it */
+              K->nlead = !K->direct && K->site <= 0 && !K->nolead && getenv("QJS_AOT_REGION_NOLEAD") == NULL ? K->lead : 0;
               if (K->esc && !K->direct) return rg_fail(c, "pc %d: the object of new %s is seen while it is built and is not made in its final shape", in->pc, gn);
               /* a field the prototype chain holds a default for: a direct object is made with the default in its slot (the learn binds the value, a fact on the property keeps it), so a read before the
                  store gives the default and the store replaces it; the engine's define over a default is the same as over nothing */
@@ -6363,7 +6378,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                   if (ni2 < K->nn) return rg_fail(c, "pc %d: new %s: .%s is read before its store and the object is not made in its final shape", in->pc, gn, K->rbs[jn]);
                 }
             }
-            if (c->emit && K->direct && !K->esc && !K->stack) rg_emit_filled(c, o, ki);   /* a stack object is checked against the claims when (if) it migrates */
+            if (c->emit && (K->direct || K->nlead > 0) && !K->esc && !K->stack) rg_emit_filled(c, o, ki);   /* a stack object is checked against the claims when (if) it migrates */
             if (c->emit) fprintf(o, "        %sv%d = rn_%d;\n", I->pfx, dv, ki);
           }
           break;
@@ -6918,7 +6933,7 @@ static void rg_emit_init(RCtx *c) {
     }
   }
   fprintf(o, "static uint32_t rgga_%s[%d]; static uint32_t rg_bna_%s[%d]; static JSValue rgp_%s[%d]; static JSObject *rgp_o_%s[%d];\n", h, c->ngv > 0 ? c->ngv : 1, h, c->nbna > 0 ? c->nbna : 1, h, c->ncp > 0 ? c->ncp : 1, h, c->ncp > 0 ? c->ncp : 1);
-  for (q = 0; q < c->ncons; q++) if (c->cons[q].kind == 0 && c->cons[q].direct && !c->cons[q].rslot) fprintf(o, "static void *rgc_s_%s_%d;\n", h, q);
+  for (q = 0; q < c->ncons; q++) if (c->cons[q].kind == 0 && (c->cons[q].direct || c->cons[q].nlead > 0) && !c->cons[q].rslot) fprintf(o, "static void *rgc_s_%s_%d;\n", h, q);
   fprintf(o, "static uint8_t rg_ini_%s, rg_itry_%s;\n", h, h);
   /* init failures and the entries the fallback (the speculative body, aot_fs_) served instead of the region; QJS_AOT_STATS=1 prints them at exit */
   fprintf(o, "static uint32_t rg_ifail_%s, rg_byp_%s;\nstatic JSValue aot_fs_%s(JSContext *, JSRegRun *, JSValue *, uint32_t);\n", h, h, h);
@@ -7271,17 +7286,18 @@ static void rg_emit_init(RCtx *c) {
       snprintf(fail_, sizeof(fail_), "{ %s goto out; }", fs ? "fprintf(stderr, \"region init fixed cell\\n\");" : "");
       rg_fc_emit_checks(c, o, co_, fo_, fail_);
     }
-    if (K->kind == 0 && K->direct) {
+    if (K->kind == 0 && (K->direct || K->nlead > 0)) {
+      const int np_ = K->direct ? K->nn : K->nlead;   /* the fields the object is made with */
       /* the region makes these objects itself: the engine's first-construct work (the unit's layout chain) is done here */
       fprintf(o, "  qjs_aot_ctor_prepare(ctx, rgc_f_%s_%d);\n", h, q);
       fprintf(o, "  P = JS_UNDEFINED; if (!rg_dat_%s(ctx, rgc_f_%s_%d, \"prototype\", &P) || JS_VALUE_GET_TAG(P) != JS_TAG_OBJECT)", h, h, q); RG_FAIL_("construct prototype");
-      fprintf(o, "  { uint32_t at_[%d]; int i_;\n", K->nn > 0 ? K->nn : 1);
-      for (j = 0; j < K->nn; j++) { char fx_[64]; snprintf(fx_, sizeof(fx_), "rgc_f_%s_%d", h, q); rg_emit_class_atom(o, K->names[j], j, fx_, fs, "P"); }
-      fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, P, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, q, K->nn, K->nn);
+      fprintf(o, "  { uint32_t at_[%d]; int i_;\n", np_ > 0 ? np_ : 1);
+      for (j = 0; j < np_; j++) { char fx_[64]; snprintf(fx_, sizeof(fx_), "rgc_f_%s_%d", h, q); rg_emit_class_atom(o, K->names[j], j, fx_, fs, "P"); }
+      fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, P, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, q, np_, np_);
       fprintf(o, "  JS_FreeValue(ctx, P); P = JS_UNDEFINED;\n  if (rgc_s_%s_%d == NULL || q2_phn >= Q2_PH_MAX)", h, q); RG_FAIL_("construct shape");
       fprintf(o, "  q2_ph[q2_phn++] = rgc_s_%s_%d;\n", h, q);
       if (rg_img_ok(K)) fprintf(o, "  rg_imgok_%s_%d = (uint8_t)rg_img_build(ctx, rgc_s_%s_%d, %uu, rg_img_%s_%d, RGIMGW_%s_%d);\n", h, q, h, q, K->late ? rg_cons_cap(K) : 0u, h, q, h, q);
-      if (getenv("QJS_AOT_REGION_SHAPECHECK") != NULL) {
+      if (getenv("QJS_AOT_REGION_SHAPECHECK") != NULL && K->direct) {
         fprintf(o, "  { JSValue i_ = JS_CallConstructor(ctx, rgc_f_%s_%d, 0, NULL); if (JS_IsException(i_)) JS_FreeValue(ctx, JS_GetException(ctx)); else { const void *is_ = *(const void *const *)((const char *)JS_VALUE_GET_PTR(i_) + QJS_AOT_OFF_JSOBJECT_SHAPE);\n", h, q);
         fprintf(o, "    fprintf(stderr, \"shapecheck construct %s %%s: instance %%p class %%p\\n\", is_ == rgc_s_%s_%d ? \"SAME\" : \"DIFFERENT\", is_, rgc_s_%s_%d); JS_FreeValue(ctx, i_); } }\n", K->gname, h, q, h, q);
       }
@@ -7422,7 +7438,7 @@ static void rg_emit_learners(RCtx *c) {
       fprintf(o, "static JSValue rgc_f_%s_%d; static JSObject *rgc_fo_%s_%d; static JSAtom rgc_at_%s_%d[32]; static uint8_t rgc_ok_%s_%d, rgc_try_%s_%d;\n", h, ki, h, ki, h, ki, h, ki, h, ki);
       fprintf(o, "static JSValue rgc_dv_%s_%d[16];   /* the prototype defaults a direct object starts with (primitives: no reference is held) */\n", h, ki);
       if (K->varcell) {
-        if (K->kind == 0 && K->direct) fprintf(o, "static void *rgc_s_%s_%d;\n", h, ki);
+        if (K->kind == 0 && (K->direct || K->nlead > 0)) fprintf(o, "static void *rgc_s_%s_%d;\n", h, ki);
         fprintf(o, "static int rg_clearn_%s_%d(JSContext *ctx, JSValue fv_in)\n{\n", h, ki);
         fprintf(o, "  JSValue gv = JS_UNDEFINED, fv = JS_UNDEFINED, pv = JS_UNDEFINED, cur = JS_UNDEFINED, nx, hd[4] = { JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED }; JSAtom ga, pa; JSAotFact *k_; int ok = 0, i, depth;\n");
         fprintf(o, "  if (rgc_try_%s_%d >= 4) return 0;\n  rgc_try_%s_%d++;\n  if (JS_VALUE_GET_TAG(fv_in) != JS_TAG_OBJECT) return 0;\n  fv = JS_DupValue(ctx, fv_in);\n", h, ki, h, ki);
@@ -7495,12 +7511,13 @@ static void rg_emit_learners(RCtx *c) {
       fprintf(o, "  if (!qjs_aot_facts_commit(ctx, &rg_fw_%s, 1)) { %s goto out; }\n", h, fs_ ? "fprintf(stderr, \"region learn: construct facts refused\\n\");" : "");
       /* the region holds no reference to the function: the global binding owns it, and the fact above breaks before that changes */
       if (K->varcell) {
-        if (K->kind == 0 && K->direct) {
+        if (K->kind == 0 && (K->direct || K->nlead > 0)) {
           int j_;
+          const int np_ = K->direct ? K->nn : K->nlead;
           fprintf(o, "  qjs_aot_ctor_prepare(ctx, fv);\n");
-          fprintf(o, "  { uint32_t at_[%d]; int i_;\n", K->nn > 0 ? K->nn : 1);
-          for (j_ = 0; j_ < K->nn; j_++) { rg_emit_class_atom(o, K->names[j_], j_, "fv", fs_, "pv"); }
-          fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, pv, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, ki, K->nn, K->nn);
+          fprintf(o, "  { uint32_t at_[%d]; int i_;\n", np_ > 0 ? np_ : 1);
+          for (j_ = 0; j_ < np_; j_++) { rg_emit_class_atom(o, K->names[j_], j_, "fv", fs_, "pv"); }
+          fprintf(o, "    rgc_s_%s_%d = qjs_aot_class_shape(ctx, pv, at_, %d);\n    for (i_ = 0; i_ < %d; i_++) JS_FreeAtom(ctx, (JSAtom)at_[i_]); }\n", h, ki, np_, np_);
           fprintf(o, "  if (rgc_s_%s_%d == NULL || q2_phn >= Q2_PH_MAX) goto out;\n  q2_ph[q2_phn++] = rgc_s_%s_%d;\n", h, ki, h, ki);
           if (rg_img_ok(K)) fprintf(o, "  rg_imgok_%s_%d = (uint8_t)rg_img_build(ctx, rgc_s_%s_%d, %uu, rg_img_%s_%d, RGIMGW_%s_%d);\n", h, ki, h, ki, K->late ? rg_cons_cap(K) : 0u, h, ki, h, ki);
         }

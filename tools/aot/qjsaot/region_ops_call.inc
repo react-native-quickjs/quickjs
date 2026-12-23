@@ -197,6 +197,7 @@
                 if (c->emit) return rg_fail(c, "pc %d: .%s was not seen by the first pass", in->pc, fi_.nm[q_]);
                 if (K->nn >= 32) return rg_fail(c, "pc %d: too many fields in a constructed object", in->pc);
                 snprintf(K->names[K->nn++], sizeof(K->names[0]), "%s", fi_.nm[q_]);
+                K->nolead = 1;
               }
               if (K->esc) return rg_fail(c, "pc %d: .%s is defined by the fields initializer after the object was seen", in->pc, fi_.nm[q_]);
               /* a private field is a slot of the final shape: an object the engine defines field by field would need the private symbol, which the region does not hold */
