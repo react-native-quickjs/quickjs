@@ -341,6 +341,11 @@ static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call,
     if (cf_ != NULL && call->win_n == 1 && rg_tyof(I, (int)call->def[0]) == RT_F64 && (at_ == RT_F64 || at_ == RT_I32) && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
       if (at_ == RT_F64) fprintf(o, "    %s = __JS_NewFloat64(%s(%sd%d));   /* Math.%s() at pc %d on a typed double */\n", resvar, cf_, I->pfx, av_, method, call->pc);
       else fprintf(o, "    %s = __JS_NewFloat64(%s((double)%si%d));   /* Math.%s() at pc %d on a typed int */\n", resvar, cf_, I->pfx, av_, method, call->pc);
+    } else if (id == QJS_AOT_INTR_FLOOR && call->win_n == 1 && at_ == RT_F64 && rg_tyof(I, (int)call->def[0]) == RT_I32 && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
+      /* a typed double whose floor the profile saw to be an int: truncated and stepped down; -0 and what is no int32 leave */
+      fprintf(o, "    { double x_ = %sd%d; int32_t t_;   /* Math.floor() at pc %d on a typed double, an int */\n", I->pfx, av_, call->pc);
+      fprintf(o, "      if (__builtin_expect(!(x_ >= -2147483648.0 && x_ < 2147483648.0), 0)) goto %s;\n      t_ = (int32_t)x_; t_ -= x_ < (double)t_;\n", xr);
+      fprintf(o, "      if (__builtin_expect(t_ == 0 && __builtin_signbit(x_), 0)) goto %s;\n      %s = JS_MKVAL(JS_TAG_INT, t_); }\n", xr, resvar);
     } else {
   fprintf(o, "    { /* Math.%s() at pc %d: the engine's builtin, inline */\n      JSValue o_;\n", method, call->pc);
   fprintf(o, "      if (__builtin_expect(!q2_intr(%d, q2_numv(%sv%u), %s, &o_), 0)) goto %s;\n      %s = rg_numnorm(o_);\n    }\n", id, I->pfx, (unsigned)call->win_val[0], b, xr, resvar);

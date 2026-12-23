@@ -86,8 +86,10 @@
             if (c->emit) {
               fprintf(o, "        { JSValue *vp_ = q2_vref_ptr(");
               rg_cellfn(o, I, is_root);
-              fprintf(o, ", %d), o_ = *vp_, n_ = %sv%d;\n          *vp_ = Q2_DUPC(ctx, n_); Q2_FREEC(ctx, o_); }\n", slot_, I->pfx, u0);
+              fprintf(o, ", %d), o_ = *vp_, n_ = %sv%d;\n          *vp_ = %s; Q2_FREEC(ctx, o_); }\n", slot_, I->pfx, u0, rg_ty_num(I, u0) ? "n_" : "Q2_DUPC(ctx, n_)");
             }
+            c->ncellm = 0;   /* another slot or function can name the same cell */
+            if (rg_ty_num(I, u0)) rg_cellm_set(c, I, slot_, u0);
             break;
           }
           if (slot_ >= I->g->closure_count || I->g->closure_type[slot_] != 0) return rg_fail(c, "pc %d: put_var_ref of a variable that is not a root local", in->pc);

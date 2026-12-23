@@ -283,6 +283,7 @@ typedef struct RCtx {
      result values, and the stub that continues the builtin in the engine from the element being run (the loop's state is in function-scope locals, cbk_/cbl_/cbr_) */
   int cbany; struct RCb { int inst, ci, pc, special, reduce, cpool, recv, dst, stub, poison, hasinit; int meth; uint64_t hoist, hput; } cb[8]; int ncb;
   uint32_t cbmeth;   /* the builtin methods the init must find as the engine's (bit per RCbMeth) */
+  int cellm[8][3], ncellm;   /* instance, slot, value: rg_cellm_find */
 } RCtx;
 static void rg_vb_mat(RStr *out, const RInst *I, const struct RVB *vb, const char *hex);
 int qjs_aot_bundle_global_func(const char *name, char hex[33]);
@@ -2269,6 +2270,7 @@ static int rg_gen_neutral(int rop) {
     case ROP_move_s: case ROP_load_i8_s: case ROP_get_var_ref: case ROP_to_propkey: case ROP_to_propkey2:
     case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_neg: case ROP_inc: case ROP_dec: case ROP_not:
     case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_strict_eq: case ROP_strict_neq:
+    case ROP_bitand: case ROP_bitor: case ROP_bitxor: case ROP_shl: case ROP_sar: case ROP_shr:
       return 1;
     default:
       return 0;
@@ -4823,6 +4825,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         }
         if (eff_) { rg_cen_point(c, I, in->pc); I->ieff = 1; }
       }
+      if (k == 0 || !(rg_gen_neutral(in->rop) || in->rop == ROP_put_var_ref)) c->ncellm = 0;
       I->lastcall = I->nextcall;
       if (in->rop == ROP_call_method || in->rop == ROP_call || in->rop == ROP_construct || in->rop == ROP_apply_arguments) I->nextcall = idx;
       for (pj_ = 0; pj_ < I->npend; ) { if (I->pend[pj_].end <= idx) { memmove(&I->pend[pj_], &I->pend[pj_ + 1], (size_t)(I->npend - pj_ - 1) * sizeof(I->pend[0])); I->npend--; } else pj_++; }
