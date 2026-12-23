@@ -194,6 +194,12 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
   return 1;
 }
 
+/* An op the region otherwise takes for one that runs no code has run some (an accessor): what was learned of any object's shape before it no longer holds. */
+static void rg_code_ran(RCtx *c, FILE *o) {
+  c->dsx_ep++;
+  c->ncellm = 0;
+  if (c->emit && rg_rmemo_on()) fprintf(o, "          rggen_++;\n");
+}
 /* `recv.name` read out of line by the engine: an accessor (a getter runs code the region cannot see) or a property no class position proves. The result is owned by the site's slot. */
 int qjs_aot_bundle_getter_atom(uint32_t atom);
 int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
@@ -209,7 +215,7 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
   ki = rg_cons(c, I->id, in->pc);
   if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", in->pc);
   c->cons[ki].kind = 2;
-  if (!c->emit) { c->opaque = 1; c->ool = 1; c->nnative++; return 1; }
+  if (!c->emit) { c->opaque = 1; c->ool = 1; c->nnative++; rg_code_ran(c, o); return 1; }
   rg_mark_eff(c, ii);
   {
     char xn[32], xo[32], rel_[96], rv[48];
@@ -241,6 +247,7 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
     rg_emit_cap(c, ii, in->pc, o);
     fprintf(o, "          r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
     rg_emit_uncap(c, ii, o);
+    rg_code_ran(c, o);
     fprintf(o, "          if (__builtin_expect(JS_IsException(r_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n        }\n");
     fprintf(o, "          %s; rn_%d = r_; %sv%d = r_; }\n", rel_, ki, I->pfx, dv);
     rg_xlabel(c, rg_xit_x(c, ii, in->next), in->pc, "native-facts", xo, sizeof(xo));
