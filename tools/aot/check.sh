@@ -23,6 +23,7 @@
 #   JOBS           parallel compiles (default: nproc)
 #   BOX2D          box2d checksum script for t1+ (default .local/box2d-gap/check.js)
 #   OCTANE=1       run the Octane rows in t3
+#   NB64=1         one 64-bit word per value (QJS_NAN_BOXING64) in the engine, the generator and the units
 #   UPDATE_GOLDEN=1  refresh tools/aot/kernels2/golden/*.ir in t0
 #   KEEP=1         keep $WORK on failure (it is always kept; KEEP=0 deletes it)
 set -uo pipefail
@@ -44,6 +45,9 @@ GEN=qjsaot
 BOX2D=${BOX2D:-.local/box2d-gap/check.js}
 [ -f "$BOX2D" ] || BOX2D=""
 BASE="-g -std=gnu11 -D_GNU_SOURCE -I$S"
+# NB64=1: the engine, the generator and the units hold a value in one 64-bit word (QJS_NAN_BOXING64) instead of a 16-byte struct
+export NB64=${NB64:-0}
+[ "$NB64" = 1 ] && BASE="$BASE -DQJS_NAN_BOXING64=1"
 
 TIER=${1:-t0}
 shift || true
@@ -63,6 +67,7 @@ die()  { printf 'check: %s\n' "$*" >&2; exit 2; }
 hash_of() { sha256sum -- "$@" 2>/dev/null | sha256sum | cut -c1-16; }
 
 ENG_HASH=$(hash_of $S/quickjs.c $S/libregexp.c $S/libunicode.c $S/dtoa.c $S/*.h $S/*.inc)
+[ "$NB64" = 1 ] && ENG_HASH=$ENG_HASH-nb64
 select_gen() {
   GEN_SRC=(tools/aot/qjsaot/*.c)
   # the generator links the engine and takes the unit's layout from it: an engine change is a new generator
@@ -207,7 +212,7 @@ run_ir_verify() {
 # fails if the hash differs -- the regression guard for exactly that bug.
 layout_hash_probe() {
   local out
-  out=$(cd "$ROOT" && tools/aot/layout-audit.sh 2>&1) || { fail=$((fail + 1)); log "FAIL layout audit"; echo "$out" | sed -n '1,6p'; return; }
+  out=$(cd "$ROOT" && QJSC="$WORK/eng/$ENG_HASH/rt/qjsc" tools/aot/layout-audit.sh 2>&1) || { fail=$((fail + 1)); log "FAIL layout audit"; echo "$out" | sed -n '1,6p'; return; }
   log "ok   $out"
 }
 

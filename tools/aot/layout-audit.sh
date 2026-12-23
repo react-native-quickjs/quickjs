@@ -16,17 +16,19 @@ S=$ROOT/engine/quickjs-ng
 CC=${CC:-clang}
 QJSC=${QJSC:-$ROOT/build-regvm/qjsc}
 [ -x "$QJSC" ] || { echo "layout-audit: no qjsc at $QJSC (set QJSC)" >&2; exit 1; }
+# NB64=1: audit the layout with one 64-bit word per value (QJS_NAN_BOXING64)
+NB=; [ "${NB64:-0}" = 1 ] && NB=-DQJS_NAN_BOXING64=1
 W=$(mktemp -d "${TMPDIR:-/tmp}/qjs-layout-XXXXXX")
 trap 'rm -rf "$W"' EXIT
 # The generator reads qjsc bytecode, as benchmarks and apps do, not source.
-"$QJSC" "$ROOT/tools/aot/kernels2/01-arith.js" "$W/01-arith.bc" >/dev/null 2>&1 ||
+"$QJSC" --aot-input "$ROOT/tools/aot/kernels2/01-arith.js" "$W/01-arith.bc" >/dev/null 2>&1 ||
   { echo "layout-audit: qjsc failed" >&2; exit 1; }
 
 hash_for() {
   local defs=$1 dir=$W/$2
   mkdir -p "$dir"
   # shellcheck disable=SC2086
-  "$CC" -O1 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 $defs \
+  "$CC" -O1 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 $defs $NB \
       -DQJS_REGVM=1 -DQJS_AOT_GEN=1 -I"$S" \
       "$ROOT"/tools/aot/qjsaot/*.c "$S/quickjs.c" "$S/libregexp.c" \
       "$S/libunicode.c" "$S/dtoa.c" -o "$dir/gen" -lm >/dev/null 2>&1 ||
