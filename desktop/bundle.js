@@ -90,7 +90,7 @@ function qjscFor(vm) {
   const hash = crypto.createHash('sha256');
   hash.update(vm);
   for (const file of inputs) hash.update(fs.readFileSync(file));
-  for (const header of fs.readdirSync(ENGINE).filter(f => f.endsWith('.h'))) {
+  for (const header of fs.readdirSync(ENGINE).filter(f => /\.(h|inc)$/u.test(f))) {
     hash.update(fs.readFileSync(path.join(ENGINE, header)));
   }
   const key = hash.digest('hex').slice(0, 16);
