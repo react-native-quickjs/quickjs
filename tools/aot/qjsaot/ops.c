@@ -8866,6 +8866,7 @@ static int emit_typed_define_field(
   int oreg, vreg;
   Q2ValueId ov, vv;
   if (!have_types || t == NULL || cur == NULL || g_e_inl || in->own > 0 || getenv("QJS_AOT_NODEFFIELDFAST") != NULL) return 0;
+  if (g_e_fl) return 0; /* the define helper reads the bytecode through the frame */
   if (in->narg < 3 || in->arg[0].kind != 'r' || in->arg[1].kind != 'a' || in->arg[1].off < 0 || in->arg[2].kind != 'r') return 0;
   if (in->ndef != 0) return 0;
   if ((in->arg[0].val % Q2_RS) || (in->arg[2].val % Q2_RS) || in->arg[0].val < 0 || in->arg[2].val < 0) return 0;
@@ -8878,7 +8879,7 @@ static int emit_typed_define_field(
   if (!e_priv_arg(t, ov, ao, sizeof(ao), 1) || !e_priv_arg(t, vv, av, sizeof(av), 0)) return 0;
   if (!e_redef_carry_ok(fn, in, t, cur, -1)) return 0;
   {
-    int key = 0, si = g_e_fl ? -1 : e_spread_define(fn, in, hex, &key);
+    int key = 0, si = e_spread_define(fn, in, hex, &key);
     fprintf(f, "    {\n"
                "      unsigned char *_rt = *(unsigned char **)((unsigned char *)ctx + QJS_AOT_OFF_CTX_RT); int _h = 0;\n");
     if (si >= 0)
@@ -8908,10 +8909,8 @@ static int emit_typed_define_field(
   }
   e_redef_carry(f, fn, in, t, cur, -1);
   fprintf(f, "      } else {\n");
-  if (!g_e_fl) {
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", oreg * Q2_RS, ao);
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * Q2_RS, av);
-  }
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", oreg * Q2_RS, ao);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * Q2_RS, av);
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
   fprintf(f, "      }\n    }\n");
   return 1;
