@@ -82,6 +82,30 @@ if(QJS_REGVM)
   if(NOT QJS_REGVM_RECORD)
     target_compile_definitions(quickjs PUBLIC QJS_REGVM_RECORD=0)
   endif()
+
+  # Every handler keeps its own dispatch jump, which the processor predicts by
+  # its address: merged tails would share one. A handler starts a 32-byte block
+  # of its own, so that its speed does not depend on what is linked before it.
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set_property(SOURCE "${QUICKJS_DIR}/quickjs.c" APPEND PROPERTY
+      COMPILE_OPTIONS "-mllvm" "-enable-tail-merge=false" "-falign-functions=32")
+  endif()
+endif()
+
+# One 64-bit word per value (`QJS_NAN_BOXING64=1`) instead of a 16-byte struct.
+# It changes quickjs.h, so the definition is public. On by default in a 64-bit
+# register-VM build. Generated AOT code and the AOT profiler work on 16-byte
+# values, so with either of them it is off.
+set(_qjs_nb64 OFF)
+if(QJS_REGVM AND NOT QJS_AOT AND NOT QJS_AOT_PROFILE AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(_qjs_nb64 ON)
+endif()
+option(QJS_NAN_BOXING64 "Hold a JavaScript value in one 64-bit word" ${_qjs_nb64})
+if(QJS_NAN_BOXING64)
+  if(QJS_AOT OR QJS_AOT_PROFILE)
+    message(FATAL_ERROR "QJS_NAN_BOXING64=ON cannot be combined with QJS_AOT=ON or QJS_AOT_PROFILE=ON")
+  endif()
+  target_compile_definitions(quickjs PUBLIC QJS_NAN_BOXING64=1)
 endif()
 
 # Ahead-of-time compilation of the register VM (`QJS_AOT=1`). The generator
