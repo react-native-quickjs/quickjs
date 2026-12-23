@@ -4411,7 +4411,7 @@ static int bn_name_cmp(const void *a, const void *b) { return strcmp(*(char *con
 int qjs_aot_bundle_names(const char *name) {
   static char **tab;
   static int n = -1;
-  if (g_bctx == NULL || g_bnfuncs <= 0) return 1;
+  if (g_bctx == NULL || g_bnfuncs <= 0 || g_bfn == NULL) return 1;
   if (n < 0) {
     uint32_t last = 0;
     int i, k, a, cap = 0, u;
