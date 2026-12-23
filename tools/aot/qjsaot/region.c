@@ -9250,7 +9250,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       }
       free(sub); free(gone); free(has_ch); free(cnt);
     }
-    if (vt > (getenv("QJS_AOT_REGION_MAXV") ? atoi(getenv("QJS_AOT_REGION_MAXV")) : 2800)) { snprintf(why, whyn, "too large: %d values in %d inlined instances (profitability)", vt, c->nin); goto cleanup; }
+    /* the size the cut above settles for: a region it kept whole at this size is made of callees called at least as often as the region is entered */
+    if (vt > (getenv("QJS_AOT_REGION_MAXV") ? atoi(getenv("QJS_AOT_REGION_MAXV")) : RG_HOT_MAXV)) { snprintf(why, whyn, "too large: %d values in %d inlined instances (profitability)", vt, c->nin); goto cleanup; }
   }
   {
     /* a profiled method dispatch with no bound receiver shapes would emit a helper that always fails */
