@@ -43,6 +43,46 @@ static bool RunOnce(int n) {
   return ok;
 }
 
+// A runtime whose array and generator iterators are the original ones, then one whose are replaced. The second runtime's
+// context often gets the address of the first's, and `bumps` property writes bring the first runtime's prototype epoch
+// to the second's: what the engine found out about the first one's iterators must not be used for the second.
+static std::string RunSource(const std::string &src) {
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = JS_NewContext(rt);
+  JSValue v = JS_Eval(ctx, src.c_str(), src.size(), "<iterators>", JS_EVAL_TYPE_GLOBAL);
+  const char *s = JS_ToCString(ctx, v);
+  std::string r = s ? s : "(exception)";
+  JS_FreeCString(ctx, s);
+  JS_FreeValue(ctx, v);
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+  return r;
+}
+
+static bool RunReplacedIterators() {
+  const std::string use =
+      "function* g() { yield 1; }\n"
+      "function f() { var r = []; for (var i = 0; i < 3; i++) { const [x] = [1]; r.push(x); for (const y of [2]) r.push(y); }\n"
+      "  for (var i = 0; i < 3; i++) for (const z of g()) { r.push(z); break; } return r.length + ':' + r[0] + r[1] + r[6]; }\n"
+      "f();\n";
+  const std::string array = "Array.prototype[Symbol.iterator] = function* () { yield 7; };\n";
+  const std::string gen = "Object.getPrototypeOf(function* () {}).prototype.next = function () { return { value: 8, done: false }; };\n";
+  bool ok = true;
+  for (int bumps = 0; bumps < 24; bumps++) {
+    std::string first = "for (var k = 0; k < " + std::to_string(bumps) + "; k++) Array.prototype['p' + k] = k;\n" + use;
+    const std::string *second[2] = {&array, &gen};
+    const char *want[2] = {"9:771", "9:128"};
+    for (int i = 0; i < 2; i++) {
+      std::string a = RunSource(first), b = RunSource(*second[i] + use);
+      if (a != "9:121" || b != want[i]) {
+        std::fprintf(stdout, "iterators, %d writes: %s, then replaced: %s (not %s)\n", bumps, a.c_str(), b.c_str(), want[i]);
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
 int main() {
   setenv("QJS_Y_CHECK", "1", 1);
   // The young collection reports on stderr: send it to a file in the working directory and read it back.
@@ -60,6 +100,7 @@ int main() {
   t0.join();
   t1.join();
   ok &= tok[0] && tok[1];
+  ok &= RunReplacedIterators();
   fflush(stderr);
   dup2(saved, 2);
   close(saved);
