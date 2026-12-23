@@ -228,7 +228,7 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
 }
 
 /* `new G(args)` where G is a global the bundle has no single compiled constructor for (a native class, or a constructor the unit does not have): the
-   constructor value is read from the global's binding every time (or, for a class held in a closure variable, is the value `cellv` the region read from it; -2 for a class at a path of fields, which no name finds: the region leaves), called by the engine, the result owned by the site's slot. A constructor that is not
+   constructor value is the value `cellv` the region read from the global's binding or from a closure variable (-1: read here, by name; -2 for a class at a path of fields, which no name finds: the region leaves), called by the engine, the result owned by the site's slot. A constructor that is not
    one leaves before any effect. */
 static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn, int cellv, int dv, const char *xl) {
   RInst *I = c->in[ii];
@@ -242,6 +242,8 @@ static int rg_native_construct(RCtx *c, int ii, const Q2Insn *in, const char *gn
   ki = rg_cons(c, I->id, in->pc);
   if (ki < 0) return rg_fail(c, "pc %d: too many held values in one region", in->pc);
   c->cons[ki].kind = 2;
+  if (!c->emit && cellv >= 0 && I->q.values[cellv].insn >= 0 && I->q.insns[I->q.values[cellv].insn].rop == ROP_get_global && rg_gv_add(c, gn) < 0)
+    return rg_fail(c, "pc %d: new %s: too many globals read as values", in->pc, gn);
   if (!c->emit) { c->opaque = 1; c->ool = 1; return 1; }
   {
     char xo[32], rel_[96];

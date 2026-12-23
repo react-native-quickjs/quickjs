@@ -167,7 +167,7 @@ static unsigned rg_cons_cap(const RCons *K) {
   nl = K->site > 0 ? qjs_aot_bundle_class_late_names(K->site, late, 24) : qjs_aot_bundle_late_count_by_fields((char (*)[40])K->names, K->nn);
   return nl > 0 ? (unsigned)(K->nn + nl) : 0u;
 }
-#define RG_MAXGV 8
+#define RG_MAXGV 32
 #define RG_MAXCP 64
 /* The inline slots a stack object's block is given: the property-array size the engine's shape reaches for the construction walk's fields and for the fields the class gains later (it doubles from 2, so the room is
    the power of two that holds them; 0 when the engine's inline capacity cannot name it). */
@@ -5863,6 +5863,26 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               break;
             }
           }
+          /* the callee of a construct made out of line: the call takes the value read here, and so does the frame of every exit before the call */
+          if (c->emit && dv >= 0) {
+            int ool_ = 0;
+            for (j2 = 0; j2 < fn->ninsns && !ool_; j2++) {
+              const Q2Insn *cj = &fn->insns[j2];
+              int kj;
+              if (cj->rop != ROP_construct || cj->nuse < 1 || rg_base(fn, cj->use[0]) != dv || rg_cold(I, cj)) continue;
+              kj = rg_cons(c, I->id, cj->pc);
+              if (kj >= 0 && c->cons[kj].kind == 2) ool_ = 1;
+            }
+            if (ool_) {
+              char gn_[40], gs_[24];
+              int q_ = rg_atom(in, gn_, sizeof(gn_)) ? rg_gv_add(c, gn_) : -1;
+              if (q_ < 0) return rg_fail(c, "pc %d: the constructor of an out-of-line construct is not read as a value", in->pc);
+              if (rg_gslot(c, I, q_, 0, gs_, sizeof(gs_))) fprintf(o, "        %sv%d = *%s;\n", I->pfx, dv, gs_);
+              else fprintf(o, "        %sv%d = Q2_GSITE_GET(ctx, rgga_%s[%d]);\n", I->pfx, dv, c->hex, q_);
+              fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n", I->pfx, dv, xl);
+              break;
+            }
+          }
           for (j2 = 0; dv >= 0 && j2 < fn->ninsns; j2++) {
             const Q2Insn *cj = &fn->insns[j2];
             if (cj->rop == ROP_construct && cj->nuse >= 1 && rg_base(fn, cj->use[0]) == dv && !rg_cold(I, cj)) {
@@ -6060,7 +6080,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             q2_free(&wq_);
             if (!wok_) nt1 = 0;
           }
-          if (nt1 != 1) { if (!rg_native_construct(c, ii, in, gn, cd != NULL && cd->rop == ROP_get_var_ref ? bv : K->npath >= 2 ? -2 : -1, dv, xl)) return 0; break; }   /* M5: a generic construct out of line (region_fn_native.inc) */
+          if (nt1 != 1) { if (!rg_native_construct(c, ii, in, gn, cd != NULL && (cd->rop == ROP_get_var_ref || cd->rop == ROP_get_global) ? bv : K->npath >= 2 ? -2 : -1, dv, xl)) return 0; break; }   /* M5: a generic construct out of line (region_fn_native.inc) */
           K->kind = 0;
           K->tg = tg1[0];
           {
