@@ -78,7 +78,18 @@
         case ROP_put_var_ref: {
           int slot_ = in->narg >= 1 ? (int)in->arg[0].val : -1;
           char src_[40];
-          if (!I->cbk || slot_ < 0 || u0 < 0) return rg_fail(c, "pc %d: put_var_ref is not in the region subset", in->pc);
+          if (slot_ < 0 || u0 < 0) return rg_fail(c, "pc %d: put_var_ref", in->pc);
+          if (!I->cbk) {
+            /* a captured variable of the root or of an inlined callee: the store the interpreter makes. A read of the cell holds its value for the region (get_var_ref), so the old one can go here */
+            if (rg_cold(I, in)) { if (c->emit) fprintf(o, "        goto %s; /* put_var_ref: never executed in the profile */\n", xl); break; }
+            if (rg_knobgen("QJS_AOT_REGION_NOPUTVARREF") || in->nredef > 0 || (!is_root && I->co[0] == 0)) return rg_fail(c, "pc %d: put_var_ref is not in the region subset", in->pc);
+            if (c->emit) {
+              fprintf(o, "        { JSValue *vp_ = q2_vref_ptr(");
+              rg_cellfn(o, I, is_root);
+              fprintf(o, ", %d), o_ = *vp_, n_ = %sv%d;\n          *vp_ = Q2_DUPC(ctx, n_); Q2_FREEC(ctx, o_); }\n", slot_, I->pfx, u0);
+            }
+            break;
+          }
           if (slot_ >= I->g->closure_count || I->g->closure_type[slot_] != 0) return rg_fail(c, "pc %d: put_var_ref of a variable that is not a root local", in->pc);
           snprintf(src_, sizeof(src_), "%sv%d", I->pfx, u0);
           if (c->emit) {

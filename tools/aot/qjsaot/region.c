@@ -3901,6 +3901,7 @@ static int rg_math_site(RCtx *c, RInst *I, const Q2Insn *call, const char *metho
 enum { RT_BOT = 0, RT_I32 = 1, RT_F64 = 2, RT_ANY = 3 };   /* a region value's type (region_fn_var.inc) */
 static int rg_tyof(const RInst *I, int v);   /* region_fn_var.inc */
 static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc, int id, int magic);   /* region_fn_native.inc */
+static int rg_math_early(RCtx *c, RInst *I, int at, int rd, const char *method);
 /* QJS_AOT_REGION_NOINL=a-b,c-d (generator, a measurement knob): a callee whose source line lies in a listed range is not expanded; its call is made out of line like any call
    the bundle resolves to nothing. */
 static int rg_noinl(const JSAotGenFunc *g) {
@@ -4094,6 +4095,12 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
         else { if (rg_noinl(g_)) n_no_++; tg[pk] = g_; }
       }
       if (ok_ && n_no_ == pn) ok_ = 0;
+      if (ok_ && pn == 1 && getenv("QJS_AOT_REGION_NOPROFSTATIC") == NULL) {
+        /* one function, on a receiver that a constant path names (a function put on a builtin object, `Math.random = ...`): the static-method form below, which finds it from the path at init */
+        char pn1_[4][40];
+        int pnn1_ = 0;
+        if (rg_cpath(&I->q, recv_val, pn1_, &pnn1_)) { nt = 1; ok_ = 0; pn = 0; }
+      }
       if (ok_ && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 0, method, 0, &S) && !qjs_aot_prof_access_shapes(I->g->digest, exit_pc, 1, method, 0, &S)) {
         /* a method read the caches answer from the prototype has no record of its own: the receiver is one of the region's profile-bound dispatch shapes */
         S.n = 0;
@@ -4110,7 +4117,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
         }
       }
       if (ok_) { nt = pn; pmeth = 1; }
-      else if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: %s pc %d .%s: profile arms refused (callees %d, receiver shapes)\n", I->g->name, call->pc, method, pn);
+      else if (nt <= 0 && getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "why: %s pc %d .%s: profile arms refused (callees %d, receiver shapes)\n", I->g->name, call->pc, method, pn);
     }
   }
   if (nt <= 0 && getenv("QJS_AOT_REGION_KEEPNATIVE") == NULL) {
@@ -5267,7 +5274,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (!(is_this && I->owner_g >= 0)) fprintf(o, "        }\n");
           }
           call_idx = rg_find_call(fn, B, k, dv2);
-          if (call_idx >= 0 && rg_cid_site(c, I, call_idx, n2)) { snprintf(I->mname[dv2], 40, "%s", n2); I->mpc[dv2] = in->pc; call_idx = -1; }   /* dispatched on the callee: the second read is made here */
+          if (call_idx >= 0 && (rg_cid_site(c, I, call_idx, n2) || rg_math_early(c, I, call_idx, idx, n2))) { snprintf(I->mname[dv2], 40, "%s", n2); I->mpc[dv2] = in->pc; call_idx = -1; }   /* dispatched on the callee: the second read is made here */
           /* when a call follows, an exit before it resumes at this read, which needs its operand register as it was (the result may share the register) */
           if (I->cur != NULL && call_idx < 0 && !g2_) {
             int reg = fn->values[dv].reg;
@@ -5347,7 +5354,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           }
           /* a method read followed, in this block, by the call that is its only use: the pair is a dispatch */
           call_idx = rg_find_call(fn, B, k, dv);
-          if (call_idx >= 0 && rg_cid_site(c, I, call_idx, nm)) { snprintf(I->mname[dv], 40, "%s", nm); I->mpc[dv] = in->pc; call_idx = -1; }   /* dispatched on the callee: the read is made here, as any read */
+          if (call_idx >= 0 && (rg_cid_site(c, I, call_idx, nm) || rg_math_early(c, I, call_idx, idx, nm))) { snprintf(I->mname[dv], 40, "%s", nm); I->mpc[dv] = in->pc; call_idx = -1; }   /* dispatched on the callee, or a Math method whose argument runs code: the read is made here, as any read */
           (void)j;
           if (call_idx >= 0) {
             snprintf(I->mname[dv], 40, "%s", nm);

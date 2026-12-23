@@ -307,6 +307,14 @@ static int rg_math_site(RCtx *c, RInst *I, const Q2Insn *call, const char *metho
   *id = T[k].id; *magic = T[k].magic;
   return 1;
 }
+/* Whether the method of the Math call `at` is read where the program reads it (instruction rd) and kept: when code with effects runs between the two (`Math.floor(next() * n)`), an exit
+   at the call cannot go back to the read. */
+static int rg_math_early(RCtx *c, RInst *I, int at, int rd, const char *method) {
+  int id_, mg_, k;
+  if (getenv("QJS_AOT_REGION_NOMATHEARLY") != NULL || at < 0 || !rg_math_site(c, I, &I->q.insns[at], method, &id_, &mg_)) return 0;
+  for (k = rd + 1; k < at; k++) if (rg_nat_effect(&I->q.insns[k])) return 1;
+  return 0;
+}
 static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc, int id, int magic) {
   RInst *I = c->in[ii];
   FILE *o = c->o;
@@ -315,7 +323,8 @@ static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call,
   if (call->ndef < 1 || (int32_t)call->def[0] < 0 || (int32_t)call->def[0] >= I->q.nvalues || I->q.values[call->def[0]].reg < 0) return rg_fail(c, "pc %d: the call's result has no register", call->pc);
   rd = rg_insn_at(&I->q, exit_pc);
   if (rd < 0 || rd >= at) return rg_fail(c, "pc %d: .%s: the method read is not before the call", call->pc, method);
-  for (k = rd + 1; k < at; k++)
+  if (rg_math_early(c, I, at, rd, method)) exit_pc = call->pc;   /* the method is in its register since the read: an exit resumes at the call */
+  else for (k = rd + 1; k < at; k++)
     if (rg_nat_between(c, I, k)) return rg_fail(c, "pc %d: .%s: code that can run sits between the method read and the call (pc %d)", call->pc, method, I->q.insns[k].pc);
   snprintf(pn[0], 40, "Math");
   snprintf(pn[1], 40, "%s", method);
