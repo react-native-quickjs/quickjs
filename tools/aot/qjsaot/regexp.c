@@ -43,6 +43,7 @@ typedef struct RX {
   uint8_t *tgt; /* tgt[pc]: a label is needed at pc */
   uint8_t *skip;/* skip[pc]: the instruction is the body of a greedy run, which the run code replaces */
   const char *name;
+  int nalts;    /* tables of alternatives emitted so far in this function */
   int ncls;     /* classes emitted so far in this function */
   int nlabels;  /* label addresses the function pushes (splits and runs): the backtrack dispatch exists only if there are some */
 } RX;
@@ -387,6 +388,130 @@ static int rx_infallible(RX *x, int q)
   return 0;
 }
 
+/* The alternatives of the pattern side by side. Each gets a bit; for each of the first few characters of an attempt a table gives, by character, the
+   alternatives that accept it there, and an attempt whose masks have no common bit cannot match. An alternative accepts anything from the first place
+   its characters are not known: past a choice, an assertion or its own end. */
+#define RX_NALT 32
+#define RX_ALTDEPTH 8
+#define RX_ALTSPAN 256
+typedef struct RXAlts {
+  int n, depth, minlen;                              /* alternatives, characters looked at, the fewest characters of any alternative */
+  uint32_t lo, span;                                 /* the characters the tables cover; the rest share the last entry */
+  int known[RX_NALT];                                /* how many leading characters of the alternative are known */
+  uint32_t start[RX_NALT][RX_ALTDEPTH];              /* the atom's pc at each of them */
+} RXAlts;
+
+/* the atoms alternative k starts with, from q on */
+static void rx_alt_walk(RX *x, RXAlts *A, int k, int q)
+{
+  const uint8_t *code = x->code;
+  int steps = 0, t, end, op;
+  uint32_t mn, mx, i;
+  A->known[k] = 0;
+  for (; steps < 64 && q >= 0 && q < x->len && A->known[k] < RX_ALTDEPTH; steps++) {
+    op = code[q];
+    if ((end = rx_counted(code, x->len, q, &mn, &mx)) != 0) {
+      op = code[q + 6];
+      if (op != REOP_char && op != REOP_char32 && op != REOP_range && op != REOP_range32) return;
+      for (i = 0; i < mn && A->known[k] < RX_ALTDEPTH; i++) A->start[k][A->known[k]++] = (uint32_t)(q + 6);
+      if (mn != mx) return;
+      q = end;
+      continue;
+    }
+    switch (op) {
+    case REOP_save_start: case REOP_save_end: case REOP_save_reset: q += rx_insn_len(code, q); break;
+    case REOP_goto:
+      t = q + 5 + (int32_t)get_u32(code + q + 1);
+      if (t <= q) return;
+      q = t;
+      break;
+    case REOP_char: case REOP_char32: case REOP_range: case REOP_range32:
+      A->start[k][A->known[k]++] = (uint32_t)q;
+      q += rx_insn_len(code, q);
+      break;
+    default: return;
+    }
+  }
+}
+
+/* the alternatives reached from q through splits that only go forward; 0 when there are too many */
+static int rx_alt_collect(RX *x, RXAlts *A, int q, int depth)
+{
+  const uint8_t *code = x->code;
+  int a, e, t, from = q;
+  while (q < x->len && (code[q] == REOP_save_start || code[q] == REOP_save_reset)) q += rx_insn_len(code, q);
+  if (q < x->len && (code[q] == REOP_split_goto_first || code[q] == REOP_split_next_first) && !rx_run_of(code, q, &a, &e)) {
+    t = q + 5 + (int32_t)get_u32(code + q + 1);
+    if (t > q && depth < 40) return rx_alt_collect(x, A, q + 5, depth + 1) && rx_alt_collect(x, A, t, depth + 1);
+  }
+  if (A->n >= RX_NALT) return 0;
+  rx_alt_walk(x, A, A->n, from);
+  return A->known[A->n++] > 0;   /* one that can start with anything leaves nothing to test */
+}
+
+/* the intervals of the plain atom at pc */
+static int rx_atom_sets(RX *x, int pc, uint32_t (*iv)[2])
+{
+  int n = 0;
+  return rx_first_set(x, pc, iv, &n, 0) ? n : 0;
+}
+
+/* The test at the start of an attempt at pc that goes on at other when none of the alternatives from q on can match here. 0 when the pattern has no
+   use for it, and nothing was written. */
+static int rx_alt_test(RX *x, int q, int other)
+{
+  FILE *o = x->o;
+  RXAlts A;
+  uint32_t iv[RX_NFIRST][2], hi = 0, all, c, m;
+  int i, k, d, n, id;
+  if (getenv("QJS_AOT_NORXALTS") != NULL) return 0;
+  memset(&A, 0, sizeof(A));
+  if (!rx_alt_collect(x, &A, q, 0) || A.n < 2) return 0;
+  A.lo = 0xffffffffu;
+  A.minlen = RX_ALTDEPTH;
+  for (k = 0; k < A.n; k++) {
+    if (A.known[k] < A.minlen) A.minlen = A.known[k];
+    if (A.known[k] > A.depth) A.depth = A.known[k];
+    for (d = 0; d < A.known[k]; d++) {
+      if ((n = rx_atom_sets(x, (int)A.start[k][d], iv)) == 0) return 0;
+      for (i = 0; i < n; i++) { if (iv[i][0] < A.lo) A.lo = iv[i][0]; if (iv[i][1] > hi) hi = iv[i][1]; }
+    }
+  }
+  if (A.depth < 2 || hi - A.lo >= RX_ALTSPAN) return 0;
+  A.span = hi - A.lo + 1;
+  all = A.n == 32 ? 0xffffffffu : (1u << A.n) - 1;
+  id = x->nalts++;
+  /* rm: by place and character; re: the alternatives that are over, or no longer known, when the subject ends before the place */
+  fprintf(o, "  static const uint%d_t rm%d[%d][%u] = {\n", A.n <= 8 ? 8 : A.n <= 16 ? 16 : 32, id, A.depth, A.span + 1);
+  for (d = 0; d < A.depth; d++) {
+    fprintf(o, "    {");
+    for (c = 0; c <= A.span; c++) {
+      m = 0;
+      for (k = 0; k < A.n; k++) {
+        if (d >= A.known[k]) { m |= 1u << k; continue; }
+        if (c == A.span) continue;
+        n = rx_atom_sets(x, (int)A.start[k][d], iv);
+        for (i = 0; i < n; i++) if (A.lo + c >= iv[i][0] && A.lo + c <= iv[i][1]) { m |= 1u << k; break; }
+      }
+      fprintf(o, "%s0x%x", c ? "," : "", m);
+    }
+    fprintf(o, "},\n");
+  }
+  fprintf(o, "  };\n");
+  if (A.minlen > 1) fprintf(o, "    if (cbuf_end - cptr < %d) goto L%d;\n", A.minlen * (x->w / 8), other);
+  else fprintf(o, "    if (cptr >= cbuf_end) goto L%d;\n", other);
+  fprintf(o, "    { const uint8_t *q_ = cptr; uint32_t m_;\n");
+  for (d = 0; d < A.depth; d++) {
+    m = 0;
+    for (k = 0; k < A.n; k++) if (d >= A.known[k]) m |= 1u << k;
+    if (d > 0) fprintf(o, "      if (q_ >= cbuf_end) { m_ &= 0x%xu; goto rm%d_end; }\n", m, id);
+    fprintf(o, "      GET_CHAR(c, q_, cbuf_end, cbuf_type); c -= %uu; m_ %s rm%d[%d][c < %uu ? c : %uu];\n", A.lo, d ? "&=" : "=", id, d, A.span, A.span);
+    if (d == 0) fprintf(o, "      if (m_ == 0) goto L%d;\n", other);
+  }
+  fprintf(o, "      rm%d_end: if ((m_ & 0x%xu) == 0) goto L%d;\n    }\n", id, all, other);
+  return 1;
+}
+
 static void rx_poll(RX *x) { fprintf(x->o, "    if (lre_poll_timeout(s)) return LRE_RET_TIMEOUT;\n"); }
 
 /* the statement that folds the unit c before the class test of a 16-bit case-insensitive class, else empty */
@@ -550,6 +675,7 @@ static void rx_func(RX *x)
       int t = pc + 5 + (int32_t)get_u32(code + pc + 1);
       if (alen) { rx_run(x, a, alen, e); break; }
       if (op == REOP_split_next_first) { if (!rx_first_test(x, pc, pc + 5, t)) rx_push_split(x, t); }
+      else if (pc == 0 && t == ent && rx_alt_test(x, t, pc + 5)) { rx_push_split(x, pc + 5); fprintf(o, "    goto L%d;\n", t); }   /* an attempt of the search */
       else { if (!rx_first_test(x, pc, t, pc + 5)) rx_push_split(x, pc + 5); fprintf(o, "    goto L%d;\n", t); }
       break;
     }

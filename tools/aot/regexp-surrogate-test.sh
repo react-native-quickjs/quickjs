@@ -5,7 +5,8 @@
 # In unicode mode a 16-bit subject is read as surrogate pairs. The matcher generated for it must read a pair as one character, a lone surrogate as itself, and
 # step back over whole pairs; a branch whose first character is known is left before its resume point is pushed. The compiled run must print what the plain run
 # prints for every pattern and subject, and every pattern must have a matcher for 16-bit subjects. A counted loop over one character gives back what it took
-# past its minimum, one character (a pair, in unicode mode) at a time, when what follows it fails.
+# past its minimum, one character (a pair, in unicode mode) at a time, when what follows it fails. Alternatives are tested side by side on their first
+# characters: ones of different lengths, with a common end, with an end that is not known, and at the end of the subject.
 #
 #   tools/aot/regexp-surrogate-test.sh <qjsaot> <bind-dir> [workdir]
 set -u
@@ -31,6 +32,8 @@ var pats = [/[\u{1f0a1}-\u{1f0ae}]{2}|[\u{1f0b1}-\u{1f0be}]{2}|(\u{1f0c5})/u, /(
   /a{3}/, /a{2,4}a/, /a{2,4}ab/, /(a{1,3})(a{2,3})b/, /(?:ab|a{2,3}b|b)a/, /a{2}b|a{1,2}$|b{1,2}/, /(?:a{1,2}b){2}/, /((a{2})b){2,3}/, /a{2,3}?b/, /(?=a{2,3}b)a/, /(?!a{2,3}b)a./, /(?<=a{2})b/, /[ab]{2,5}b\b/i,
   /(\d{1,3})(\d{2})(?!\d)/, /[^a]{1,2}a/, /.{2,3}b/, /\u0100{1,2}\u0100/, /(?:\w{2,3}|\d)+e/, /(a{2,3}|b)*?b/, /\s{1,2}|a{4,6}b/,
   /\u{1f0a1}{3}/u, /\u{1f0a1}{1,4}\u{1f0a1}/u, /([\u{1f0a1}-\u{1f0ae}]{5})|([\u{1f0b1}-\u{1f0be}]{2,5})/u, /(?:[\u{1f0a1}\u{1f0b1}]{2,4})[\u{1f0a1}\u{1f0ae}]/u, /[\ud83c\u{1f0a1}]{1,3}\udca1?/u, /.{2,4}./su, /[\u{10400}-\u{10410}a]{1,3}a?b/iu,
+  /ab|a|b{2}c/, /(?:ab|a)c|aab|b$/, /(?:aa|b)(?:ab|\s)|a{3}b|22/, /ab(?=a)|aab|b\b/, /aaaaaaaaaab|aaab|b/, /(a)b|(b)a|(aa)/, /1b|22c|333d|4{4}e|5{5}/, /\u0100a|a\u0100|\u0100{3}/, /ab?|ba/, /(?:a|b){2}b|(?:b|a)a/,
+  /\u{1f0a1}\u{1f0a1}\u{1f0b1}|\u{1f0ae}\u{1f0ae}|\u{1f0b1}/u, /(?:\u{1f0ae}|\u{1f0b1})\u{1f0a1}{2}|\u{1f0a1}{4}/u, /\ud83c\u{1f0a1}|\udca1\ud83c|\udca1\udca1/u, /\u{1f0a1}a|\u{1f0c5}q|\u{1f0a1}x/u,
   /(?<=\u{1f0a1}{2})./u, /(?=(\u{1f0a1}{1,3}))\u{1f0a1}{2}/u, /(?:\u{1f0a1}{2}|\u{1f0b1}|\u{1f0ae}\u{1f0a1}){2,3}$/u];
 var out = [], rounds = 60;
 for (var r = 0; r < rounds; r++)
@@ -54,6 +57,7 @@ clang $CF -DQJS_AOT=1 "$W/run.c" "$B/eng.o" "$W/u.o" "$W/u-rx.o" "$W/re-aot.o" $
 "$W/run-plain" "$W/t.bc" > "$W/plain.txt" 2>&1; "$W/run-aot" "$W/t.bc" > "$W/aot.txt" 2>&1
 fail=0
 [ "$(wc -l < "$W/plain.txt")" -gt 1000 ] || { echo "FAIL the plain run"; fail=1; }
+[ "$(grep -c 'rm0_end: if' "$W/u-rx.c")" -ge 20 ] || { echo "FAIL alternatives are not tested side by side"; fail=1; }
 [ "$n16" -ge 60 ] && [ "$two" -ge 35 ] && [ "$n16" = "$n8" ] || { echo "FAIL $n8 matchers, $n16 for 16-bit subjects, $two reading pairs"; fail=1; }
 grep -q 'while (n_ < 5u && p < cbuf_end)' "$W/u-rx.c" && grep -q 'cptr = m_;' "$W/u-rx.c" || { echo "FAIL no counted loop in a local"; fail=1; }
 cmp -s "$W/plain.txt" "$W/aot.txt" || { echo "FAIL output differs"; diff "$W/plain.txt" "$W/aot.txt" | head -${LINES_:-8}; fail=1; }
