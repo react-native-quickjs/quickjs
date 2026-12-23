@@ -1837,7 +1837,7 @@ static int forin_copy(const BInst *I, const Q2Insn *in) {
   if (kd == NULL || vd == NULL || kd->rop != ROP_for_in_next || vd->rop != ROP_get_element || vd->nuse < 2) return 0;
   if (bn_base(I, vd->use[1]) != bn_base(I, in->use[1])) return 0;
   if (!forin_uses_ok(I, (Q2ValueId)bn_base(I, in->use[1]), 0) || !forin_uses_ok(I, (Q2ValueId)bn_base(I, in->use[2]), 1)) return 0;
-  w = kd->narg > 0 && kd->arg[0].kind == 'r' ? (int)(kd->arg[0].val / 16) : -1;
+  w = kd->narg > 0 && kd->arg[0].kind == 'r' ? (int)(kd->arg[0].val / Q2_RS) : -1;
   for (k = 0; k < kd->nredef; k++) if (kd->redef_reg[k] == w) en = vnode(I, kd->redef_val[k]);
   if (en < 0) return 0;
   srcn = vnode(I, vd->use[0]); dstn = vnode(I, in->use[0]);
@@ -2093,14 +2093,14 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
   int rdst = -1;   /* the register a defless fallback instruction writes: the redefined register that held no value before it */
   if (in->ndef == 0 && (in->rop == ROP_special_object || in->rop == ROP_get_private || in->rop == ROP_define_private || in->rop == ROP_super_get || in->rop == ROP_private_symbol)) {
     for (k = 0; k < in->nredef; k++)
-      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / 16)) rdst = vnode(I, in->redef_val[k]);
+      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / Q2_RS)) rdst = vnode(I, in->redef_val[k]);
   }
   if (rdst < 0 && in->ndef == 0 && in->nredef > 0 &&
       (in->rop == ROP_get_local_field || in->rop == ROP_get_local_field_0 || in->rop == ROP_get_local_field_1 || in->rop == ROP_get_local_field_2 ||
        in->rop == ROP_get_local_field_3 || in->rop == ROP_get_arg_field)) {
     /* a field read the profile never completed has no definition: its result is the register its first operand names (a frame byte offset, 16 per register) */
     for (k = 0; k < in->nredef; k++)
-      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / 16)) { rdst = vnode(I, in->redef_val[k]); break; }
+      if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / Q2_RS)) { rdst = vnode(I, in->redef_val[k]); break; }
   }
   if (rdst >= 0) dst = rdst;
   g_cur_fn = I->fn;
@@ -2692,7 +2692,7 @@ static void do_insn(const BInst *I, int ii, int blk, int inloop) {
       /* `for (k in o)`: a bundle-only side table for the two ops (the IR keeps them as roles-free fallbacks that redefine the live registers). They work in place on a window at register w:
          start turns the object in w into the enumerator; next reads the enumerator in w and writes the key to w+1 and the done flag to w+2. The source object is READ, not escaped (a
          computed read `o[k]` sees all its named fields); the key is a string. Every other redefined register keeps the value it had. QJS_AOT_BUNDLE_DIAG_NOFORIN=1: the old unknown-op handling. */
-      int w = in->narg > 0 && in->arg[0].kind == 'r' ? (int)(in->arg[0].val / 16) : -1, kk;
+      int w = in->narg > 0 && in->arg[0].kind == 'r' ? (int)(in->arg[0].val / Q2_RS) : -1, kk;
       if (g_diag_noforin || w < 0 || in->nredef <= 0) { handled = 0; break; }
       for (kk = 0; kk < in->nredef; kk++) {
         int reg = in->redef_reg[kk], vn = vnode(I, in->redef_val[kk]);

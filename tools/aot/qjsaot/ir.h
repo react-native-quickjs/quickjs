@@ -24,6 +24,11 @@
 
 #include "prof.h"
 #include "quickjs-aot-gen.h"
+#include "quickjs.h"
+
+/* A register operand is the register's offset in the frame: its index times the size of a value, which is that of the engine the
+   generator is linked with (16 bytes, or 8 with QJS_NAN_BOXING64). */
+#define Q2_RS ((int)sizeof(JSValue))
 
 /* ---- representations ----------------------------------------------------- */
 enum {

@@ -73,7 +73,7 @@ static int rg_ld_val(const Q2Insn *in, int d) {
   int j;
   if (d < in->ndef) return (int)in->def[d];
   if (in->rop == ROP_get_private && d == 0 && in->ndef == 0 && in->narg > 0)
-    for (j = 0; j < in->nredef; j++) if (in->redef_reg[j] == (int)(in->arg[0].val / 16)) return (int)in->redef_val[j];
+    for (j = 0; j < in->nredef; j++) if (in->redef_reg[j] == (int)(in->arg[0].val / Q2_RS)) return (int)in->redef_val[j];
   return -1;
 }
 
@@ -391,10 +391,10 @@ static int rg_redef_old(const RInst *I, const Q2Insn *in, int j) {
     /* a private-name access with the register-listing form (see the case that emits it): the destination register is the result, the others keep their values */
     case ROP_get_private: case ROP_put_private:
       if (in->nuse < 3) return -1;
-      if (in->rop == ROP_get_private && in->narg > 0 && in->redef_reg[j] == (int)(in->arg[0].val / 16)) return -1;
+      if (in->rop == ROP_get_private && in->narg > 0 && in->redef_reg[j] == (int)(in->arg[0].val / Q2_RS)) return -1;
       break;
     case ROP_special_object: case ROP_get_super: case ROP_super_get:
-      if (in->ndef != 0 || in->narg < 1 || in->arg[0].kind != 'r' || in->redef_reg[j] == (int)(in->arg[0].val / 16)) return -1;
+      if (in->ndef != 0 || in->narg < 1 || in->arg[0].kind != 'r' || in->redef_reg[j] == (int)(in->arg[0].val / Q2_RS)) return -1;
       break;
     default: return -1;
   }

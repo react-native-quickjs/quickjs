@@ -71,7 +71,7 @@ static uint32_t prof_to_q2(unsigned types) {
 
 void e_rop_name(uint16_t rop, char *out, size_t n);
 static int q2_ri(int off) {
-  return off >> 4;
+  return off / Q2_RS;
 }
 
 /* The REG_BIN_* sub-operation of a binary, compare or unary, or -1 when the
@@ -1680,13 +1680,13 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
              holding the builtin is read by the guard too, so it stays live to it */
           int64_t cc0 = gd->arg[1].val, th0 = gd->arg[2].val;
           gd->arg[1].val = th0;
-          gd->arg[2].val = (int64_t)callv.win_reg * 16;
-          gd->thru_cc = (int16_t)(cc0 / 16 + 1);
+          gd->arg[2].val = (int64_t)callv.win_reg * Q2_RS;
+          gd->thru_cc = (int16_t)(cc0 / Q2_RS + 1);
           gd->nuse = 0;
           q2_decode_roles(g, gd);
           gd->op = Q2_OP_INL_GUARD;
           gd->ndef = 0;
-          if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
+          if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / Q2_RS);
         }
         iv->gpc = gd->pc;
         if (j < na - 1) {
@@ -1750,12 +1750,12 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
       m->own = (uint8_t)(k + 1);
       m->narg = 2;
       m->arg[0].kind = 'r';
-      m->arg[0].val = (int64_t)(argb + p) * 16;
+      m->arg[0].val = (int64_t)(argb + p) * Q2_RS;
       m->arg[0].off = -1;
       if (p + (iv->thru ? 1 : 0) < win_n) {
         m->rop = ROP_move;
         m->arg[1].kind = 'r';
-        m->arg[1].val = (int64_t)(win_reg + (iv->thru ? 1 : 0) + p) * 16;
+        m->arg[1].val = (int64_t)(win_reg + (iv->thru ? 1 : 0) + p) * Q2_RS;
         m->arg[1].off = -1;
       } else {
         m->rop = ROP_load_undefined;
@@ -1779,7 +1779,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
       d.opc = s.pc;
       d.onext = s.next;
       for (a = 0; a < d.narg; a++) {
-        if (d.arg[a].kind == 'r') d.arg[a].val += (int64_t)iv->rbase * 16;
+        if (d.arg[a].kind == 'r') d.arg[a].val += (int64_t)iv->rbase * Q2_RS;
         else if (d.arg[a].kind == 't') d.arg[a].val *= CPCM;
         else if (d.arg[a].kind == 's' && d.arg[a].val != 0xffff) d.arg[a].val += iv->sbase;
       }
@@ -1857,13 +1857,13 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           if (cv->thru && gd->rop == ROP_call_method && gd->narg >= 3 && d.win_n >= 1) {
             int64_t cc0 = gd->arg[1].val, th0 = gd->arg[2].val;
             gd->arg[1].val = th0;
-            gd->arg[2].val = (int64_t)d.win_reg * 16;
-            gd->thru_cc = (int16_t)(cc0 / 16 + 1);
+            gd->arg[2].val = (int64_t)d.win_reg * Q2_RS;
+            gd->thru_cc = (int16_t)(cc0 / Q2_RS + 1);
             gd->nuse = 0;
             q2_decode_roles(g, gd);
             gd->op = Q2_OP_INL_GUARD;
             gd->ndef = 0;
-            if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / 16);
+            if (gd->nuse < 64) gd->use[gd->nuse++] = (Q2ValueId)(cc0 / Q2_RS);
           }
           cv->gpc = d.pc;
           cv->nkeep = 0;
@@ -1935,7 +1935,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           m->rop = ROP_load_i32;
           m->narg = 2;
           m->arg[0].kind = 'r';
-          m->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * 16;
+          m->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * Q2_RS;
           m->arg[0].off = -1;
           m->arg[1].kind = 'I';
           m->arg[1].val = nargs < 0 ? 0 : nargs;
@@ -1976,13 +1976,13 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           m->arg[1].kind = 'r';
           m->arg[0].off = m->arg[1].off = -1;
           if (s.rop == ROP_put_arg) {
-            m->arg[0].val = (int64_t)(argb + (int)s.arg[0].val) * 16;
-            m->arg[1].val = (int64_t)(s.arg[1].val + (int64_t)iv->rbase * 16);
+            m->arg[0].val = (int64_t)(argb + (int)s.arg[0].val) * Q2_RS;
+            m->arg[1].val = (int64_t)(s.arg[1].val + (int64_t)iv->rbase * Q2_RS);
           } else {
             int ia = q * 2 + 1; /* get_arg: "ru" (d, idx); get_arg2: "ruru" */
             int da = q * 2;
-            m->arg[0].val = s.arg[da].val + (int64_t)iv->rbase * 16;
-            m->arg[1].val = (int64_t)(argb + (int)s.arg[ia].val) * 16;
+            m->arg[0].val = s.arg[da].val + (int64_t)iv->rbase * Q2_RS;
+            m->arg[1].val = (int64_t)(argb + (int)s.arg[ia].val) * Q2_RS;
           }
           q2_decode_roles(g, m);
         }
@@ -2005,7 +2005,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         m->own = (uint8_t)(k + 1);
         m->narg = 2;
         m->arg[0].kind = 'r';
-        m->arg[0].val = s.arg[1].val + (int64_t)iv->rbase * 16;
+        m->arg[0].val = s.arg[1].val + (int64_t)iv->rbase * Q2_RS;
         m->arg[0].off = -1;
         m->arg[1].kind = 'r';
         m->arg[1].val = recv_off;
@@ -2028,9 +2028,9 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         r2->xpc = iv->call_pc;
         r2->own = (uint8_t)(k + 1);
         /* "rras": d, obj, atom, site -- the object is the copy of `this` */
-        r2->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * 16;
+        r2->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * Q2_RS;
         r2->arg[1].kind = 'r';
-        r2->arg[1].val = s.arg[1].val + (int64_t)iv->rbase * 16;
+        r2->arg[1].val = s.arg[1].val + (int64_t)iv->rbase * Q2_RS;
         r2->arg[1].off = -1;
         if (r2->arg[3].kind == 's' && r2->arg[3].val != 0xffff) r2->arg[3].val += iv->sbase;
         q2_decode_roles(g, r2);
@@ -2047,7 +2047,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
         m->xpc = iv->call_pc;
         m->own = (uint8_t)(k + 1);
         m->arg[0].kind = 'r';
-        m->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * 16;
+        m->arg[0].val = s.arg[0].val + (int64_t)iv->rbase * Q2_RS;
         m->arg[0].off = -1;
         if (recv_off >= 0) {
           m->rop = ROP_move;
@@ -2081,7 +2081,7 @@ static int q2_apply_inlines(Q2Func *f, const JSAotGenFunc *g, const Q2InlReq *re
           m->rop = ROP_move;
           m->narg = 2;
           m->arg[1].kind = 'r';
-          m->arg[1].val = s.arg[0].val + (int64_t)iv->rbase * 16;
+          m->arg[1].val = s.arg[0].val + (int64_t)iv->rbase * Q2_RS;
           m->arg[1].off = -1;
         } else {
           m->rop = ROP_load_undefined;
@@ -2226,7 +2226,7 @@ static int q2_apply_rewrites(
       synpc++;
       m->narg = 1;
       m->arg[0].kind = 'r';
-      m->arg[0].val = (int64_t)reg * 16;
+      m->arg[0].val = (int64_t)reg * Q2_RS;
       m->arg[0].off = -1;
       q2_decode_roles(g, m);
     }
@@ -2252,13 +2252,13 @@ static int q2_apply_rewrites(
           synpc++;
           m->own = in->own;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].val = (int64_t)vw->freg[j] * Q2_RS;
           m->arg[0].off = -1;
           if (vw->fkind[j] == Q2_VF_ARG && vw->argidx[j] < in->win_n) {
             m->rop = ROP_move;
             m->narg = 2;
             m->arg[1].kind = 'r';
-            m->arg[1].val = (int64_t)(in->win_reg + vw->argidx[j]) * 16;
+            m->arg[1].val = (int64_t)(in->win_reg + vw->argidx[j]) * Q2_RS;
             m->arg[1].off = -1;
           } else if (vw->fkind[j] == Q2_VF_ARG) {
             m->rop = ROP_load_undefined;
@@ -2283,7 +2283,7 @@ static int q2_apply_rewrites(
           m->own = in->own;
           m->narg = 2;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->creg * 16;
+          m->arg[0].val = (int64_t)vw->creg * Q2_RS;
           m->arg[0].off = -1;
           m->arg[1].kind = 'r';
           m->arg[1].val = in->arg[1].val;
@@ -2310,10 +2310,10 @@ static int q2_apply_rewrites(
           m->own = in->own;
           m->narg = 2;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].val = (int64_t)vw->freg[j] * Q2_RS;
           m->arg[0].off = -1;
           m->arg[1].kind = 'r';
-          m->arg[1].val = (int64_t)(wr + j) * 16;
+          m->arg[1].val = (int64_t)(wr + j) * Q2_RS;
           m->arg[1].off = -1;
           q2_decode_roles(g, m);
         }
@@ -2332,7 +2332,7 @@ static int q2_apply_rewrites(
           m->own = in->own;
           m->narg = 1;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].val = (int64_t)vw->freg[j] * Q2_RS;
           m->arg[0].off = -1;
           q2_decode_roles(g, m);
         }
@@ -2343,7 +2343,7 @@ static int q2_apply_rewrites(
       } else if (r->kind == Q2_RW_FILL) {
         /* the literal's fill: each field's register takes its value from the window, which is left undefined as the fill
            leaves it */
-        int j, wr = in->win_reg, recv_reg = (int)(in->arg[0].val >> 4);
+        int j, wr = in->win_reg, recv_reg = (int)(in->arg[0].val / Q2_RS);
         Q2Insn *m;
         for (j = 0; j < vw->nfields; j++) {
           m = &out[nout++];
@@ -2352,10 +2352,10 @@ static int q2_apply_rewrites(
           m->own = in->own;
           m->narg = 2;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)vw->freg[j] * 16;
+          m->arg[0].val = (int64_t)vw->freg[j] * Q2_RS;
           m->arg[0].off = -1;
           m->arg[1].kind = 'r';
-          m->arg[1].val = (int64_t)(wr + j) * 16;
+          m->arg[1].val = (int64_t)(wr + j) * Q2_RS;
           m->arg[1].off = -1;
           q2_decode_roles(g, m);
           if (j == 0) {
@@ -2372,7 +2372,7 @@ static int q2_apply_rewrites(
           m->own = in->own;
           m->narg = 1;
           m->arg[0].kind = 'r';
-          m->arg[0].val = (int64_t)(wr + j) * 16;
+          m->arg[0].val = (int64_t)(wr + j) * Q2_RS;
           m->arg[0].off = -1;
           q2_decode_roles(g, m);
         }
@@ -2380,14 +2380,14 @@ static int q2_apply_rewrites(
         /* a chained read whose first link is a field: the first destination takes the field's register, and the second link is
            an ordinary read at the chain's pc (a miss there runs the whole chain again, on the object made at the exit) */
         Q2Insn *m = &out[nout++];
-        int recv_reg = (int)(in->arg[1].val >> 4);
+        int recv_reg = (int)(in->arg[1].val / Q2_RS);
         Q2_SYN(m, ROP_move, synpc, in->pc, in->next);
         synpc++;
         m->own = in->own;
         m->narg = 2;
         m->arg[0] = in->arg[0];
         m->arg[1].kind = 'r';
-        m->arg[1].val = (int64_t)vw->freg[r->arg] * 16;
+        m->arg[1].val = (int64_t)vw->freg[r->arg] * Q2_RS;
         m->arg[1].off = -1;
         q2_decode_roles(g, m);
         m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is read */
@@ -2408,7 +2408,7 @@ static int q2_apply_rewrites(
         q2_decode_roles(g, m);
       } else if (r->kind == Q2_RW_GET) {
         Q2Insn *m = &out[nout++];
-        int recv_reg = (int)(in->arg[1].val >> 4);
+        int recv_reg = (int)(in->arg[1].val / Q2_RS);
         *m = *in;
         m->rop = ROP_move;
         m->narg = 2;
@@ -2418,7 +2418,7 @@ static int q2_apply_rewrites(
         m->win_n = 0;
         m->win_reg = 0;
         m->arg[1].kind = 'r';
-        m->arg[1].val = (int64_t)vw->freg[r->arg] * 16;
+        m->arg[1].val = (int64_t)vw->freg[r->arg] * Q2_RS;
         m->arg[1].off = -1;
         q2_decode_roles(g, m);
         m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the object stays live while it is read */
@@ -2428,7 +2428,7 @@ static int q2_apply_rewrites(
       } else if (r->kind == Q2_RW_PUT) {
         /* a store to a field: its register takes the value */
         Q2Insn *m = &out[nout++];
-        int recv_reg = (int)(in->arg[0].val >> 4);
+        int recv_reg = (int)(in->arg[0].val / Q2_RS);
         int64_t vreg = in->arg[3].val;
         *m = *in;
         m->rop = ROP_move;
@@ -2439,7 +2439,7 @@ static int q2_apply_rewrites(
         m->win_n = 0;
         m->win_reg = 0;
         m->arg[0].kind = 'r';
-        m->arg[0].val = (int64_t)vw->freg[r->arg] * 16;
+        m->arg[0].val = (int64_t)vw->freg[r->arg] * Q2_RS;
         m->arg[0].off = -1;
         m->arg[1].kind = 'r';
         m->arg[1].val = vreg;
@@ -2513,8 +2513,8 @@ static int q2_vr_binop(int sub) {
 static int q2_vr_rewrite(const JSAotGenFunc *g, Q2Insn *in) {
   int vb = g->reg_count, ab = g->reg_count + g->var_count, rop = in->rop, K = -1;
   Q2Arg a0 = in->arg[0], a1 = in->arg[1], a2 = in->arg[2], a3 = in->arg[3];
-#define VR(slot) ((int64_t)(vb + (slot)) * 16)
-#define AR(slot) ((int64_t)(ab + (slot)) * 16)
+#define VR(slot) ((int64_t)(vb + (slot)) * Q2_RS)
+#define AR(slot) ((int64_t)(ab + (slot)) * Q2_RS)
   if (in->narg > 8) return -1;
   switch (rop) {
     case ROP_get_local: if (in->narg < 2 || a1.val < 0 || a1.val >= g->var_count) return -1; in->rop = ROP_move; in->narg = 2; q2_vr_set(in, 1, 'r', VR(a1.val)); return 0;
@@ -2702,7 +2702,7 @@ int q2_build_ea(
         ni[nn].ppc = src->pc;
         ni[nn].opc = src->pc;
         ni[nn].onext = src->onext;
-        ni[nn].arg[0].val = (int64_t)ex[k].newreg * 16;
+        ni[nn].arg[0].val = (int64_t)ex[k].newreg * Q2_RS;
         q2_decode_roles(g, &ni[nn]);
         nn++;
       }
@@ -2716,7 +2716,7 @@ int q2_build_ea(
         in->rop = ROP_move;
         in->narg = 2;
         in->arg[1].kind = 'r';
-        in->arg[1].val = (int64_t)ex[k].newreg * 16;
+        in->arg[1].val = (int64_t)ex[k].newreg * Q2_RS;
         in->arg[1].off = -1;
         in->ndef = 0;
         in->nuse = 0;
@@ -3043,7 +3043,7 @@ int q2_build_ea(
           if (f->insns[q2].inlg == rt + 1) g0 = &f->insns[q2];
         if (g0 == NULL) continue;
         /* the call's destination: the resumed callee's result, which the exit stores */
-        if (g0->narg >= 1 && g0->arg[0].kind == 'r') contb[f->ninl + k2] = (int32_t)(g0->arg[0].val >> 4);
+        if (g0->narg >= 1 && g0->arg[0].kind == 'r') contb[f->ninl + k2] = (int32_t)(g0->arg[0].val / Q2_RS);
         cp = g0->cont ? g0->cont : g0->next;
         for (q2 = 0; q2 < f->nblocks; q2++)
           if (f->blocks[q2].start_pc == cp) { contb[k2] = q2; break; }

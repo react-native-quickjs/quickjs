@@ -1046,7 +1046,7 @@ static RCtlSt *rg_ctl_build(const Q2Func *q) {
           int hpc = -1;
           for (s = 0; s < B->nsucc; s++) if (B->succ_pc[s] != in->next) hpc = B->succ_pc[s];
           if (hpc < 0 || pushed.n >= 4 || k != B->ninsns - 1 || B->nsucc != 2 || in->narg < 1 || in->arg[0].kind != 'r') { bad = 1; break; }
-          pushed.e[pushed.n][0] = 0; pushed.e[pushed.n][1] = (uint32_t)((int)in->arg[0].val / 16); pushed.e[pushed.n][2] = (uint32_t)hpc; pushed.n++;
+          pushed.e[pushed.n][0] = 0; pushed.e[pushed.n][1] = (uint32_t)((int)in->arg[0].val / Q2_RS); pushed.e[pushed.n][2] = (uint32_t)hpc; pushed.n++;
           for (s = 0; s < B->nsucc; s++) out[s] = B->succ_pc[s] == in->next ? pushed : cur;
           nout = 2;
           break;
@@ -1288,8 +1288,8 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
     }
   }
   for (r = 0; r < 256; r++) if (I0->cur[r][0] && keep0[r]) {
-    rs_add(&rt, rg_skf(c) ? "    AOT_SET_B(ctx, fr, %d, SKFIX(%s));\n" : "    AOT_SET_B(ctx, fr, %d, %s);\n", r * 16, I0->cur[r]);
-    if (t3.on) { rs_add(&t3.vals, rg_skf(c) ? "%sSKFIX(%s)" : "%s%s", t3.nv ? ", " : "", I0->cur[r]); rs_add(&t3.offs, "%s%d", t3.noffs ? ", " : "", r * 16); t3.nv++; t3.noffs++; t3.nroot++; t3.nst++; }
+    rs_add(&rt, rg_skf(c) ? "    AOT_SET_B(ctx, fr, %d, SKFIX(%s));\n" : "    AOT_SET_B(ctx, fr, %d, %s);\n", r * Q2_RS, I0->cur[r]);
+    if (t3.on) { rs_add(&t3.vals, rg_skf(c) ? "%sSKFIX(%s)" : "%s%s", t3.nv ? ", " : "", I0->cur[r]); rs_add(&t3.offs, "%s%d", t3.noffs ? ", " : "", r * Q2_RS); t3.nv++; t3.noffs++; t3.nroot++; t3.nst++; }
   }
   if (d > 0) {
     for (j = 0; j < d; j++) {
@@ -1301,7 +1301,7 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
     /* a vkit knob: leave at the root's call as the replaying design did (no frames), so the effects the callee had made are made twice */
     rs_add(&rs, "    if (__builtin_expect(rg_nof_%s(), 0)) { RG_FREE_OWNED(); E_RET_G(%s, %d); }\n", c->hex, c->hex, C1->par_read_pc);
     rs_add(&rs, "    {\n      JSValue rr_, dv_[%d]; JSObject *cos_[%d];\n", total, d);
-    if (C1->par_kind == 1) rs_add(&rs, rg_skf(c) ? "      AOT_SET_B(ctx, fr, %d, SKFIX(rn_%d));\n" : "      AOT_SET_B(ctx, fr, %d, rn_%d);\n", C1->par_dst * 16, C1->par_cons);
+    if (C1->par_kind == 1) rs_add(&rs, rg_skf(c) ? "      AOT_SET_B(ctx, fr, %d, SKFIX(rn_%d));\n" : "      AOT_SET_B(ctx, fr, %d, rn_%d);\n", C1->par_dst * Q2_RS, C1->par_cons);
     rs_add(&rs, "      *(const uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_CAP_IP) = *(const uint8_t *const *)(*(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_B) + QJS_AOT_OFF_FNBC_REGVM_CODE) + %d;\n", C1->par_call_pc);
     off = 0;
     if (t3.on && C1->par_kind == 1) { char rn_[24]; snprintf(rn_, sizeof rn_, "rn_%d", C1->par_cons); rs_add(&t3.vals, rg_skf(c) ? "%sSKFIX(%s)" : "%s%s", t3.nv ? ", " : "", rn_); t3.nv++; }
@@ -1315,7 +1315,7 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
       nlv = 0;
       for (r = 0; r < 257; r++) if (J->cur[r][0] && keepj[j][r]) { rs_add(&rs, rg_skf(c) ? "      dv_[%d] = SKFIX(%s);\n" : "      dv_[%d] = %s;\n", off + 1 + J->nargs + nlv, J->cur[r]); if (t3.on) { rs_add(&t3.vals, rg_skf(c) ? ", SKFIX(%s)" : ", %s", J->cur[r]); t3.nv++; } nlv++; }
       rs_add(&rs, "      static const uint16_t of_%d[] = {", j);
-      for (r = 0; r < 257; r++) if (J->cur[r][0] && keepj[j][r]) { int of_ = r == 256 ? 0x8000 : (J->vr && r >= J->g->reg_count) ? 0x8000 + (r - J->g->reg_count) * 16 : r * 16; rs_add(&rs, "%s%d", n++ ? ", " : " ", of_); if (t3.on) { rs_add(&t3.offs, "%s%d", t3.noffs ? ", " : "", of_); t3.noffs++; } }
+      for (r = 0; r < 257; r++) if (J->cur[r][0] && keepj[j][r]) { int of_ = r == 256 ? 0x8000 : (J->vr && r >= J->g->reg_count) ? 0x8000 + (r - J->g->reg_count) * Q2_RS : r * Q2_RS; rs_add(&rs, "%s%d", n++ ? ", " : " ", of_); if (t3.on) { rs_add(&t3.offs, "%s%d", t3.noffs ? ", " : "", of_); t3.noffs++; } }
       if (n == 0) { rs_add(&rs, " 0"); if (t3.on) { rs_add(&t3.offs, "%s0", t3.noffs ? ", " : ""); t3.noffs++; } }
       rs_add(&rs, " };\n");
       if (ctld[j][0]) { rs_add(&rs, "%s", ctld[j]); if (t3.on) rs_add(&t3.ctl, "%s", ctld[j]); }
@@ -1338,21 +1338,21 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
         if (e_nogeneric()) {
           /* the interpreter continues the level: a callee need not be in the unit, its frame size is its program's register count */
           rs_add(&rs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + %d, %d, %d, %d, %d, %d, %d, %d, of_%d%s },\n", c->hex,
-                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * 16 : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
+                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
                  nv_, vt_, vu_, j, ctls[j]);
           if (t3.on) rs_add(&t3.fcs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + %d, %d, %d, %d, %d, %d, %d, %d, of_ + %d%s },\n", c->hex,
-                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * 16 : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
+                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
                  nv_, vt_, vu_, foffs_[j], ctls[j]);
         } else
         rs_add(&rs, "        { aot_g_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + Q2_FR_%s, %d, %d, %d, %d, %d, %d, %d, of_%d%s },\n", hx,
-               rj_, N ? N->par_call_pc : 0, N ? N->par_dst * 16 : 0xffff, nv_, hx, nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
+               rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, hx, nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
                nv_, vt_, vu_, j, ctls[j]);
       }
     }
     rs_add(&rs, "      };\n      rr_ = rg_chain_%s(ctx, f, fc_, cos_, dv_, %d);\n", c->hex, d);
     rs_add(&rs, "      if (__builtin_expect(JS_IsException(rr_), 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; }\n");
-    if (C1->par_kind == 1) rs_add(&rs, rg_skf(c) && getenv("QJS_AOT_REGION_NOSKFIXCTOR") == NULL ? "      JS_FreeValue(ctx, rr_); AOT_SET_B(ctx, fr, %d, SKFIX(rn_%d));\n" : "      JS_FreeValue(ctx, rr_); AOT_SET_B(ctx, fr, %d, rn_%d);\n", C1->par_dst * 16, C1->par_cons);   /* a stack object was migrated above: the frame gets the heap object, not the stale stack pointer */
-    else rs_add(&rs, "      if (JS_VALUE_HAS_REF_COUNT(rr_)) qjs_aot_set_reg_p(ctx, fr, %d, rr_); else AOT_SET_B(ctx, fr, %d, rr_);\n", C1->par_dst * 16, C1->par_dst * 16);
+    if (C1->par_kind == 1) rs_add(&rs, rg_skf(c) && getenv("QJS_AOT_REGION_NOSKFIXCTOR") == NULL ? "      JS_FreeValue(ctx, rr_); AOT_SET_B(ctx, fr, %d, SKFIX(rn_%d));\n" : "      JS_FreeValue(ctx, rr_); AOT_SET_B(ctx, fr, %d, rn_%d);\n", C1->par_dst * Q2_RS, C1->par_cons);   /* a stack object was migrated above: the frame gets the heap object, not the stale stack pointer */
+    else rs_add(&rs, "      if (JS_VALUE_HAS_REF_COUNT(rr_)) qjs_aot_set_reg_p(ctx, fr, %d, rr_); else AOT_SET_B(ctx, fr, %d, rr_);\n", C1->par_dst * Q2_RS, C1->par_dst * Q2_RS);
     rs_add(&rs, "    }\n");
   }
   while (npm > 0) { npm--; memcpy(pmsave[npm].I->cur[pmsave[npm].reg], pmsave[npm].old, 40); }
@@ -1402,7 +1402,7 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
     rs_add(&o, "    { static const uint16_t of_[] = { %s };\n", t3.offs.p ? t3.offs.p : "0");
     if (d > 0 && t3.ctl.p) rs_add(&o, "%s", t3.ctl.p);
     if (d > 0) rs_add(&o, "      static const RgFC fc_[%d] = {\n%s      };\n", d, t3.fcs.p ? t3.fcs.p : "");
-    rs_add(&o, "      static const RgX3 x_ = { %d, %d, %d, %d, %du, %d, %s, of_ };\n", t3.nroot, d, d && C1->par_kind == 1, d ? C1->par_dst * 16 : 0, d ? C1->par_call_pc : 0, total, d ? "fc_" : "NULL");
+    rs_add(&o, "      static const RgX3 x_ = { %d, %d, %d, %d, %du, %d, %s, of_ };\n", t3.nroot, d, d && C1->par_kind == 1, d ? C1->par_dst * Q2_RS : 0, d ? C1->par_call_pc : 0, total, d ? "fc_" : "NULL");
     {
       int nv_ = rg_emit_arr_stores(&o, "rg_xv_", t3.vals.p ? t3.vals.p : "JS_UNDEFINED");
       if (nv_ > c->t3maxv) c->t3maxv = nv_;
@@ -3803,7 +3803,7 @@ static int rg_vslot_prep(RInst *J, int ctor) {
         const Q2Insn *x = &q->insns[k];
         if (x->rop != ROP_special_object || x->narg < 2 || x->arg[0].kind != 'r') continue;
         if (x->arg[1].val == 2) nso2++;
-        else if (x->arg[1].val == 3) { nso3++; ntreg = (int)(x->arg[0].val / 16); }
+        else if (x->arg[1].val == 3) { nso3++; ntreg = (int)(x->arg[0].val / Q2_RS); }
         else VS_NO_;
       }
       if (nso2 != 1 || nso3 != 1 || cn->nuse < 2 || q->values[cn->use[1]].reg != ntreg) VS_NO_;
@@ -3840,7 +3840,7 @@ static int rg_defless_dst(const Q2Insn *in) {
   int k;
   if (in->ndef >= 1) return (int)in->def[0];
   for (k = 0; k < in->nredef; k++)
-    if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / 16)) return (int)in->redef_val[k];
+    if (in->narg > 0 && in->arg[0].kind == 'r' && in->redef_reg[k] == (int)(in->arg[0].val / Q2_RS)) return (int)in->redef_val[k];
   return -1;
 }
 /* The key a super_get reads: the name constant its last operand loads. */
@@ -4759,7 +4759,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       }
       if ((in->rop == ROP_get_private || in->rop == ROP_put_private) && in->nuse >= 3) {
         /* a private-name access is a field access of the name's description: the fallback lists the destination register first (get), its result is the redefined register */
-        int d_, dreg_ = in->rop == ROP_get_private && in->narg > 0 ? (int)(in->arg[0].val / 16) : -1;
+        int d_, dreg_ = in->rop == ROP_get_private && in->narg > 0 ? (int)(in->arg[0].val / Q2_RS) : -1;
         if (in->rop == ROP_get_private) { u0 = (int)in->use[1]; u1 = -1; dv = -1; }
         for (d_ = 0; d_ < in->nredef; d_++) {
           int reg_ = in->redef_reg[d_];
@@ -4773,7 +4773,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       }
       if ((in->rop == ROP_special_object || in->rop == ROP_get_super || in->rop == ROP_super_get) && in->ndef == 0 && in->narg > 0 && in->arg[0].kind == 'r') {
         /* an op that has no definition lists every live register as redefined: the destination holds the result (the op's own case writes it), each other register keeps its value in its new name */
-        int d_, dreg_ = (int)(in->arg[0].val / 16);
+        int d_, dreg_ = (int)(in->arg[0].val / Q2_RS);
         for (d_ = 0; d_ < in->nredef; d_++) {
           int reg_ = in->redef_reg[d_];
           if (reg_ != dreg_ && c->emit) {
@@ -4893,8 +4893,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (ovsave == NULL) abort();
           memcpy(ovsave, I->cur, 256 * 40);
           ov_active = 1;
-          if (in->arg[1].val / 16 >= 0 && in->arg[1].val / 16 < 256) snprintf(I->cur[in->arg[1].val / 16], 40, "%sv%d", I->pfx, bv_);
-          if (in->arg[2].val / 16 >= 0 && in->arg[2].val / 16 < 256) snprintf(I->cur[in->arg[2].val / 16], 40, "%sv%d", I->pfx, bv_);
+          if (in->arg[1].val / Q2_RS >= 0 && in->arg[1].val / Q2_RS < 256) snprintf(I->cur[in->arg[1].val / Q2_RS], 40, "%sv%d", I->pfx, bv_);
+          if (in->arg[2].val / Q2_RS >= 0 && in->arg[2].val / Q2_RS < 256) snprintf(I->cur[in->arg[2].val / Q2_RS], 40, "%sv%d", I->pfx, bv_);
           for (kw = 0; kw < in->win_n; kw++)
             if (in->win_reg + kw >= 0 && in->win_reg + kw < 256) snprintf(I->cur[in->win_reg + kw], 40, "%sv%u", I->pfx, (unsigned)in->win_val[kw]);
         }
@@ -4970,7 +4970,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         case ROP_put_local_xfer_s0: {
           if (is_root && I->ctlb == NULL && c->cbany) goto rg_root_put;
           /* the variable slot is a local of the function (the exit writes it into the frame's slot): the value is an int, which owns nothing the frame's release would free twice */
-          int reg_ = in->narg > 0 ? (int)(in->arg[0].val / 16) : -1;
+          int reg_ = in->narg > 0 ? (int)(in->arg[0].val / Q2_RS) : -1;
           if (I->ctlb == NULL || reg_ < 0 || reg_ >= 256) return rg_fail(c, "pc %d: put_local_xfer_s0 is not in the region subset", in->pc);
           if (c->emit) {
             const char *src_ = I->cur[reg_];
@@ -7777,7 +7777,7 @@ static int sr_redef_carries(const Q2Func *q, int ii, int rr, int v) {
   const Q2Insn *in = &q->insns[ii];
   int reg = in->redef_reg[rr], b, x, d;
   const Q2Block *B = NULL;
-  if (in->rop == ROP_get_private && in->narg > 0 && (int)(in->arg[0].val / 16) == reg) return 0;
+  if (in->rop == ROP_get_private && in->narg > 0 && (int)(in->arg[0].val / Q2_RS) == reg) return 0;
   if (in->rop != ROP_get_private && in->rop != ROP_put_private && in->rop != ROP_check_brand) return -1;
   for (b = 0; b < q->nblocks && B == NULL; b++) if (ii >= q->blocks[b].first_insn && ii < q->blocks[b].first_insn + q->blocks[b].ninsns) B = &q->blocks[b];
   if (B == NULL) return -1;
@@ -8603,7 +8603,7 @@ static void rg_sr_decide(RCtx *c) {
     c->nss = 0;
     for (ki = 0; ki < c->ncons; ki++) {
       RCons *K = &c->cons[ki];
-      int b = K->kind == 1 ? 640 : (int)(8 + 48 + (rg_stack_room(K) > 0 ? (int)rg_stack_room(K) : (K->nn > 0 ? K->nn : 1)) * 16);
+      int b = K->kind == 1 ? 640 : (int)(8 + 48 + (rg_stack_room(K) > 0 ? (int)rg_stack_room(K) : (K->nn > 0 ? K->nn : 1)) * Q2_RS);
       if (!K->stack) continue;
       K->ss = c->nss++;
       if (b > need) need = b;

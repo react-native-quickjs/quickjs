@@ -3030,7 +3030,7 @@ static int plan_copy(
           const Q2Insn *pc_ = j > 0 ? &cf.insns[j - 1] : NULL;
           int own_fused = pc_ != NULL && (pc_->rop == ROP_call_method) && pc_->narg >= 1 &&
                           cf.insns[j].narg >= 4 && cf.insns[j].arg[3].kind == 'r' &&
-                          (cf.insns[j].arg[3].val >> 4) == (pc_->arg[0].val >> 4);
+                          (cf.insns[j].arg[3].val / Q2_RS) == (pc_->arg[0].val / Q2_RS);
           if (!own_fused) stores = 1;
         }
       /* ... unless the call is not copied, below. With resumable copies a store after the call is no obstacle: a way out of the
@@ -3054,8 +3054,8 @@ static int plan_copy(
            into a field, then moves and the return. */
         const Q2Insn *pf = ci_ix + 1 < cf.ninsns ? &cf.insns[ci_ix + 1] : NULL;
         int fused = pf != NULL && pf->rop == ROP_put_field && pf->narg >= 4 && pf->arg[3].kind == 'r' &&
-                    ci->narg >= 1 && ci->arg[0].kind == 'r' && (pf->arg[3].val >> 4) == (ci->arg[0].val >> 4) &&
-                    (pf->arg[0].val >> 4) != (ci->arg[0].val >> 4);
+                    ci->narg >= 1 && ci->arg[0].kind == 'r' && (pf->arg[3].val / Q2_RS) == (ci->arg[0].val / Q2_RS) &&
+                    (pf->arg[0].val / Q2_RS) != (ci->arg[0].val / Q2_RS);
         for (j = ci_ix + 2; fused && j < cf.ninsns; j++) {
           if (cf.insns[j].pc <= ci->pc) continue;
           if (!e_never_exits(&cf.insns[j])) fused = 0;
@@ -3063,7 +3063,7 @@ static int plan_copy(
           if (fused) {
             int u;
             for (u = 0; u < cf.insns[j].nuse; u++)
-              if (cf.values[cf.insns[j].use[u]].reg == (int)(ci->arg[0].val >> 4)) fused = 0;
+              if (cf.values[cf.insns[j].use[u]].reg == (int)(ci->arg[0].val / Q2_RS)) fused = 0;
           }
         }
         for (j = 0; fused && j < cf.ninsns; j++)
@@ -3256,24 +3256,24 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
     int d, s;
     switch (in->rop) {
       case ROP_get_arg:
-        d = (int)(in->arg[0].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
         if (d < nreg) kind[d] = 2 + (int)in->arg[1].val; else ok = 0;
         break;
       case ROP_get_arg2:
-        d = (int)(in->arg[0].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
         if (d < nreg) kind[d] = 2 + (int)in->arg[1].val; else ok = 0;
-        d = (int)(in->arg[2].val >> 4);
+        d = (int)(in->arg[2].val / Q2_RS);
         if (d < nreg) kind[d] = 2 + (int)in->arg[3].val; else ok = 0;
         break;
       case ROP_load_this:
-        d = (int)(in->arg[0].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
         if (d < nreg) kind[d] = 1; else ok = 0;
         break;
       case ROP_move:
       case ROP_move_s:
       case ROP_move_xfer:
-        d = (int)(in->arg[0].val >> 4);
-        s = (int)(in->arg[1].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
+        s = (int)(in->arg[1].val / Q2_RS);
         if (d < nreg && s < nreg) kind[d] = kind[s]; else ok = 0;
         break;
       case ROP_load_undefined:
@@ -3283,7 +3283,7 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
       case ROP_load_i8:
       case ROP_load_i8_s:
       case ROP_load_i32:
-        d = (int)(in->arg[0].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
         if (d >= nreg || nk >= 64) {
           ok = 0;
           break;
@@ -3296,7 +3296,7 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
         break;
       case ROP_get_global: {
         int32_t gv;
-        d = (int)(in->arg[0].val >> 4);
+        d = (int)(in->arg[0].val / Q2_RS);
         if (d >= nreg || nk >= 64 || in->narg < 2 || in->arg[1].kind != 'a' || in->arg[1].off < 0 || !e_gfold_value(&cf, in, &gv)) {
           ok = 0;
           break;
@@ -3309,7 +3309,7 @@ static int ctor_summary(const JSAotGenFunc *cg, CtorSum *out) {
         break;
       }
       case ROP_put_field: {
-        int recv = (int)(in->arg[0].val >> 4), val = (int)(in->arg[3].val >> 4), j;
+        int recv = (int)(in->arg[0].val / Q2_RS), val = (int)(in->arg[3].val / Q2_RS), j;
         if (recv >= nreg || val >= nreg || kind[recv] != 1 || (kind[val] < 2 && kind[val] >= 0) || out->nfields >= Q2_VMAXF) {
           ok = 0;
           break;

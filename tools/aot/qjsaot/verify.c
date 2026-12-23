@@ -261,7 +261,7 @@ int q2_verify(const Q2Func *f, char *msg, size_t msg_len) {
         for (m = 0; m < in->narg; m++) {
           int named = 0, r;
           if (in->arg[m].kind != 'r') continue;
-          r = (int)in->arg[m].val >> 4;
+          r = (int)in->arg[m].val / Q2_RS;
           if (in->win_n > 0 && r >= in->win_reg && r < in->win_reg + in->win_n)
             named = 1;
           /* the window base register is the frame address the callee reads

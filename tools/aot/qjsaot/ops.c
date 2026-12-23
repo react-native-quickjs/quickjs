@@ -338,7 +338,7 @@ static void e_vrs_mat_expr(char *buf, size_t n) {
            "({ if (JS_VALUE_GET_TAG(AOT_REG(fr, %d)) != JS_TAG_OBJECT) { JSValue ra_; "
            "if (__builtin_expect(qjs_aot_rest_make(ctx, f, %d, &ra_) < 0, 0)) return JS_EXCEPTION; qjs_aot_set_reg_p(ctx, fr, %d, ra_); } "
            "AOT_REG(fr, %d); })",
-           g_e_vrs_reg * 16, g_e_vrs_first, g_e_vrs_reg * 16, g_e_vrs_reg * 16);
+           g_e_vrs_reg * Q2_RS, g_e_vrs_first, g_e_vrs_reg * Q2_RS, g_e_vrs_reg * Q2_RS);
 }
 static int g_e_vcl_n;
 static const Q2Func *g_e_vcl_fn;
@@ -451,7 +451,7 @@ static void e_vcl_compute(const Q2Func *fn) {
         if (!mark[in->use[u]]) continue;
         if (in->op == Q2_OP_MOVE && in->ndef == 1) continue;
         if (in->inlg > 0) {
-          int cc = call_callee_off(in) / 16;
+          int cc = call_callee_off(in) / Q2_RS;
           if (fn->values[in->use[u]].reg == cc && (q2_is_sel(in) || memcmp(fn->inl[in->inlg - 1].g->digest, dig, 16) != 0)) ok = 0;
           continue;
         }
@@ -468,7 +468,7 @@ static void e_vcl_compute(const Q2Func *fn) {
         int u;
         if (in->inlg != k + 1) continue;
         for (u = 0; u < in->nuse; u++)
-          if (fn->values[in->use[u]].reg == call_callee_off(in) / 16 && mark[in->use[u]]) seen = 1;
+          if (fn->values[in->use[u]].reg == call_callee_off(in) / Q2_RS && mark[in->use[u]]) seen = 1;
         if (!seen) ok = 0;
       }
       if (!seen) ok = 0;
@@ -478,7 +478,7 @@ static void e_vcl_compute(const Q2Func *fn) {
       if (mark[j] && g_e_vcl[j] == 0) g_e_vcl[j] = c + 1;
     g_e_vcls[c].ins = i;
     g_e_vcls[c].pc = m->pc;
-    g_e_vcls[c].doff = fn->values[m->def[0]].reg * 16;
+    g_e_vcls[c].doff = fn->values[m->def[0]].reg * Q2_RS;
     g_e_vcls[c].cidx = cidx;
     g_e_vcls[c].ncap = cg->closure_count;
     for (s2 = 0; s2 < cg->closure_count; s2++) g_e_vcls[c].capi[s2] = (int)cg->closure_idx[s2];
@@ -633,7 +633,7 @@ static int role_writes_reg(
      declared destination is a write either way. */
   for (i = 0; i < role->ndef; i++)
     if (role->def[i] < in->narg && in->arg[role->def[i]].kind == 'r' &&
-        (int)(in->arg[role->def[i]].val >> 4) == r)
+        (int)(in->arg[role->def[i]].val / Q2_RS) == r)
       return 1;
   if (role->writes_regs) return 1;
   /* A window a callee takes as its argument slots is the callee's to write: a
@@ -664,7 +664,7 @@ static int role_reads_reg(const ERole *role, const Q2Insn *in, int r) {
   int k;
   for (k = 0; k < role->nuse; k++)
     if (role->use[k] < in->narg && in->arg[role->use[k]].kind == 'r' &&
-        (int)(in->arg[role->use[k]].val >> 4) == r)
+        (int)(in->arg[role->use[k]].val / Q2_RS) == r)
       return 1;
   /* `win_reg` is a register index already, unlike an `r` operand's `val`. */
   if (in->win_n > 0 && r >= in->win_reg && r < in->win_reg + in->win_n)
@@ -812,7 +812,7 @@ static void emit_next(FILE *f, const Q2Insn *in, int is_last) {
 static int dest_off(const Q2Func *fn, const Q2Insn *in) {
   if (in->ndef < 1) return -1;
   if (in->def[0] >= (Q2ValueId)fn->nvalues) return -1;
-  return fn->values[in->def[0]].reg * 16;
+  return fn->values[in->def[0]].reg * Q2_RS;
 }
 
 /* The offset of a register operand, by the role table's operand index. */
@@ -1218,7 +1218,7 @@ static int emit_native_field_chain(
   if (d0 < 0 || recv < 0) return 0;
   /* The second destination is the second defined value. */
   if (in->ndef < 2) return 0;
-  d1 = fn->values[in->def[1]].reg * 16;
+  d1 = fn->values[in->def[1]].reg * Q2_RS;
   {
     int nsites = e_pic_sites(fn);
 
@@ -2402,7 +2402,7 @@ static void emit_one_direct_call(
   int th = call_this_off(in);
   int off = dest_off(fn, in);
   int na = in->win_n;
-  int w = in->win_reg * 16;
+  int w = in->win_reg * Q2_RS;
   char recv[64];
 
   (void)fn;
@@ -3708,7 +3708,7 @@ static int g_e_xtag_n;
 /* The expression for the register at byte offset `off` of the combined program, read in an exit stub (text emitted outside the macros
    an inlined copy rebinds around its own code): the caller's registers are in `fr`, a copy's in its own frame array `ifr_<k>`. */
 static void e_reg_stub_text(char *buf, size_t n, const Q2Func *fn, int off) {
-  int r = off / 16, k;
+  int r = off / Q2_RS, k;
   if (r < fn->norig || getenv("QJS_AOT_KO_STUBFR") != NULL) {   /* (the knock-out names the caller's frame for every register: the old behaviour) */
     snprintf(buf, n, "AOT_REG(fr, %d)", off);
     return;
@@ -3889,7 +3889,7 @@ static void e_note_stub(
   memcpy(snap, cur, sizeof(*snap) * (size_t)nr);
   if (wrote != NULL && wrote->ndef > 0 && wrote->def[0] != Q2_NO_VALUE) {
     char ex[64];
-    e_reg_stub_text(ex, sizeof(ex), g_e_fn, g_e_fn->values[wrote->def[0]].reg * 16);
+    e_reg_stub_text(ex, sizeof(ex), g_e_fn, g_e_fn->values[wrote->def[0]].reg * Q2_RS);
     e_note_tag('d', pc, ex);
   }
   if (wrote != NULL)
@@ -4077,7 +4077,7 @@ static void e_emit_group_recheck_at(
   if (g_e_inl && (in->rop == ROP_call || in->rop == ROP_call_method) && e_insn_idx(fn, in) + 1 < fn->ninsns) {
     const Q2Insn *nx = &fn->insns[e_insn_idx(fn, in) + 1];
     if (nx->rop == ROP_return && nx->narg >= 1 && nx->arg[0].kind == 'r' && in->narg >= 1 && in->arg[0].kind == 'r' &&
-        (nx->arg[0].val >> 4) == (in->arg[0].val >> 4))
+        (nx->arg[0].val / Q2_RS) == (in->arg[0].val / Q2_RS))
       return;
   }
   /* The shape facts of these layouts were kept across the instruction: an object leaves a layout
@@ -4123,9 +4123,9 @@ static void e_store_typed_def(FILE *f, const Q2Func *fn, const Q2Insn *in, const
   reg = fn->values[dv].reg;
   if (reg < 0 || reg >= fn->nregs) return;
   switch (t->lb[dv]) {
-    case E_LB_I32: fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", reg * 16, (unsigned)dv); break;
-    case E_LB_F64: fprintf(f, "        AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", reg * 16, (unsigned)dv); break;
-    case E_LB_BOOL: fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", reg * 16, (unsigned)dv); break;
+    case E_LB_I32: fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", reg * Q2_RS, (unsigned)dv); break;
+    case E_LB_F64: fprintf(f, "        AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", reg * Q2_RS, (unsigned)dv); break;
+    case E_LB_BOOL: fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", reg * Q2_RS, (unsigned)dv); break;
     default: break;
   }
 }
@@ -4407,7 +4407,7 @@ static void e_note_defs(Q2ValueId *cur, const Q2Func *fn, const Q2Insn *in) {
    the block's entry load: after it the block works on locals only. */
 static void e_load_local_from_frame(
     FILE *f, Q2ValueId v, int reg, const ETypes *t) {
-  int off = reg * 16;
+  int off = reg * Q2_RS;
   /* The representation comes from the analysis (ETypes.lb), never from
      Q2Value.rep: that holds the OLD emitter's inference, whose BOT means TAG. */
   int lb = (t != NULL && v < (Q2ValueId)t->nvalues) ? t->lb[v] : E_LB_TAG;
@@ -4888,21 +4888,21 @@ static const Q2Insn *e_yield_at(const Q2Func *fn, int pc) {
    the registers of the frame, which the live set does not name: a function with one keeps them all. */
 static void e_emit_park(FILE *f, const Q2Func *fn, const Q2Insn *in, const char *hex) {
   const uint64_t *lv = q2_live_out(fn, (int)(in - fn->insns));
-  int s = (int)in->arg[0].val / 16, d = (int)in->arg[1].val / 16, d2 = (int)in->arg[2].val / 16, r, i, keep = 0;
+  int s = (int)in->arg[0].val / Q2_RS, d = (int)in->arg[1].val / Q2_RS, d2 = (int)in->arg[2].val / Q2_RS, r, i, keep = 0;
   for (i = 0; i < fn->ninsns; i++)
     if (fn->insns[i].rop == ROP_catch_enter || fn->insns[i].rop == ROP_finally_enter) keep = 1;
   fprintf(f, "    { uint8_t *sf_ = *(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_SF);\n"
-             "      JSValue y_ = AOT_REG(fr, %d); q2_dup(y_);\n", s * 16);
+             "      JSValue y_ = AOT_REG(fr, %d); q2_dup(y_);\n", s * Q2_RS);
   for (r = 0; r < fn->norig; r++) {
     int live = r != s && (keep || (r != d && r != d2 && ((lv[r >> 6] >> (r & 63)) & 1)));
-    if (live) fprintf(f, "      q2_dup(AOT_REG(fr, %d));\n", r * 16);
-    else fprintf(f, "      AOT_REG(fr, %d) = JS_UNDEFINED;\n", r * 16);
+    if (live) fprintf(f, "      q2_dup(AOT_REG(fr, %d));\n", r * Q2_RS);
+    else fprintf(f, "      AOT_REG(fr, %d) = JS_UNDEFINED;\n", r * Q2_RS);
   }
-  fprintf(f, "      for (int r_ = %d; r_ < Q2_FR_%s; r_++) AOT_REG(fr, r_ * 16) = JS_UNDEFINED;\n"
-             "      AOT_REG(fr, Q2_FR_%s * 16) = JS_MKVAL(JS_TAG_INT, *(const uint16_t *)((const uint8_t *)f + QJS_AOT_OFF_REGRUN_NCTL));\n"
-             "      AOT_REG(fr, Q2_FR_%s * 16 + 16) = y_;\n"
+  fprintf(f, "      for (int r_ = %d; r_ < Q2_FR_%s; r_++) AOT_REG(fr, r_ * (int)sizeof(JSValue)) = JS_UNDEFINED;\n"
+             "      AOT_REG(fr, Q2_FR_%s * (int)sizeof(JSValue)) = JS_MKVAL(JS_TAG_INT, *(const uint16_t *)((const uint8_t *)f + QJS_AOT_OFF_REGRUN_NCTL));\n"
+             "      AOT_REG(fr, (Q2_FR_%s + 1) * (int)sizeof(JSValue)) = y_;\n"
              "      *(uint8_t **)(sf_ + QJS_AOT_OFF_SF_CUR_PC) = q2_code(f) + %d;\n"
-             "      *(JSValue **)(sf_ + QJS_AOT_OFF_SF_CUR_SP) = &AOT_REG(fr, Q2_FR_%s * 16 + 32);\n"
+             "      *(JSValue **)(sf_ + QJS_AOT_OFF_SF_CUR_SP) = &AOT_REG(fr, (Q2_FR_%s + 2) * (int)sizeof(JSValue));\n"
              "      *(sf_ + QJS_AOT_OFF_SF_RV_OWNS_REGS) = 1;\n"
              "      return JS_MKVAL(JS_TAG_INT, 1); }\n",
           fn->norig, hex, hex, hex, in->pc, hex);
@@ -4910,12 +4910,12 @@ static void e_emit_park(FILE *f, const Q2Func *fn, const Q2Insn *in, const char 
 
 /* The resumption at the yield `in`: the value and the kind of the resumption move from the handshake slots to their registers. */
 static void e_emit_unpark(FILE *f, const Q2Insn *in, const char *hex) {
-  int d = (int)in->arg[1].val / 16, d2 = (int)in->arg[2].val / 16;
-  fprintf(f, "      JSValue y_ = AOT_REG(fr, Q2_FR_%s * 16 + 16), k_ = AOT_REG(fr, Q2_FR_%s * 16 + 32);\n"
-             "      AOT_REG(fr, Q2_FR_%s * 16 + 16) = JS_UNDEFINED; AOT_REG(fr, Q2_FR_%s * 16 + 32) = JS_UNDEFINED;\n"
+  int d = (int)in->arg[1].val / Q2_RS, d2 = (int)in->arg[2].val / Q2_RS;
+  fprintf(f, "      JSValue y_ = AOT_REG(fr, (Q2_FR_%s + 1) * (int)sizeof(JSValue)), k_ = AOT_REG(fr, (Q2_FR_%s + 2) * (int)sizeof(JSValue));\n"
+             "      AOT_REG(fr, (Q2_FR_%s + 1) * (int)sizeof(JSValue)) = JS_UNDEFINED; AOT_REG(fr, (Q2_FR_%s + 2) * (int)sizeof(JSValue)) = JS_UNDEFINED;\n"
              "      if (JS_VALUE_HAS_REF_COUNT(y_)) qjs_aot_set_reg_p(ctx, fr, %d, y_); else AOT_REG(fr, %d) = y_;\n"
              "      AOT_REG(fr, %d) = k_;\n"
-             "      *(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_RESUME_MARKER) = NULL;\n", hex, hex, hex, hex, d * 16, d * 16, d2 * 16);
+             "      *(uint8_t **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_RESUME_MARKER) = NULL;\n", hex, hex, hex, hex, d * Q2_RS, d * Q2_RS, d2 * Q2_RS);
 }
 
 static void e_exit_store(FILE *f, Q2ValueId v, int reg) {
@@ -4923,7 +4923,7 @@ static void e_exit_store(FILE *f, Q2ValueId v, int reg) {
      defined in: an edge can move a value into another register's param, and
      those are different slots. Writing val->reg here silently left the slot the
      generic body actually reads holding its previous contents. */
-  int off = reg * 16;
+  int off = reg * Q2_RS;
   if (e_vcl_of(v) >= 0) {
     /* a closure that was not made: made now */
     char vx[400];
@@ -5202,7 +5202,7 @@ static int e_ds_path(const Q2Func *fn, int from, int to, const Q2ValueId *dn, in
 static void e_ds_pair(const Q2Func *fn, int k) {
   const Q2Insn *st = &fn->insns[g_ds.start[k]];
   Q2ValueId S, V0 = Q2_NO_VALUE, Wv, al[E_DS_AL], dn[E_DS_AL];
-  int X = -1, guard, i, n, ndn, q, wr = g_ds.w[k] / 16;
+  int X = -1, guard, i, n, ndn, q, wr = g_ds.w[k] / Q2_RS;
   if (st->narg < 1) E_DSP_FAIL(1);
   S = st->argval[0];
   /* back from the iterable through copies to the step that wrote it */
@@ -5212,7 +5212,7 @@ static void e_ds_pair(const Q2Func *fn, int k) {
       const Q2Insn *x = &fn->insns[i];
       if (x->rop == ROP_iter_next && x->narg >= 1 && x->redef_reg != NULL && x->redef_val != NULL) {
         for (q = 0; q < x->nredef; q++)
-          if (x->redef_val[q] == S && x->redef_reg[q] == E_ROFF(x->arg[0]) / 16 + 2) { X = i; V0 = S; found = 1; }
+          if (x->redef_val[q] == S && x->redef_reg[q] == E_ROFF(x->arg[0]) / Q2_RS + 2) { X = i; V0 = S; found = 1; }
       } else if (e_dest_value(x) == S && e_ds_is_move(x)) {
         S = x->argval[1];
         found = 1;
@@ -5236,7 +5236,7 @@ static void e_ds_pair(const Q2Func *fn, int k) {
   if (X < 0 || g_ds.zone[X] != 0) E_DSP_FAIL(2);
   {
     const Q2Insn *x = &fn->insns[X];
-    if (x->own != 0 || x->inlg || x->vk || x->xpc >= 0 || E_ROFF(x->arg[0]) % 16 != 0) E_DSP_FAIL(3);
+    if (x->own != 0 || x->inlg || x->vk || x->xpc >= 0 || E_ROFF(x->arg[0]) % Q2_RS != 0) E_DSP_FAIL(3);
   }
   /* the copies of the pair and of the run's iterator slot */
   Wv = Q2_NO_VALUE;
@@ -5267,7 +5267,7 @@ static void e_ds_pair(const Q2Func *fn, int k) {
   {
     const Q2Insn *x = &fn->insns[X];
     for (q = 0; q < x->nredef; q++)
-      if (x->redef_reg[q] == E_ROFF(x->arg[0]) / 16 + 3) dn[0] = x->redef_val[q];
+      if (x->redef_reg[q] == E_ROFF(x->arg[0]) / Q2_RS + 3) dn[0] = x->redef_val[q];
   }
   if (dn[0] == Q2_NO_VALUE) E_DSP_FAIL(8);
   ndn = e_ds_copies(fn, dn, 1);
@@ -5306,7 +5306,7 @@ static void e_ds_analyse(const Q2Func *fn) {
       int w, ib = b, ie = s + 1, iend = blk->first_insn + blk->ninsns, close = -1, bad = 0, nn = 0, guard, chain[17], nch = 1;
       if (in->rop != ROP_iter_start || in->narg < 1 || in->own != 0 || in->inlg || in->vk || in->xpc >= 0) continue;
       w = E_ROFF(in->arg[0]);
-      if (w % 16 != 0) continue;
+      if (w % Q2_RS != 0) continue;
       chain[0] = b;
       for (guard = 0; guard < 16 && close < 0 && !bad; guard++) {
         for (; ie < iend && close < 0 && !bad; ie++) {
@@ -5408,7 +5408,7 @@ static Q2ValueId e_dest_value(const Q2Insn *x) {
   if (x->ndef >= 1) return x->def[0];
   if (x->narg < 1 || x->arg[0].kind != 'r' || x->redef_reg == NULL || x->redef_val == NULL) return Q2_NO_VALUE;
   for (q = 0; q < x->nredef; q++)
-    if (x->redef_reg[q] == E_ROFF(x->arg[0]) / 16) return x->redef_val[q];
+    if (x->redef_reg[q] == E_ROFF(x->arg[0]) / Q2_RS) return x->redef_val[q];
   return Q2_NO_VALUE;
 }
 static int e_destr_reads_only(const Q2Func *fn, const Q2Insn *in) {
@@ -5574,22 +5574,22 @@ static void e_emit_exit(
           /* The op left its result in the frame. A frameless body's "frame" is
              its register array, which the new frame has to be given. */
           if (g_e_fl) {
-            loff[nlv] = r * 16;
-            snprintf(lex[nlv], sizeof(lex[0]), "AOT_REG(fr, %d)", r * 16);
+            loff[nlv] = r * Q2_RS;
+            snprintf(lex[nlv], sizeof(lex[0]), "AOT_REG(fr, %d)", r * Q2_RS);
             nlv++;
           }
           continue;
         }
         if (cur[r] == E_UNDEF) {
           if (g_e_fl) {
-            loff[nlv] = r * 16;
+            loff[nlv] = r * Q2_RS;
             snprintf(lex[nlv], sizeof(lex[0]), "JS_UNDEFINED");
             nlv++;
           } else if (xs_on && xs.n < XS_MAX_VALS) {
-            xs.off[xs.n] = r * 16; xs.kind[xs.n] = 'U'; xs.vid[xs.n] = 0; xs.reg[xs.n] = r; xs.n++;
+            xs.off[xs.n] = r * Q2_RS; xs.kind[xs.n] = 'U'; xs.vid[xs.n] = 0; xs.reg[xs.n] = r; xs.n++;
           } else {
             xs_bad = xs_on ? 1 : xs_bad;
-            fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", r * 16);
+            fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", r * Q2_RS);
           }
           continue;
         }
@@ -5610,7 +5610,7 @@ static void e_emit_exit(
           continue;
         }
         if (g_e_fl) {
-          loff[nlv] = r * 16;
+          loff[nlv] = r * Q2_RS;
           e_exit_expr_own(lex[nlv], sizeof(lex[0]), cur[r]);
           /* vkit knock-out (QJS_AOT_XIT_STALE_FL=N): the exit of a frameless body hands the new frame a stale 0 for register N */
           { const char *sk_ = getenv("QJS_AOT_XIT_STALE_FL"); if (sk_ != NULL && atoi(sk_) == (int)r) snprintf(lex[nlv], sizeof(lex[0]), "JS_MKVAL(JS_TAG_INT, 0)"); }
@@ -5622,7 +5622,7 @@ static void e_emit_exit(
           defer[ndefer++] = r;
         } else if (xs_on && xs.n < XS_MAX_VALS) {
           char vx_[4096];
-          xs.off[xs.n] = r * 16; xs.vid[xs.n] = (unsigned)cur[r]; xs.reg[xs.n] = r;
+          xs.off[xs.n] = r * Q2_RS; xs.vid[xs.n] = (unsigned)cur[r]; xs.reg[xs.n] = r;
           switch (e_rep_prefix(cur[r])[0]) {
             case 'i': xs.kind[xs.n] = 'I'; break;
             case 'd': xs.kind[xs.n] = 'D'; break;
@@ -5856,7 +5856,7 @@ int e_copy_resumable(const Q2Func *fn, int k) {
 static void e_resume_reg(char *buf, size_t n, const Q2Func *fn, const Q2ValueId *cur, int r) {
   int k;
   if (r < fn->norig) {
-    snprintf(buf, n, "AOT_REG(fr, %d)", r * 16);
+    snprintf(buf, n, "AOT_REG(fr, %d)", r * Q2_RS);
     return;
   }
   if (cur[r] == Q2_NO_VALUE || cur[r] == E_UNDEF) {
@@ -5866,7 +5866,7 @@ static void e_resume_reg(char *buf, size_t n, const Q2Func *fn, const Q2ValueId 
   if (cur[r] == E_INFRAME) {
     for (k = 0; k < fn->ninl; k++)
       if (r >= fn->inl[k].rbase && r < fn->inl[k].rbase + fn->inl[k].g->reg_count + fn->inl[k].nparam) break;
-    snprintf(buf, n, "AOT_REG(ifr_%d, %d)", k < fn->ninl ? k : 0, r * 16);
+    snprintf(buf, n, "AOT_REG(ifr_%d, %d)", k < fn->ninl ? k : 0, r * Q2_RS);
     return;
   }
   if (g_e_xl_own) e_exit_expr_own(buf, n, cur[r]);
@@ -5905,7 +5905,7 @@ static void e_emit_resume_exit(
         if (fn->insns[i].own == 0 && fn->insns[i].xpc < 0 && fn->insns[i].pc == (g0->cont ? g0->cont : g0->next)) {
           q2_live_before(fn, i, lc);
           if (g0->narg >= 1 && g0->arg[0].kind == 'r') {
-            int dr = (int)(g0->arg[0].val >> 4);
+            int dr = (int)(g0->arg[0].val / Q2_RS);
             if (dr >= 0 && dr < fn->nregs) lc[dr >> 6] &= ~(1ull << (dr & 63));
           }
           for (w = 0; w < fn->lwords; w++) lb[w] |= lc[w];
@@ -5939,7 +5939,7 @@ static void e_emit_resume_exit(
       if (r >= fn->norig) continue;
       if (cur[r] == E_INFRAME || cur[r] == Q2_NO_VALUE) continue;
       if (cur[r] == E_UNDEF) {
-        fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", r * 16);
+        fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", r * Q2_RS);
         continue;
       }
       if (cur[r] < (Q2ValueId)fn->nvalues && g_e_virt != NULL && g_e_virt[cur[r]]) {
@@ -5963,13 +5963,13 @@ static void e_emit_resume_exit(
       for (w = -1; w < g0->win_n; w++) {
         if (w < 0) {
           if (t0 < 0) continue;
-          wr = t0 >> 4;
+          wr = t0 / Q2_RS;
         } else {
           wr = g0->win_reg + w;
         }
         if (wr < 0 || wr >= fn->norig || ((lb[wr >> 6] >> (wr & 63)) & 1)) continue;
         if (cur[wr] == E_INFRAME || cur[wr] == Q2_NO_VALUE) continue;
-        if (cur[wr] == E_UNDEF) fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", wr * 16);
+        if (cur[wr] == E_UNDEF) fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_UNDEFINED);\n", wr * Q2_RS);
         else e_exit_store(f, cur[wr], wr);
       }
     }
@@ -6006,7 +6006,7 @@ static void e_emit_resume_exit(
           break;
         }
       if (at == NULL || below == NULL) abort();
-      dst_prev = (int)(below->arg[0].val >> 4);
+      dst_prev = (int)(below->arg[0].val / Q2_RS);
     }
     resume_pc = at->opc;
     th = call_this_off(gd);
@@ -6022,7 +6022,7 @@ static void e_emit_resume_exit(
         bits &= bits - 1;
         if (r < iv->rbase || r >= iv->rbase + ncallee) continue;
         if (r == dst_prev) {
-          snprintf(ex, sizeof(ex), "AOT_REG(ifr_%d, %d)", chain[lvl], r * 16);
+          snprintf(ex, sizeof(ex), "AOT_REG(ifr_%d, %d)", chain[lvl], r * Q2_RS);
         } else {
           if (cur[r] == Q2_NO_VALUE) continue;
           g_e_xl_own = 1;
@@ -6045,16 +6045,16 @@ static void e_emit_resume_exit(
           bits &= bits - 1;
           if (r < iv->rbase || r >= iv->rbase + ncallee) continue;
           if (r != dst_prev && cur[r] == Q2_NO_VALUE) continue;
-          fprintf(f, "%s%d", n2++ ? ", " : " ", (r - iv->rbase) * 16);
+          fprintf(f, "%s%d", n2++ ? ", " : " ", (r - iv->rbase) * Q2_RS);
         }
       }
       fprintf(f, " };\n");
     }
     /* receiver and window */
-    if (th >= 0) e_resume_reg(thisx, sizeof(thisx), fn, cur, th >> 4);
+    if (th >= 0) e_resume_reg(thisx, sizeof(thisx), fn, cur, th / Q2_RS);
     else snprintf(thisx, sizeof(thisx), "JS_UNDEFINED");
     if (isroot) {
-      snprintf(avx, sizeof(avx), "&AOT_REG(fr, %d)", rwin * 16);
+      snprintf(avx, sizeof(avx), "&AOT_REG(fr, %d)", rwin * Q2_RS);
     } else {
       fprintf(f, "    JSValue av_[%d];\n", nw > 0 ? nw : 1);
       for (w = 0; w < nw; w++) {
@@ -6094,10 +6094,10 @@ static void e_emit_resume_exit(
       int dreg;
       for (i = 0; i < fn->ninsns; i++)
         if (fn->insns[i].inlg == chain[lvl] + 1) g2 = &fn->insns[i];
-      dreg = (int)(g2->arg[0].val >> 4);
+      dreg = (int)(g2->arg[0].val / Q2_RS);
       fprintf(
           f, "    if (JS_VALUE_HAS_REF_COUNT(rr_)) qjs_aot_set_reg_p(ctx, ifr_%d, %d, rr_);\n    else AOT_SET_B(ctx, ifr_%d, %d, rr_);\n",
-          chain[lvl + 1], dreg * 16, chain[lvl + 1], dreg * 16);
+          chain[lvl + 1], dreg * Q2_RS, chain[lvl + 1], dreg * Q2_RS);
       (void)dreg;
     }
     if (lbl != lb) free(lbl);
@@ -6107,11 +6107,11 @@ static void e_emit_resume_exit(
     if (fn->insns[i].inlg == rootc + 1) root_gd = &fn->insns[i];
   if (root_gd == NULL) { e_fatal("a resumable copy's root has no guard instruction", hex); free(lb); return; }
   {
-    int dst = (int)(root_gd->arg[0].val >> 4);
+    int dst = (int)(root_gd->arg[0].val / Q2_RS);
     char pe[24];
     fprintf(
         f, "    if (JS_VALUE_HAS_REF_COUNT(rr_)) qjs_aot_set_reg_p(ctx, fr, %d, rr_);\n    else AOT_SET_B(ctx, fr, %d, rr_);\n",
-        dst * 16, dst * 16);
+        dst * Q2_RS, dst * Q2_RS);
     snprintf(pe, sizeof(pe), "%d", root_gd->cont ? root_gd->cont : root_gd->next);
     e_emit_ret_g(f, "    ", hex, pe);
   }
@@ -6546,7 +6546,7 @@ static void e_emit_arm(
         int rr = t->in_reg[q];
         Q2ValueId vv = t->in_val[q];
         if (rr < 0 || rr >= fn->norig || vv == Q2_NO_VALUE) continue;
-        fprintf(f, " %d,", rr * 16);
+        fprintf(f, " %d,", rr * Q2_RS);
       }
       fprintf(f, " 0 };\n");
       /* Not noted: an interrupt is neither a hand-off nor a failed speculation. */
@@ -6697,7 +6697,7 @@ static void e_ps_store(FILE *f, int off, char kind, unsigned vid) {
   if (g_ps_col != NULL && kind == 'V' && e_vrs_of((Q2ValueId)vid)) { g_ps_over = 1; return; }
   if (g_ps_col != NULL) {
     if (g_ps_col->n >= XS_MAX_VALS) { g_ps_over = 1; return; }
-    g_ps_col->off[g_ps_col->n] = off; g_ps_col->kind[g_ps_col->n] = kind; g_ps_col->vid[g_ps_col->n] = vid; g_ps_col->reg[g_ps_col->n] = off / 16;
+    g_ps_col->off[g_ps_col->n] = off; g_ps_col->kind[g_ps_col->n] = kind; g_ps_col->vid[g_ps_col->n] = vid; g_ps_col->reg[g_ps_col->n] = off / Q2_RS;
     g_ps_col->n++;
     return;
   }
@@ -6729,7 +6729,7 @@ static void e_emit_presync(
     if (v == Q2_NO_VALUE || v == E_UNDEF) continue;
     if (v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
-    e_ps_store(f, r * 16, 'V', (unsigned)v);
+    e_ps_store(f, r * Q2_RS, 'V', (unsigned)v);
   }
 
   /* 2. Typed operands to the frame (the handler reads the register file). The
@@ -6743,7 +6743,7 @@ static void e_emit_presync(
     if (in->arg[r].kind != 'r' || v == Q2_NO_VALUE || v >= (Q2ValueId)t->nvalues)
       continue;
     reg = E_ROFF(in->arg[r]);
-    if (reg < 0 || reg >= fn->nregs * 16) continue;
+    if (reg < 0 || reg >= fn->nregs * Q2_RS) continue;
     /* A source is the value the register HOLDS here; an operand holding a value
        the op itself defines is its destination. (A read-modify-write operand,
        like post_inc's counter, is named twice: once as the source it holds, once
@@ -6768,11 +6768,11 @@ static void e_emit_presync(
     if (cur == NULL || reg < 0 || reg >= fn->nregs) continue;
     v = cur[reg];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
-    if (t->lb[v] == E_LB_I32) e_ps_store(f, reg * 16, 'I', (unsigned)v);
+    if (t->lb[v] == E_LB_I32) e_ps_store(f, reg * Q2_RS, 'I', (unsigned)v);
 
-    else if (t->lb[v] == E_LB_F64) e_ps_store(f, reg * 16, 'F', (unsigned)v);
+    else if (t->lb[v] == E_LB_F64) e_ps_store(f, reg * Q2_RS, 'F', (unsigned)v);
 
-    else if (t->lb[v] == E_LB_BOOL) e_ps_store(f, reg * 16, 'B', (unsigned)v);
+    else if (t->lb[v] == E_LB_BOOL) e_ps_store(f, reg * Q2_RS, 'B', (unsigned)v);
   }
 
   /* The argument window of a call-shaped op: the registers it reads that no
@@ -6784,11 +6784,11 @@ static void e_emit_presync(
     if (cur == NULL || wr < 0 || wr >= fn->nregs) continue;
     v = cur[wr];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
-    if (t->lb[v] == E_LB_I32) e_ps_store(f, wr * 16, 'I', (unsigned)v);
+    if (t->lb[v] == E_LB_I32) e_ps_store(f, wr * Q2_RS, 'I', (unsigned)v);
 
-    else if (t->lb[v] == E_LB_F64) e_ps_store(f, wr * 16, 'F', (unsigned)v);
+    else if (t->lb[v] == E_LB_F64) e_ps_store(f, wr * Q2_RS, 'F', (unsigned)v);
 
-    else if (t->lb[v] == E_LB_BOOL) e_ps_store(f, wr * 16, 'B', (unsigned)v);
+    else if (t->lb[v] == E_LB_BOOL) e_ps_store(f, wr * Q2_RS, 'B', (unsigned)v);
   }
 
 }
@@ -6831,7 +6831,7 @@ static int e_ds_old(const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int
   if (rr < 0 || rr >= fn->nregs) return 0;
   cv = cur[rr];
   if (cv == E_INFRAME)
-    snprintf(out, n, "AOT_REG(fr, %d)", rr * 16);
+    snprintf(out, n, "AOT_REG(fr, %d)", rr * Q2_RS);
   else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
     snprintf(out, n, "v%u", (unsigned)cv);
   else
@@ -6852,7 +6852,7 @@ static int e_emit_dsrun(FILE *f, const Q2Func *fn, const Q2Insn *in, const EType
      placeholder, which only copies and the run read (e_ds_pair) */
   for (k = 0; k < g_ds.n; k++)
     if (g_ds.px[k] == ii) {
-      int w2 = E_ROFF(in->arg[0]) / 16;
+      int w2 = E_ROFF(in->arg[0]) / Q2_RS;
       char ie[48], ne[48];
       P = g_ds.spc[k];
       if (in->nredef > 16 || !e_ds_old(fn, t, cur, w2, ie, sizeof(ie)) || !e_ds_old(fn, t, cur, w2 + 1, ne, sizeof(ne))) return 0;
@@ -6874,7 +6874,7 @@ static int e_emit_dsrun(FILE *f, const Q2Func *fn, const Q2Insn *in, const EType
   k = e_ds_run_of(fn, ii);
   if (k < 0) return 0;
   P = g_ds.spc[k];
-  wr = g_ds.w[k] / 16;
+  wr = g_ds.w[k] / Q2_RS;
   if (in->rop == ROP_iter_start && ii != g_ds.start[k]) return 0;
   if (in->rop == ROP_iter_close && ii != g_ds.close[k]) return 0;
   {
@@ -6972,8 +6972,8 @@ static int e_emit_iter_fast(
   if (in->rop != ROP_iter_next) return 0;
   if (in->narg < 1 || in->nredef < 1 || in->nredef > 16 || cur == NULL) return 0;
   w = E_ROFF(in->arg[0]);
-  wr = w / 16;
-  if (w % 16 != 0 || wr < 0 || wr + 3 >= fn->nregs) return 0;
+  wr = w / Q2_RS;
+  if (w % Q2_RS != 0 || wr < 0 || wr + 3 >= fn->nregs) return 0;
   /* The step writes the value and `done` registers (and clears the iterator slot at the end, which
      this path never reaches); the IR also lists the other live registers as redefined, and they keep
      the value they have. */
@@ -6985,7 +6985,7 @@ static int e_emit_iter_fast(
     if (rr < 0 || rr >= fn->nregs) return 0;
     cv = cur[rr];
     if (cv == E_INFRAME)
-      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * 16);
+      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(old[r], sizeof(old[r]), "v%u", (unsigned)cv);
     else
@@ -6995,7 +6995,7 @@ static int e_emit_iter_fast(
     Q2ValueId cv = cur[wr + r];
     char *dst = r == 0 ? ie : ne;
     if (cv == E_INFRAME)
-      snprintf(dst, 48, "AOT_REG(fr, %d)", (wr + r) * 16);
+      snprintf(dst, 48, "AOT_REG(fr, %d)", (wr + r) * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(dst, 48, "v%u", (unsigned)cv);
     else
@@ -7026,8 +7026,8 @@ static int e_emit_iter_ends_fast(
   if (start) {
     if (in->narg < 1 || in->nredef < 2) return 0;
     w = E_ROFF(in->arg[0]);
-    wr = w / 16;
-    if (w % 16 != 0 || wr < 0 || wr + 1 >= fn->nregs) return 0;
+    wr = w / Q2_RS;
+    if (w % Q2_RS != 0 || wr < 0 || wr + 1 >= fn->nregs) return 0;
   }
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
@@ -7037,7 +7037,7 @@ static int e_emit_iter_ends_fast(
     if (rr < 0 || rr >= fn->nregs) return 0;
     cv = cur[rr];
     if (cv == E_INFRAME)
-      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * 16);
+      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(old[r], sizeof(old[r]), "v%u", (unsigned)cv);
     else
@@ -7046,7 +7046,7 @@ static int e_emit_iter_ends_fast(
   if (start) {
     Q2ValueId cv = cur[wr];
     if (cv == E_INFRAME)
-      snprintf(src, sizeof(src), "AOT_REG(fr, %d)", wr * 16);
+      snprintf(src, sizeof(src), "AOT_REG(fr, %d)", wr * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(src, sizeof(src), "v%u", (unsigned)cv);
     else
@@ -7080,8 +7080,8 @@ static int e_emit_forin_fast(
   if (in->rop != ROP_for_in_next || getenv("QJS_AOT_FORIN_FAST_OFF") != NULL) return 0;
   if (in->narg < 1 || in->nredef < 1 || in->nredef > 16 || cur == NULL) return 0;
   w = E_ROFF(in->arg[0]);
-  wr = w / 16;
-  if (w % 16 != 0 || wr < 0 || wr + 2 >= fn->nregs) return 0;
+  wr = w / Q2_RS;
+  if (w % Q2_RS != 0 || wr < 0 || wr + 2 >= fn->nregs) return 0;
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
     Q2ValueId nv = in->redef_val[r];
@@ -7091,7 +7091,7 @@ static int e_emit_forin_fast(
     if (rr < 0 || rr >= fn->nregs) return 0;
     cv = cur[rr];
     if (cv == E_INFRAME)
-      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * 16);
+      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(old[r], sizeof(old[r]), "v%u", (unsigned)cv);
     else
@@ -7100,7 +7100,7 @@ static int e_emit_forin_fast(
   if (!has_k || !has_d) return 0;
   cv = cur[wr];
   if (cv == E_INFRAME)
-    snprintf(ie, sizeof(ie), "AOT_REG(fr, %d)", wr * 16);
+    snprintf(ie, sizeof(ie), "AOT_REG(fr, %d)", wr * Q2_RS);
   else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
     snprintf(ie, sizeof(ie), "v%u", (unsigned)cv);
   else
@@ -7135,8 +7135,8 @@ static int e_emit_forin_start_fast(
   if (in->rop != ROP_for_in_start || getenv("QJS_AOT_FORIN_FAST_OFF") != NULL) return 0;
   if (in->narg < 1 || in->nredef < 1 || in->nredef > 16 || cur == NULL || g_e_fl || g_e_inl || in->own != 0) return 0;
   w = E_ROFF(in->arg[0]);
-  wr = w / 16;
-  if (w % 16 != 0 || wr < 0 || wr >= fn->nregs) return 0;
+  wr = w / Q2_RS;
+  if (w % Q2_RS != 0 || wr < 0 || wr >= fn->nregs) return 0;
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
     Q2ValueId nv = in->redef_val[r];
@@ -7145,7 +7145,7 @@ static int e_emit_forin_start_fast(
     if (rr < 0 || rr >= fn->nregs) return 0;
     cv = cur[rr];
     if (cv == E_INFRAME)
-      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * 16);
+      snprintf(old[r], sizeof(old[r]), "AOT_REG(fr, %d)", rr * Q2_RS);
     else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(old[r], sizeof(old[r]), "v%u", (unsigned)cv);
     else
@@ -7154,7 +7154,7 @@ static int e_emit_forin_start_fast(
   if (!has_w) return 0;
   cv = cur[wr];
   if (cv == E_INFRAME)
-    snprintf(ie, sizeof(ie), "AOT_REG(fr, %d)", wr * 16);
+    snprintf(ie, sizeof(ie), "AOT_REG(fr, %d)", wr * Q2_RS);
   else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
     snprintf(ie, sizeof(ie), "v%u", (unsigned)cv);
   else
@@ -7276,7 +7276,7 @@ static int emit_typed_opcall(
       if (reg < 0 || reg >= fn->nregs || t->lb[v] != E_LB_TAG || cur[reg] == Q2_NO_VALUE || cur[reg] == E_INFRAME) ok_ = 0;
     }
     if (ok_) {
-      fprintf(f, "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", g_e_vrs_reg * 16);
+      fprintf(f, "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", g_e_vrs_reg * Q2_RS);
       for (r = 0; r < in->nredef; r++) {
         Q2ValueId v = in->redef_val[r];
         int reg = in->redef_reg[r];
@@ -7343,7 +7343,7 @@ static int emit_typed_opcall(
             "        qjs_aot_set_reg_p(ctx, fr, %d, _g);\n"
             "        goto gc_%d;\n"
             "      } }\n",
-            call_callee_off(in), recv_, in->win_reg * 16, (int)in->win_n, in->next - 1, dest_off(fn, in), in->pc);
+            call_callee_off(in), recv_, in->win_reg * Q2_RS, (int)in->win_n, in->next - 1, dest_off(fn, in), in->pc);
   }
 
   /* 3. The call, and 4. the sentinels plus the control-transfer test. */
@@ -7353,8 +7353,8 @@ static int emit_typed_opcall(
     /* the spread makes the literal (its new_object made nothing): an object of the learned final shape with the source's values, a nursery cell
        when the unit has them; otherwise the plain empty object, and the step copies (an object in the excluded-names register is an
        object rest, whose copy leaves those names out: the step makes it) */
-    int q, si = e_spread_site(fn, in->pc), toff = e_op_reg(in, 0) * 16, soff = e_op_reg(in, 1) * 16;
-    Q2ValueId tv = cur[toff / 16];
+    int q, si = e_spread_site(fn, in->pc), toff = e_op_reg(in, 0) * Q2_RS, soff = e_op_reg(in, 1) * Q2_RS;
+    Q2ValueId tv = cur[toff / Q2_RS];
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_;\n"
                "    static const uint32_t sp_offs_[%d] = {", spread_n > 0 ? spread_n : 1);
     for (q = 0; q < spread_n; q++) fprintf(f, "%s%u", q ? ", " : "", spread_offs[q]);
@@ -7366,7 +7366,7 @@ static int emit_typed_opcall(
                "        : JS_NewObject(ctx);\n"
                "    if (__builtin_expect(JS_IsException(o_), 0)) return qjs_aot_throw_here(ctx, f, %d);\n"
                "    qjs_aot_set_reg_p(ctx, fr, %d, o_);\n",
-            e_op_reg(in, 2) * 16, si, soff, spread_n, soff, si, in->pc, toff);
+            e_op_reg(in, 2) * Q2_RS, si, soff, spread_n, soff, si, in->pc, toff);
     if (tv != Q2_NO_VALUE && tv != E_UNDEF) fprintf(f, "    v%u = o_;\n", (unsigned)tv);
     fprintf(f, "    ip_ = fsh_ ? code_ + %d : qjs_aot_step(code_ + %d, fr, f, ctx);\n", in->next, in->pc);
   } else if (spread_n >= 0) {
@@ -7397,11 +7397,11 @@ static int emit_typed_opcall(
                "        qjs_aot_set_reg_p(ctx, fr, %d, _o);\n"
                "        ip_ = code_ + %d;\n"
                "      } else ip_ = qjs_aot_step(code_ + %d, fr, f, ctx); }\n",
-            (int)in->arg[1].val, (int)in->arg[2].val, in->win_reg * 16, dest_off(fn, in), in->next, in->pc);
+            (int)in->arg[1].val, (int)in->arg[2].val, in->win_reg * Q2_RS, dest_off(fn, in), in->next, in->pc);
   } else if (g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) {
     /* the rest array is not made here (see e_vrs_compute): its register holds UNINITIALIZED until something outside this body needs it */
     fprintf(f, "    { uint8_t *code_ = q2_code(f), *ip_ = code_ + %d;\n"
-               "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", in->next, g_e_vrs_reg * 16);
+               "    qjs_aot_set_reg_p(ctx, fr, %d, JS_MKVAL(JS_TAG_UNINITIALIZED, 0));\n", in->next, g_e_vrs_reg * Q2_RS);
   } else
   fprintf(
       f,
@@ -7453,7 +7453,7 @@ static int emit_typed_opcall(
             "    { JSValue _r = AOT_REG(fr, %d);\n"
             "      if (__builtin_expect(!%s(_r, i%u), 0)) "
             "E_GOTO(dx, %d); }\n",
-            reg * 16, e_i32_guard(t, v), (unsigned)v, in->next);
+            reg * Q2_RS, e_i32_guard(t, v), (unsigned)v, in->next);
         any = 1;
         break;
       case E_LB_F64:
@@ -7464,7 +7464,7 @@ static int emit_typed_opcall(
             "      if (_tg == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_r);\n"
             "      else if (_tg == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_r);\n"
             "      else E_GOTO(dx, %d); }\n",
-            reg * 16, (unsigned)v, (unsigned)v, in->next);
+            reg * Q2_RS, (unsigned)v, (unsigned)v, in->next);
         any = 1;
         break;
       case E_LB_BOOL:
@@ -7475,11 +7475,11 @@ static int emit_typed_opcall(
             "      if (__builtin_expect(JS_VALUE_GET_TAG(_r) != JS_TAG_BOOL, 0)) "
             "E_GOTO(dx, %d);\n"
             "      b%u = JS_VALUE_GET_BOOL(_r); }\n",
-            reg * 16, in->next, (unsigned)v);
+            reg * Q2_RS, in->next, (unsigned)v);
         any = 1;
         break;
       case E_LB_TAG:
-        fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)v, reg * 16);
+        fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)v, reg * Q2_RS);
         any = 1;
         break;
       default:
@@ -7493,7 +7493,7 @@ static int emit_typed_opcall(
     int reg = in->redef_reg[r];
     if (v == Q2_NO_VALUE || v >= (Q2ValueId)t->nvalues) continue;
     if (reg < 0 || reg >= fn->nregs || t->lb[v] != E_LB_TAG) continue;
-    fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)v, reg * 16);
+    fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)v, reg * Q2_RS);
     any = 1;
   }
   /* The defs are in their locals now; cur[] is NOT updated here. The dispatcher's
@@ -7585,7 +7585,7 @@ static int e_spread_keys(const Q2Func *fn, const Q2Insn *in, const char *hex,
     dg[k] = (uint8_t)v;
   }
   if (qjs_aot_prof_spread(dg, in->pc) < 0) return -1;
-  treg = (code[in->pc + 1] | code[in->pc + 2] << 8) / 16;
+  treg = (code[in->pc + 1] | code[in->pc + 2] << 8) / Q2_RS;
   {
     /* the registers holding the literal: its own, and the copies moves make of it */
     int held[16], nheld = 1, h;
@@ -7646,8 +7646,8 @@ static int e_spread_site(const Q2Func *fn, int pc) {
 }
 
 static int e_op_reg(const Q2Insn *x, int a) {
-  if (x->narg <= a || x->arg[a].kind != 'r' || x->arg[a].val < 0 || (x->arg[a].val & 15)) return -1;
-  return (int)(x->arg[a].val / 16);
+  if (x->narg <= a || x->arg[a].kind != 'r' || x->arg[a].val < 0 || (x->arg[a].val % Q2_RS)) return -1;
+  return (int)(x->arg[a].val / Q2_RS);
 }
 
 /* A compiled spread whose literal is made by the spread itself: the
@@ -7799,7 +7799,7 @@ static int emit_term_wrapper(
   if (in->rop == ROP_catch_enter && !g_e_fl && !g_e_inl && blk->nsucc == 2 && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' &&
       blk->succ_pc[0] == blk->succ_pc[1] + (int)in->arg[1].val) {
     /* a catch handler is pushed on the frame's control stack (the exception's register, the handler's pc); the body goes on at the fall-through, the handler's block is reached only by an exception */
-    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)blk->succ_pc[0]);
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / Q2_RS, (unsigned)blk->succ_pc[0]);
     g_e_opcalls++;
     e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
     return 1;
@@ -7832,7 +7832,7 @@ static int emit_try_term(
     if (blk->succ_block[k] < 0 || blk->succ_block[k] >= fn->nblocks) return 0;
   if (in->rop == ROP_catch_enter && blk->nsucc == 2 && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' && blk->succ_pc[0] == blk->succ_pc[1] + (int)in->arg[1].val) {
     /* a catch handler is pushed on the frame's control stack (the exception's register, the handler's pc); the body goes on at the fall-through, the handler's block is reached only by an exception */
-    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)blk->succ_pc[0]);
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / Q2_RS, (unsigned)blk->succ_pc[0]);
     g_e_opcalls++;
     e_emit_arm(f, fn, b, 1, cur, hex, blk->succ_block[1]);
     return 1;
@@ -7850,7 +7850,7 @@ static int emit_try_term(
   }
   if (in->rop == ROP_catch_enter && in->narg >= 2 && in->arg[0].kind == 'r' && in->arg[1].kind == 't' && blk->nsucc == 1) {
     /* a catch handler is pushed on the frame's control stack: the exception's register and the handler's pc; the body goes on at the fall-through */
-    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / 16, (unsigned)in->arg[1].val);
+    fprintf(f, "    qjs_aot_ctl_push_catch(f, %d, %uu);\n", E_ROFF(in->arg[0]) / Q2_RS, (unsigned)in->arg[1].val);
     g_e_opcalls++;
     e_emit_arm(f, fn, b, 0, cur, hex, blk->succ_block[0]);
     return 1;
@@ -8516,7 +8516,7 @@ static int emit_typed_length(
   if (getenv("QJS_AOT_NOPLAINLEN") == NULL)
     fprintf(f, "      } else if (({ static uint32_t lsi_; !Q2_FORCE_MISS && q2_plain_length(ctx, v%u, &lsi_, &i%u); })) {\n", (unsigned)rv, (unsigned)dv);
   fprintf(f, "      } else {\n");
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", rreg * 16, (unsigned)rv);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", rreg * Q2_RS, (unsigned)rv);
   /* A copied callee has no step engine behind it, so the miss cannot go through
      the op-call wrapper. The hit path above needs only ctx, and `.length` on a
      non-array is the only thing the wrapper would add: exit at this pc instead,
@@ -8669,16 +8669,16 @@ static int emit_typed_private(
     Q2ValueId uv;
     int tag_only = !((in->rop == ROP_put_private && u == 1) || (in->rop == ROP_define_private && u == 2) || in->rop == ROP_in);
     /* a register argument holds the register's byte offset in the frame */
-    if (ar->kind != 'r' || ar->val < 0 || (ar->val & 15) || ar->val / 16 >= fn->nregs) return e_priv_no(in, 4);
-    opr[u] = (int)(ar->val / 16);
+    if (ar->kind != 'r' || ar->val < 0 || (ar->val % Q2_RS) || ar->val / Q2_RS >= fn->nregs) return e_priv_no(in, 4);
+    opr[u] = (int)(ar->val / Q2_RS);
     uv = cur[opr[u]];
     if (uv == Q2_NO_VALUE || uv == E_UNDEF || uv >= (Q2ValueId)t->nvalues) return e_priv_no(in, 3);
     if (!e_priv_arg(t, uv, a[u], sizeof(a[u]), tag_only)) return e_priv_no(in, 3);
   }
   if (dk >= 0) {
     int k;
-    if (in->arg[0].kind != 'r' || in->arg[0].val < 0 || (in->arg[0].val & 15) || in->arg[0].val / 16 >= fn->nregs) return e_priv_no(in, 6);
-    dreg = (int)(in->arg[0].val / 16);
+    if (in->arg[0].kind != 'r' || in->arg[0].val < 0 || (in->arg[0].val % Q2_RS) || in->arg[0].val / Q2_RS >= fn->nregs) return e_priv_no(in, 6);
+    dreg = (int)(in->arg[0].val / Q2_RS);
     if (in->ndef > 0 && in->def[0] != Q2_NO_VALUE) dv = in->def[0];
     for (k = 0; dv == Q2_NO_VALUE && k < in->nredef; k++)
       if (in->redef_reg[k] == dreg) dv = in->redef_val[k];
@@ -8769,7 +8769,7 @@ static int emit_typed_private(
   }
   fprintf(f, "      } else {\n");
   /* a frameless body's miss exits before the instruction, which carries the live values itself */
-  for (u = 0; !g_e_fl && u < nops; u++) fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", opr[u] * 16, a[u]);
+  for (u = 0; !g_e_fl && u < nops; u++) fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", opr[u] * Q2_RS, a[u]);
   /* A brand check that misses is a TypeError, and a private read or write whose site cache misses leaves for the generic body, which
      redoes at most the one call's work when the function has no loop: a frameless body may leave here */
   g_e_fl_miss_ok = in->rop == ROP_check_brand || ((in->rop == ROP_get_private || in->rop == ROP_put_private) && !g_e_fl_any_loop);
@@ -8868,9 +8868,9 @@ static int emit_typed_define_field(
   if (!have_types || t == NULL || cur == NULL || g_e_inl || in->own > 0 || getenv("QJS_AOT_NODEFFIELDFAST") != NULL) return 0;
   if (in->narg < 3 || in->arg[0].kind != 'r' || in->arg[1].kind != 'a' || in->arg[1].off < 0 || in->arg[2].kind != 'r') return 0;
   if (in->ndef != 0) return 0;
-  if ((in->arg[0].val & 15) || (in->arg[2].val & 15) || in->arg[0].val < 0 || in->arg[2].val < 0) return 0;
-  oreg = (int)(in->arg[0].val / 16);
-  vreg = (int)(in->arg[2].val / 16);
+  if ((in->arg[0].val % Q2_RS) || (in->arg[2].val % Q2_RS) || in->arg[0].val < 0 || in->arg[2].val < 0) return 0;
+  oreg = (int)(in->arg[0].val / Q2_RS);
+  vreg = (int)(in->arg[2].val / Q2_RS);
   if (oreg >= fn->nregs || vreg >= fn->nregs) return 0;
   ov = cur[oreg];
   vv = cur[vreg];
@@ -8889,7 +8889,7 @@ static int emit_typed_define_field(
                  "            *(void *const *)r_ == *(void *const *)((unsigned char *)JS_VALUE_GET_PTR(o_) + QJS_AOT_OFF_JSOBJECT_SHAPE)) {\n"
                  "          uint32_t sl_ = *(const uint32_t *)(r_ + 48 + 4 * %d);\n"
                  "          JSValue nv_ = %s, *slp_, old_;\n"
-                 "          if (!Q2_CLAIM_BAD(o_, sl_ * 16, nv_)) {\n"
+                 "          if (!Q2_CLAIM_BAD(o_, sl_ * QJS_AOT_SIZEOF_JSPROPERTY, nv_)) {\n"
                  "            Q2YD_R(o_);\n"
                  "            slp_ = *(JSValue **)((unsigned char *)JS_VALUE_GET_PTR(o_) + QJS_AOT_OFF_JSOBJECT_PROP) + sl_;\n"
                  "            old_ = *slp_;\n"
@@ -8909,8 +8909,8 @@ static int emit_typed_define_field(
   e_redef_carry(f, fn, in, t, cur, -1);
   fprintf(f, "      } else {\n");
   if (!g_e_fl) {
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", oreg * 16, ao);
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * 16, av);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", oreg * Q2_RS, ao);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * Q2_RS, av);
   }
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
   fprintf(f, "      }\n    }\n");
@@ -9009,13 +9009,13 @@ static int emit_typed_elem_read(
       /* nothing reads it: no guard, no store */
     } else {
       if (cur != NULL) e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
-      e_sweep_guard_set(f, "dx", in->next, dreg * 16, "_e");
+      e_sweep_guard_set(f, "dx", in->next, dreg * Q2_RS, "_e");
       if (t->lb[dv] == E_LB_I32)
         fprintf(
             f,
             "        if (__builtin_expect(!%s(_e, i%u), "
             "0)) { AOT_SET_B(ctx, fr, %d, _e); E_GOTO(dx, %d); }\n",
-            e_i32_guard(t, dv), (unsigned)dv, dreg * 16, in->next);
+            e_i32_guard(t, dv), (unsigned)dv, dreg * Q2_RS, in->next);
       else if (t->lb[dv] == E_LB_F64)
         fprintf(
             f,
@@ -9024,7 +9024,7 @@ static int emit_typed_elem_read(
             "        else if (JS_VALUE_GET_TAG(_e) == JS_TAG_FLOAT64) d%u = "
             "JS_VALUE_GET_FLOAT64(_e);\n"
             "        else { AOT_SET_B(ctx, fr, %d, _e); E_GOTO(dx, %d); }\n",
-            (unsigned)dv, (unsigned)dv, dreg * 16, in->next);
+            (unsigned)dv, (unsigned)dv, dreg * Q2_RS, in->next);
     }
   }
   fprintf(f, "      } else {\n");
@@ -9038,8 +9038,8 @@ static int emit_typed_elem_read(
       snprintf(rd, sizeof(rd), "JSAtom a_ = JS_ValueToAtom(ctx, v%u); _o = JS_GetProperty(ctx, v%u, a_); JS_FreeAtom(ctx, a_);", (unsigned)kv, (unsigned)av);
       er = e_fl_engine_read(f, fn, in, t, cur, av, dv, dreg, cond, rd);
     }
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * 16, kb);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * Q2_RS, (unsigned)av);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * Q2_RS, kb);
     if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
     if (er) fprintf(f, "        }\n");
   }
@@ -9132,9 +9132,9 @@ static int emit_typed_elem_write(
                           (unsigned)av, kb, vb, (unsigned)av, kb, vb, sk, tk),
                  elemcall));
   fprintf(f, "      } else {\n");
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * 16, (unsigned)av);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * 16, kb);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * 16, vb);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", areg * Q2_RS, (unsigned)av);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", kreg * Q2_RS, kb);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, %s);\n", vreg * Q2_RS, vb);
   if (in->own > 0 && !g_e_fl && !g_e_inl && cur != NULL) {
     /* A copied callee has no step engine behind it: the write the interpreter would make runs here, after the live values are in the frame
        (a setter can run JavaScript and a collection scans the frame). */
@@ -9226,7 +9226,7 @@ int e_arrayop_site(const Q2Func *fn, const Q2Insn *in) {
   }
   if (getenv("QJS_AOT_NOINLINEARR") != NULL || getenv("QJS_AOT_NOFLARR") != NULL) return 0;
   if (!call_site_shaped(fn, in) || call_callee_off(in) < 0 || call_this_off(in) < 0) return 0;
-  if (in->ndef < 1 || dest_off(fn, in) < 0 || dest_off(fn, in) / 16 >= fn->nregs) return 0;
+  if (in->ndef < 1 || dest_off(fn, in) < 0 || dest_off(fn, in) / Q2_RS >= fn->nregs) return 0;
   if (!qjs_aot_prof_callees(fn->g->digest, in->next, &n, callee, kind, hits) || n != 1 || kind[0] != 2) return 0;
   if (strcmp(callee[0], "js_array_push:0") == 0 && in->win_n == 1) return 1;
   if (strcmp(callee[0], "js_array_pop:0") == 0 && in->win_n == 0) return 2;
@@ -9327,7 +9327,7 @@ int e_intrinsic_lowerable(const Q2Func *fn, const Q2Insn *in) {
   id = e_intrinsic_site(fn->g->digest, in->next);
   if (id < 0 || !e_intrinsic_pure(id) || !e_intrinsic_argc_ok(id, in->win_n))
     return 0;
-  if (dest_off(fn, in) / 16 >= fn->nregs) return 0;
+  if (dest_off(fn, in) / Q2_RS >= fn->nregs) return 0;
   return 1;
 }
 
@@ -9355,7 +9355,7 @@ static void intr_num(
     /* a bool or an unplaced value: never a number */
     snprintf(out, n, "(Q2Num){0, 0, 0}");
   } else {
-    snprintf(out, n, "q2_numv(AOT_REG(fr, %d))", reg * 16);
+    snprintf(out, n, "q2_numv(AOT_REG(fr, %d))", reg * Q2_RS);
   }
 }
 
@@ -9456,11 +9456,11 @@ static int emit_intrinsic_call(
     Q2ValueId *cur, char hex[33], int fi, int b) {
   const char *ctl = e_intr_control();
   int id = e_intrinsic_site(fn->g->digest, in->next);
-  int cc = call_callee_off(in), off = dest_off(fn, in), dreg = off / 16;
+  int cc = call_callee_off(in), off = dest_off(fn, in), dreg = off / Q2_RS;
   int na = in->win_n, magic = e_intrinsic_magic(id);
   Q2ValueId dv = in->def[0];
   Q2ValueId cv =
-      cur != NULL && cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
+      cur != NULL && cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
   char cexp[64], a0[128], a1[128], rexp[64], intcall[160];
   int is_str;
 
@@ -9489,7 +9489,7 @@ static int emit_intrinsic_call(
            id == QJS_AOT_INTR_STR_CHARAT;
   if (is_str) {
     int th = call_this_off(in);
-    Q2ValueId tv = th >= 0 && cur != NULL && th / 16 < fn->nregs ? cur[th / 16] : Q2_NO_VALUE;
+    Q2ValueId tv = th >= 0 && cur != NULL && th / Q2_RS < fn->nregs ? cur[th / Q2_RS] : Q2_NO_VALUE;
     if (th < 0) return 0;
     if (tv != Q2_NO_VALUE && tv != E_UNDEF && tv != E_INFRAME && tv < (Q2ValueId)t->nvalues &&
         t->lb[tv] == E_LB_TAG)
@@ -9604,7 +9604,7 @@ static void e_emit_fl_window_store(
     return;
   }
   if (v == E_INFRAME || v >= (Q2ValueId)t->nvalues) {
-    fprintf(f, "    ra_[%s] = AOT_REG(fr, %d);\n", e_wslot(idx), wr * 16);
+    fprintf(f, "    ra_[%s] = AOT_REG(fr, %d);\n", e_wslot(idx), wr * Q2_RS);
     return;
   }
   if (t->lb[v] == E_LB_TAG)
@@ -9616,7 +9616,7 @@ static void e_emit_fl_window_store(
   else if (t->lb[v] == E_LB_BOOL)
     fprintf(f, "    ra_[%s] = JS_MKVAL(JS_TAG_BOOL, b%u);\n", e_wslot(idx), (unsigned)v);
   else
-    fprintf(f, "    ra_[%s] = AOT_REG(fr, %d);\n", e_wslot(idx), wr * 16);
+    fprintf(f, "    ra_[%s] = AOT_REG(fr, %d);\n", e_wslot(idx), wr * Q2_RS);
 }
 
 /* The boxed value of window register `wr` as a C expression (the form e_emit_fl_window_store stores). */
@@ -9627,14 +9627,14 @@ static void e_fl_window_expr(char *out, size_t n, const Q2Func *fn, const ETypes
     return;
   }
   if (v == E_INFRAME || v >= (Q2ValueId)t->nvalues) {
-    snprintf(out, n, "AOT_REG(fr, %d)", wr * 16);
+    snprintf(out, n, "AOT_REG(fr, %d)", wr * Q2_RS);
     return;
   }
   if (t->lb[v] == E_LB_TAG) snprintf(out, n, "v%u", (unsigned)v);
   else if (t->lb[v] == E_LB_I32) snprintf(out, n, "JS_MKVAL(JS_TAG_INT, i%u)", (unsigned)v);
   else if (t->lb[v] == E_LB_F64) snprintf(out, n, "E_BOX_F64(d%u)", (unsigned)v);
   else if (t->lb[v] == E_LB_BOOL) snprintf(out, n, "JS_MKVAL(JS_TAG_BOOL, b%u)", (unsigned)v);
-  else snprintf(out, n, "AOT_REG(fr, %d)", wr * 16);
+  else snprintf(out, n, "AOT_REG(fr, %d)", wr * Q2_RS);
 }
 
 static void e_ctor_av(FILE *f, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, const Q2Insn *in, int na, int fx, char *av, size_t avn, char *wst, size_t wstn) {
@@ -9669,7 +9669,7 @@ static int e_passthru(const Q2Func *fn, const Q2Insn *in, int dreg) {
   if (fn->g->func_kind != E_FUNC_NORMAL || in->own != 0 || idx < 0 || idx + 1 >= fn->ninsns) return 0;
   nx = &fn->insns[idx + 1];
   if (nx->rop != ROP_return || nx->own != 0 || nx->pc != in->next || nx->narg < 1 || nx->arg[0].kind != 'r') return 0;
-  return E_ROFF(nx->arg[0]) / 16 == dreg;
+  return E_ROFF(nx->arg[0]) / Q2_RS == dreg;
 }
 
 static int e_emit_nested_result(
@@ -9694,7 +9694,7 @@ static int e_emit_nested_result(
         "%selse ra_[%d] = _o;\n"
         "%sv%u = _o;\n"
         "%sAOT_SET_B(ctx, fr, %d, _o);\n",
-        ind, resslot, ind, resslot, ind, (unsigned)dv, ind, dreg * 16);
+        ind, resslot, ind, resslot, ind, (unsigned)dv, ind, dreg * Q2_RS);
   } else if (t->lb[dv] == E_LB_TAG || t->lb[dv] == E_LB_BOT || e_def_dead(in, dv)) {
     fprintf(f, "%sif (_r == 1 && JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n", ind);
   } else if (!emit_hit_result(f, fn, in, t, dv, dreg, "_o")) {
@@ -9720,7 +9720,7 @@ static int e_emit_nested_result(
    call (parked in a root slot, count dropped), or dropped into a scratch local when nothing reads it. */
 static void e_arrayop_exp(
     char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int off, int *ok) {
-  Q2ValueId v = off / 16 < fn->nregs ? cur[off / 16] : Q2_NO_VALUE;
+  Q2ValueId v = off / Q2_RS < fn->nregs ? cur[off / Q2_RS] : Q2_NO_VALUE;
   if (v != Q2_NO_VALUE && v != E_UNDEF && v != E_INFRAME && v < (Q2ValueId)t->nvalues && t->lb[v] == E_LB_TAG)
     snprintf(buf, n, "v%u", (unsigned)v);
   else if (v == Q2_NO_VALUE || v == E_INFRAME)
@@ -9734,7 +9734,7 @@ static void e_arrayop_exp(
 static int emit_array_op(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur) {
   const int which = e_arrayop_site(fn, in); /* 1 push, 2 pop, 3 indexOf */
-  const int cc = call_callee_off(in), th = call_this_off(in), off = dest_off(fn, in), dreg = off / 16;
+  const int cc = call_callee_off(in), th = call_this_off(in), off = dest_off(fn, in), dreg = off / Q2_RS;
   const int pub = !g_e_inl || g_e_inl_r;
   char cexp[64], rexp[64], ae[96];
   Q2ValueId dv;
@@ -9775,7 +9775,7 @@ static int emit_array_op(
     if (av == E_UNDEF)
       snprintf(ae, sizeof(ae), ", JS_UNDEFINED");
     else if (av == E_INFRAME)
-      snprintf(ae, sizeof(ae), ", AOT_REG(fr, %d)", in->win_reg * 16);
+      snprintf(ae, sizeof(ae), ", AOT_REG(fr, %d)", in->win_reg * Q2_RS);
     else if (av != Q2_NO_VALUE && av < (Q2ValueId)t->nvalues && t->lb[av] == E_LB_I32)
       snprintf(ae, sizeof(ae), ", JS_MKVAL(JS_TAG_INT, i%u)", (unsigned)av);
     else if (av != Q2_NO_VALUE && av < (Q2ValueId)t->nvalues && t->lb[av] == E_LB_F64)
@@ -9853,7 +9853,7 @@ static int emit_inl_nested_call(
   const char *popr = g_e_inl ? "        if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
 
   if (t == NULL || cur == NULL) return 0;
-  th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
+  th = aa ? (in->win_reg + 2) * Q2_RS : call_this_off(in);
 #define NC_PAD_OK(k_) \
   (kind[k_] == 1 && !aa && g_e_inl && pub && g_e_compact && qjs_aot_unit_has(callee[k_]) && \
    qjs_aot_unit_argc(callee[k_]) > in->win_n && qjs_aot_unit_argc(callee[k_]) <= 8 && \
@@ -9895,8 +9895,8 @@ static int emit_inl_nested_call(
     e_fl_block("a call to no compiled callee", in);
     return 0;
   }
-  cc = aa ? in->win_reg * 16 : call_callee_off(in);
-  th = aa ? (in->win_reg + 2) * 16 : call_this_off(in);
+  cc = aa ? in->win_reg * Q2_RS : call_callee_off(in);
+  th = aa ? (in->win_reg + 2) * Q2_RS : call_this_off(in);
   off = dest_off(fn, in);
   na = in->win_n;
   if (g_e_inl_r)
@@ -9911,7 +9911,7 @@ static int emit_inl_nested_call(
   /* The record the callee's inline body shares: the outermost body's own, when the window is
      published through it. */
   snprintf(rrx, sizeof(rrx), "%s", !pub ? "NULL" : g_e_inl ? "(ra_x_ ? rr_ : NULL)" : "rec_");
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (!pub)
     snprintf(winp, sizeof(winp), "&AOT_REG(fr, %d)", w);
   else
@@ -9919,7 +9919,7 @@ static int emit_inl_nested_call(
   if (off < 0 || cc < 0 || in->ndef < 1) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
   dead = e_def_dead(in, dv);
   if (t->lb[dv] == E_LB_TAG && !dead && !pub) {
@@ -9962,7 +9962,7 @@ static int emit_inl_nested_call(
       continue;
     if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
     if (!pub) {
-      if (r * 16 == cc || (th >= 0 && r * 16 == th)) continue;
+      if (r * Q2_RS == cc || (th >= 0 && r * Q2_RS == th)) continue;
       if (e_scan() && getenv("QJS_AOT_SCAN_LIVE") != NULL) continue;
       free(lb);
       e_fl_block("a value live across a call is not rooted", in);
@@ -9979,8 +9979,8 @@ static int emit_inl_nested_call(
   }
   free(lb);
   {
-    Q2ValueId cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
-    Q2ValueId tv = th >= 0 && th / 16 < fn->nregs ? cur[th / 16] : Q2_NO_VALUE;
+    Q2ValueId cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
+    Q2ValueId tv = th >= 0 && th / Q2_RS < fn->nregs ? cur[th / Q2_RS] : Q2_NO_VALUE;
     if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME && cv < (Q2ValueId)t->nvalues)
       cmc = e_mc_of(cv);
     cvv = cv;
@@ -9996,7 +9996,7 @@ static int emit_inl_nested_call(
       if (av != Q2_NO_VALUE && av != E_UNDEF && av != E_INFRAME && av < (Q2ValueId)t->nvalues && t->lb[av] == E_LB_TAG)
         snprintf(ax, sizeof(ax), "v%u", (unsigned)av);
       else
-        e_reg_stub_text(ax, sizeof(ax), fn, (in->win_reg + 1) * 16);
+        e_reg_stub_text(ax, sizeof(ax), fn, (in->win_reg + 1) * Q2_RS);
       snprintf(aex, sizeof(aex), "qjs_aot_is_args_apply(%s) && ", ax);
     }
     if (th < 0)
@@ -10065,16 +10065,16 @@ static int emit_inl_nested_call(
     v = cur[wr];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] == E_LB_TAG)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_I32)
       fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n",
-              wr * 16, (unsigned)v);
+              wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_F64)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * 16,
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * Q2_RS,
               (unsigned)v);
     else if (t->lb[v] == E_LB_BOOL)
       fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n",
-              wr * 16, (unsigned)v);
+              wr * Q2_RS, (unsigned)v);
   }
   e_sweep_guard(f, "vx", in->pc);
   /* Every candidate is an inlined body that makes no call: while it runs nothing can
@@ -10145,7 +10145,7 @@ static int emit_inl_nested_call(
       else snprintf(recv, sizeof(recv), "AOT_REG(fr, %d)", w);
       if (pub && g_e_compact) snprintf(winp, sizeof(winp), "&ra_[%d]", nsp + 1);
       else if (pub) snprintf(winp, sizeof(winp), "&ra_[SB_ + 1]");
-      else snprintf(winp, sizeof(winp), "&AOT_REG(fr, %d)", w + 16);
+      else snprintf(winp, sizeof(winp), "&AOT_REG(fr, %d)", w + Q2_RS);
       na = na0 - 1;
     }
     fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
@@ -10298,7 +10298,7 @@ static int emit_inl_nested_call(
           "        else ra_[%d] = _o;\n"
           "        v%u = _o;\n"
           "        AOT_SET_B(ctx, fr, %d, _o);\n",
-          resslot, resslot, (unsigned)dv, dreg * 16);
+          resslot, resslot, (unsigned)dv, dreg * Q2_RS);
     } else if (t->lb[dv] == E_LB_TAG || t->lb[dv] == E_LB_BOT) {
       fprintf(f, "        if (JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n");
     } else if (!emit_hit_result(f, fn, in, t, dv, dreg, "_o")) {
@@ -10727,17 +10727,17 @@ static int emit_inl_construct(
   nt = (int)in->arg[2].val;
   off = dest_off(fn, in);
   na = in->win_n;
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (off < 0 || cc < 0 || nt < 0 || (unsigned)(in->win_reg + na) > (unsigned)fn->nregs) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
   /* The object is the result. A TAG value is fine here (it is the object), and a
      typed or dead one is not this path's business. */
   if (t->lb[dv] != E_LB_TAG && !e_def_dead(in, dv)) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
-  cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
-  nv = nt / 16 < fn->nregs ? cur[nt / 16] : Q2_NO_VALUE;
+  cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
+  nv = nt / Q2_RS < fn->nregs ? cur[nt / Q2_RS] : Q2_NO_VALUE;
   if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME &&
       cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
     snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
@@ -10765,7 +10765,7 @@ static int emit_inl_construct(
           v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG)
         continue;
       if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
-      if (r * 16 == cc || r * 16 == nt) continue;
+      if (r * Q2_RS == cc || r * Q2_RS == nt) continue;
       if (g_e_inl_r && e_ctorspill_edge_ok(fn) &&
           (getenv("QJS_AOT_CTORSPILL_HEX") == NULL || e_ctorspill_hex_ok(hex))) {
         int dup_ = 0, q_;
@@ -10797,13 +10797,13 @@ static int emit_inl_construct(
     v = cur[wr];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] == E_LB_I32)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_F64)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_BOOL)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_TAG && getenv("QJS_AOT_NOCTORSYNC") == NULL)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * Q2_RS, (unsigned)v);
   }
   if (ctor_nsp > 0) {
     size_t sl_ = 0;
@@ -11017,16 +11017,16 @@ static int emit_fl_construct(
   nt = (int)in->arg[2].val;
   off = dest_off(fn, in);
   na = in->win_n;
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (off < 0 || cc < 0 || nt < 0 || (unsigned)(in->win_reg + na) > (unsigned)fn->nregs || na > 8) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
   dead = e_def_dead(in, dv);
   if (t->lb[dv] != E_LB_TAG && !dead) return 0;
-  cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
-  nv = nt / 16 < fn->nregs ? cur[nt / 16] : Q2_NO_VALUE;
+  cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
+  nv = nt / Q2_RS < fn->nregs ? cur[nt / Q2_RS] : Q2_NO_VALUE;
   if (cv == Q2_NO_VALUE || cv == E_UNDEF || cv == E_INFRAME || cv >= (Q2ValueId)t->nvalues || t->lb[cv] != E_LB_TAG ||
       nv != cv) {
     e_fl_block("a construct whose callee or new.target is not one local", in);
@@ -11194,15 +11194,15 @@ static int emit_typed_construct(
   nt = (int)in->arg[2].val;
   off = dest_off(fn, in);
   na = in->win_n;
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (off < 0 || cc < 0 || nt < 0 || (unsigned)(in->win_reg + na) > (unsigned)fn->nregs) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
   if (t->lb[dv] != E_LB_TAG && !e_def_dead(in, dv)) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
-  cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
-  nv = nt / 16 < fn->nregs ? cur[nt / 16] : Q2_NO_VALUE;
+  cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
+  nv = nt / Q2_RS < fn->nregs ? cur[nt / Q2_RS] : Q2_NO_VALUE;
   if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME &&
       cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
     snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
@@ -11229,7 +11229,7 @@ static int emit_typed_construct(
     Q2ValueId v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
-    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
+    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * Q2_RS, (unsigned)v);
   }
   for (r = 0; r < na; r++) {
     Q2ValueId v;
@@ -11238,11 +11238,11 @@ static int emit_typed_construct(
     v = cur[wr];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] == E_LB_I32)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_F64)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_BOOL)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", wr * Q2_RS, (unsigned)v);
   }
   dstl = !g_e_inl && !g_e_fl && t->lb[dv] == E_LB_TAG && e_steal_is_src(NULL, dv);
   if (dstl)
@@ -11462,7 +11462,7 @@ static int emit_fl_put_global(
   if (t == NULL || cur == NULL) return 0;
   if (in->narg < 3 || in->arg[0].kind != 'a' || in->arg[1].kind != 'r' || in->arg[0].off < 0)
     return 0;
-  vreg = E_ROFF(in->arg[1]) / 16;
+  vreg = E_ROFF(in->arg[1]) / Q2_RS;
   if (vreg < 0 || vreg >= fn->nregs) return 0;
   vv = cur[vreg];
   if (vv == Q2_NO_VALUE || vv == E_UNDEF || vv == E_INFRAME || vv >= (Q2ValueId)t->nvalues) {
@@ -11571,8 +11571,8 @@ static int emit_store_call(
   /* A copied callee's plain global store (see e_copy_put_global_ok): through the cell the global cache holds, with the callee's own atom;
      a miss leaves before the store, and the callee resumes there. */
   if (in->rop == ROP_put_global && in->own > 0 && !g_e_inl && e_must_exit(fn, in) && in->narg >= 3 && in->arg[0].kind == 'a' &&
-      in->arg[0].off >= 0 && in->arg[1].kind == 'r' && (int)in->arg[2].val == 0 && E_ROFF(in->arg[1]) / 16 < fn->nregs) {
-    Q2ValueId vv = cur[E_ROFF(in->arg[1]) / 16];
+      in->arg[0].off >= 0 && in->arg[1].kind == 'r' && (int)in->arg[2].val == 0 && E_ROFF(in->arg[1]) / Q2_RS < fn->nregs) {
+    Q2ValueId vv = cur[E_ROFF(in->arg[1]) / Q2_RS];
     char vb[64];
     if (vv == E_UNDEF) snprintf(vb, sizeof(vb), "JS_UNDEFINED");
     else if (vv == Q2_NO_VALUE || vv == E_INFRAME || vv >= (Q2ValueId)t->nvalues) return 0;
@@ -11608,7 +11608,7 @@ static int emit_store_call(
   switch (in->rop) {
     case ROP_put_global:
       if (in->narg < 3 || in->arg[0].kind != 'a' || in->arg[1].kind != 'r') return 0;
-      if (E_ROFF(in->arg[1]) / 16 >= fn->nregs || in->arg[0].off < 0) return 0;
+      if (E_ROFF(in->arg[1]) / Q2_RS >= fn->nregs || in->arg[0].off < 0) return 0;
       snprintf(call, sizeof(call),
                "qjs_aot_put_global(ctx, *(void **)((uint8_t *)f + QJS_AOT_OFF_REGRUN_B), (int)qjs_aot_ld_u32(q2_code(f) + %d), AOT_REG(fr, %d), %d) < 0",
                in->arg[0].off, E_ROFF(in->arg[1]), (int)in->arg[2].val);
@@ -11618,7 +11618,7 @@ static int emit_store_call(
     case ROP_put_local_s2:
     case ROP_put_local_s3:
       slot = in->rop - ROP_put_local_s0;
-      if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / 16 >= fn->nregs)
+      if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / Q2_RS >= fn->nregs)
         return 0;
       snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                slot, E_ROFF(in->arg[0]));
@@ -11629,7 +11629,7 @@ static int emit_store_call(
     case ROP_put_local_xfer_s3:
       /* The register keeps its value (it only borrows), so this is `put_local`. */
       slot = in->rop - ROP_put_local_xfer_s0;
-      if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / 16 >= fn->nregs)
+      if (in->narg < 1 || in->arg[0].kind != 'r' || E_ROFF(in->arg[0]) / Q2_RS >= fn->nregs)
         return 0;
       snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                slot, E_ROFF(in->arg[0]));
@@ -11637,7 +11637,7 @@ static int emit_store_call(
     case ROP_put_local:
     case ROP_put_local_xfer:
       if (in->narg < 2 || in->arg[0].kind != 'u' || in->arg[1].kind != 'r' ||
-          E_ROFF(in->arg[1]) / 16 >= fn->nregs)
+          E_ROFF(in->arg[1]) / Q2_RS >= fn->nregs)
         return 0;
       snprintf(call, sizeof(call), "(q2_put_local(ctx, q2_var_buf(f), %d, AOT_REG(fr, %d)), 0)",
                (int)in->arg[0].val, E_ROFF(in->arg[1]));
@@ -11645,7 +11645,7 @@ static int emit_store_call(
     case ROP_set_name:
       /* "ra": the function in a register, the name atom (the code's own word: atoms are renumbered at load). */
       if (in->narg < 2 || in->own > 0 || in->arg[0].kind != 'r' || in->arg[1].kind != 'a' || in->arg[1].off < 0 ||
-          E_ROFF(in->arg[0]) / 16 >= fn->nregs || getenv("QJS_AOT_NOMKCLOSURE") != NULL)
+          E_ROFF(in->arg[0]) / Q2_RS >= fn->nregs || getenv("QJS_AOT_NOMKCLOSURE") != NULL)
         return 0;
       snprintf(call, sizeof(call), "qjs_aot_set_name(ctx, AOT_REG(fr, %d), (JSAtom)qjs_aot_ld_u32(q2_code(f) + %d)) < 0",
                E_ROFF(in->arg[0]), in->arg[1].off);
@@ -11670,9 +11670,9 @@ static int emit_store_call(
       return 0;
   }
   /* A store the global cache serves is a lookup and a store, with no frame write. */
-  if (in->rop == ROP_put_global && (int)in->arg[2].val == 0 && cur[E_ROFF(in->arg[1]) / 16] != Q2_NO_VALUE &&
-      cur[E_ROFF(in->arg[1]) / 16] != E_INFRAME) {
-    Q2ValueId vv = cur[E_ROFF(in->arg[1]) / 16];
+  if (in->rop == ROP_put_global && (int)in->arg[2].val == 0 && cur[E_ROFF(in->arg[1]) / Q2_RS] != Q2_NO_VALUE &&
+      cur[E_ROFF(in->arg[1]) / Q2_RS] != E_INFRAME) {
+    Q2ValueId vv = cur[E_ROFF(in->arg[1]) / Q2_RS];
     char vb[64];
     int ok = 1;
     if (vv == E_UNDEF) snprintf(vb, sizeof(vb), "JS_UNDEFINED");
@@ -11695,7 +11695,7 @@ static int emit_store_call(
         if (rv == Q2_NO_VALUE || rv >= (Q2ValueId)t->nvalues || rr < 0 || rr >= fn->nregs ||
             t->lb[rv] != E_LB_TAG)
           continue;
-        fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)rv, rr * 16);
+        fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)rv, rr * Q2_RS);
       }
       /* only the engine's store is a safepoint: the cache hit runs no code, and keeps its values in locals */
       e_emit_group_recheck(f, fn, in, cur);
@@ -11729,7 +11729,7 @@ static int emit_store_call(
     if (rv == Q2_NO_VALUE || rv >= (Q2ValueId)t->nvalues || rr < 0 || rr >= fn->nregs ||
         t->lb[rv] != E_LB_TAG)
       continue;
-    fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)rv, rr * 16);
+    fprintf(f, "    v%u = AOT_REG(fr, %d);\n", (unsigned)rv, rr * Q2_RS);
   }
   e_emit_group_recheck(f, fn, in, cur);
   return 1;
@@ -11778,7 +11778,7 @@ static int emit_fl_alloc_op(
     case ROP_object_fill: {
       int oreg;
       if (in->narg < 4 || in->arg[0].kind != 'r' || in->win_n < 0) return 0;
-      oreg = (int)in->arg[0].val / 16;
+      oreg = (int)in->arg[0].val / Q2_RS;
       if (oreg < 0 || oreg >= fn->nregs) return 0;
       ov = cur[oreg];
       if (ov == Q2_NO_VALUE || ov == E_UNDEF || ov == E_INFRAME ||
@@ -11802,13 +11802,13 @@ static int emit_fl_alloc_op(
       int off = dest_off(fn, in);
       if (off < 0) return 0;
       dv = in->def[0];
-      dreg = off / 16;
+      dreg = off / Q2_RS;
     } else if (in->nredef >= 1 && in->redef_reg != NULL && in->redef_val != NULL &&
                in->narg >= 1 && in->arg[0].kind == 'r') {
       /* The decoder files the op as a fallback that redefines the registers it may
          rewrite: the destination is its first operand, the others keep their value. */
       int k2;
-      dreg = (int)in->arg[0].val / 16;
+      dreg = (int)in->arg[0].val / Q2_RS;
       for (k2 = 0; k2 < in->nredef; k2++)
         if (in->redef_reg[k2] == dreg) dv = in->redef_val[k2];
       if (dv == Q2_NO_VALUE) return 0;
@@ -11899,7 +11899,7 @@ static int emit_fl_alloc_op(
           "      else ra_[%d] = _o;\n"
           "      v%u = _o;\n"
           "      AOT_SET_B(ctx, fr, %d, _o);\n",
-          resslot, resslot, (unsigned)dv, dreg * 16);
+          resslot, resslot, (unsigned)dv, dreg * Q2_RS);
     else
       fprintf(f, "      if (JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n");
   }
@@ -12280,7 +12280,7 @@ static int emit_alloc_op(
     if ((unsigned)(in->win_reg + in->win_n) > (unsigned)fn->nregs) return 0;
     dv = Q2_NO_VALUE;
     off = (int)in->arg[0].val;
-    dreg = off / 16;
+    dreg = off / Q2_RS;
     redef_mode = 1;
   } else if (in->ndef >= 1) {
     dv = in->def[0];
@@ -12291,19 +12291,19 @@ static int emit_alloc_op(
        register the fallback may rewrite. */
     int k2, dr;
     if (in->narg < 1 || in->arg[0].kind != 'r') return 0;
-    dr = (int)in->arg[0].val / 16;
+    dr = (int)in->arg[0].val / Q2_RS;
     dv = Q2_NO_VALUE;
     for (k2 = 0; k2 < in->nredef; k2++)
       if (in->redef_reg[k2] == dr) dv = in->redef_val[k2];
     if (dv == Q2_NO_VALUE) return 0;
-    off = dr * 16;
+    off = dr * Q2_RS;
     redef_mode = 1;
   } else {
     return 0;
   }
   if (!nodest && dv >= (Q2ValueId)t->nvalues) return 0;
   if (off < 0) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg >= fn->nregs) return 0;
   if (!nodest && !redef_mode && t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 &&
       t->lb[dv] != E_LB_F64 && t->lb[dv] != E_LB_BOOL && !e_def_dead(in, dv))
@@ -12341,7 +12341,7 @@ static int emit_alloc_op(
         }
       }
       snprintf(call, sizeof(call), "qjs_aot_array_from(ctx, &AOT_REG(fr, %d), %d, &_o)",
-               in->win_reg * 16, in->win_n);
+               in->win_reg * Q2_RS, in->win_n);
       break;
     case ROP_make_closure:
       /* "rc": destination, pool index. The closure captures the ROOT's frame and var refs: a copy leaves. */
@@ -12360,7 +12360,7 @@ static int emit_alloc_op(
         for (q = 0; q < fn->norig; q++) {
           Q2ValueId v = cur[q];
           if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
-          fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", q * 16, (unsigned)v);
+          fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", q * Q2_RS, (unsigned)v);
         }
         fprintf(f, "    v%u = JS_MKVAL(JS_TAG_UNINITIALIZED, 0);\n    AOT_SET_B(ctx, fr, %d, v%u);\n", (unsigned)dv, off, (unsigned)dv);
         if (cur != NULL && dreg >= 0 && dreg < fn->nregs) cur[dreg] = dv;
@@ -12377,7 +12377,7 @@ static int emit_alloc_op(
       break;
     case ROP_get_super:
       /* "rr": destination, object: the object's prototype. */
-      if (in->narg < 2 || in->arg[1].kind != 'r' || E_ROFF(in->arg[1]) / 16 >= fn->nregs)
+      if (in->narg < 2 || in->arg[1].kind != 'r' || E_ROFF(in->arg[1]) / Q2_RS >= fn->nregs)
         return 0;
       src_off = E_ROFF(in->arg[1]);
       snprintf(call, sizeof(call), "qjs_aot_get_proto(ctx, AOT_REG(fr, %d), &_o)", src_off);
@@ -12386,7 +12386,7 @@ static int emit_alloc_op(
       /* Only the fused form (a constant string key, see e_try_fuse_atom_get): the read by
          atom with the object as the receiver. */
       if (g_e_fuse_atom_off < 0 || in->narg < 3 || in->arg[1].kind != 'r' ||
-          E_ROFF(in->arg[1]) / 16 >= fn->nregs)
+          E_ROFF(in->arg[1]) / Q2_RS >= fn->nregs)
         return 0;
       src_off = E_ROFF(in->arg[1]);
       snprintf(call, sizeof(call),
@@ -12396,7 +12396,7 @@ static int emit_alloc_op(
     case ROP_unary:
       /* "rbr": destination, sub-op, source. The engine's general unary op; the typed
          forms were tried first. */
-      if (in->narg < 3 || in->arg[2].kind != 'r' || E_ROFF(in->arg[2]) / 16 >= fn->nregs)
+      if (in->narg < 3 || in->arg[2].kind != 'r' || E_ROFF(in->arg[2]) / Q2_RS >= fn->nregs)
         return 0;
       src_off = E_ROFF(in->arg[2]);
       snprintf(call, sizeof(call), "qjs_aot_unary(ctx, %d, AOT_REG(fr, %d), &_o)",
@@ -12404,7 +12404,7 @@ static int emit_alloc_op(
       break;
     case ROP_binary_cpool:
       /* "rbrbc": destination, sub-op, left operand, kind, pool index or atom. */
-      if (in->narg < 5 || in->arg[2].kind != 'r' || E_ROFF(in->arg[2]) / 16 >= fn->nregs)
+      if (in->narg < 5 || in->arg[2].kind != 'r' || E_ROFF(in->arg[2]) / Q2_RS >= fn->nregs)
         return 0;
       src_off = E_ROFF(in->arg[2]);
       if (cp) {
@@ -12419,11 +12419,11 @@ static int emit_alloc_op(
           return 0;
       } else if (in->arg[3].val == 0)
         snprintf(call, sizeof(call), "qjs_aot_binary_cpool(ctx, f, %d, %uu, 0, AOT_REG(fr, %d), %d, %d, &_o)",
-                 (int)in->arg[1].val, (unsigned)in->arg[4].val, src_off, dreg, src_off / 16);
+                 (int)in->arg[1].val, (unsigned)in->arg[4].val, src_off, dreg, src_off / Q2_RS);
       else if (in->arg[4].off >= 0)
         snprintf(call, sizeof(call),
                  "qjs_aot_binary_cpool(ctx, f, %d, qjs_aot_ld_u32(q2_code(f) + %d), 1, AOT_REG(fr, %d), %d, %d, &_o)",
-                 (int)in->arg[1].val, in->arg[4].off, src_off, dreg, src_off / 16);
+                 (int)in->arg[1].val, in->arg[4].off, src_off, dreg, src_off / Q2_RS);
       else
         return 0;
       break;
@@ -12438,7 +12438,7 @@ static int emit_alloc_op(
       if (e_roles[in->rop]->nuse != 2 || in->sub < 0) return 0;
       ao = operand_off(in, e_roles[in->rop]->use[0]);
       bo = operand_off(in, e_roles[in->rop]->use[1]);
-      if (ao < 0 || bo < 0 || ao / 16 >= fn->nregs || bo / 16 >= fn->nregs) return 0;
+      if (ao < 0 || bo < 0 || ao / Q2_RS >= fn->nregs || bo / Q2_RS >= fn->nregs) return 0;
       src_off = ao;
       src_off2 = bo;
       if (cp)
@@ -12447,10 +12447,10 @@ static int emit_alloc_op(
       else
         snprintf(call, sizeof(call),
                  "qjs_aot_binary_rr(ctx, f, %d, AOT_REG(fr, %d), AOT_REG(fr, %d), %d, %d, &_o)",
-                 (int)in->sub | ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / 16 && getenv("QJS_AOT_NOVARAPP") == NULL &&
+                 (int)in->sub | ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / Q2_RS && getenv("QJS_AOT_NOVARAPP") == NULL &&
                                   e_append_varslot(fn, in) >= 0) ? 0x100 : 0) |
-                     ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / 16 && getenv("QJS_AOT_NOVARAPP") == NULL && (e_append_noalias(fn, in) || (getenv("QJS_AOT_NOAPPUNIQ") == NULL && e_append_unique(fn, in)))) ? 0x200 : 0),
-                 ao, bo, dreg, ao / 16);
+                     ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / Q2_RS && getenv("QJS_AOT_NOVARAPP") == NULL && (e_append_noalias(fn, in) || (getenv("QJS_AOT_NOAPPUNIQ") == NULL && e_append_unique(fn, in)))) ? 0x200 : 0),
+                 ao, bo, dreg, ao / Q2_RS);
       break;
     }
     case ROP_load_const:
@@ -12475,11 +12475,11 @@ static int emit_alloc_op(
       if (cp)
         snprintf(call, sizeof(call),
                  "(_o = JS_UNDEFINED, q2_obj_fill(ctx, (struct JSFunctionBytecode *)%s, AOT_REG(fr, %d), &AOT_REG(fr, %d), %d, %d))", cb_, off,
-                 in->win_reg * 16, in->win_n, (int)in->arg[3].val);
+                 in->win_reg * Q2_RS, in->win_n, (int)in->arg[3].val);
       else
         snprintf(call, sizeof(call),
                  "(_o = JS_UNDEFINED, q2_obj_fill(ctx, *(struct JSFunctionBytecode **)((unsigned char *)f + QJS_AOT_OFF_REGRUN_B), AOT_REG(fr, %d), &AOT_REG(fr, %d), %d, %d))",
-                 off, in->win_reg * 16, in->win_n, (int)in->arg[3].val);
+                 off, in->win_reg * Q2_RS, in->win_n, (int)in->arg[3].val);
       break;
     case ROP_special_object:
       if (in->narg < 2) return 0;
@@ -12497,7 +12497,7 @@ static int emit_alloc_op(
       if (g_e_spread_call[0])
         snprintf(call, sizeof(call), "%s", g_e_spread_call);
       else
-        snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, qjs_aot_append(ctx, &AOT_REG(fr, %d)))", in->win_reg * 16);
+        snprintf(call, sizeof(call), "(_o = JS_UNDEFINED, qjs_aot_append(ctx, &AOT_REG(fr, %d)))", in->win_reg * Q2_RS);
       handler_ok = 1;
       okc = "_rc > 0";
       break;
@@ -12509,7 +12509,7 @@ static int emit_alloc_op(
         break;
       }
       if (in->win_n < 3 || in->narg < 3) return 0;
-      snprintf(call, sizeof(call), "qjs_aot_apply(ctx, &AOT_REG(fr, %d), %d, &_o)", in->win_reg * 16,
+      snprintf(call, sizeof(call), "qjs_aot_apply(ctx, &AOT_REG(fr, %d), %d, &_o)", in->win_reg * Q2_RS,
                (int)in->arg[2].val | (e_destr_reads_only(fn, in) ? E_APPLY_DESTR_READS : 0));
       handler_ok = 1;
       okc = "_rc > 0";
@@ -12517,7 +12517,7 @@ static int emit_alloc_op(
     case ROP_apply_arguments:
       if (in->win_n < 3) return 0;
       snprintf(call, sizeof(call), "qjs_aot_apply_arguments(ctx, f, &AOT_REG(fr, %d), &_o)",
-               in->win_reg * 16);
+               in->win_reg * Q2_RS);
       handler_ok = 1;
       okc = "_rc > 0"; /* 0: not the builtin apply, or a reified arguments object */
       break;
@@ -12583,13 +12583,13 @@ static int emit_alloc_op(
     for (r = 0; r < fn->nregs; r++) {
       Q2ValueId v = cur[r];
       int opnd = (r >= in->win_reg && r < in->win_reg + (in->win_n > 0 ? in->win_n : 0)) ||
-                 (nodest && in->narg >= 1 && in->arg[0].kind == 'r' && r * 16 == (int)in->arg[0].val);
+                 (nodest && in->narg >= 1 && in->arg[0].kind == 'r' && r * Q2_RS == (int)in->arg[0].val);
       if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)t->nvalues) continue;
       if (t->lb[v] != E_LB_TAG) continue;
-      if (opnd) fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
+      if (opnd) fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * Q2_RS, (unsigned)v);
       if (!opnd && !((la[r / 64] >> (r % 64)) & 1)) continue;
       if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
-      fprintf(f, "    AOT_SET_B(ctx, rfr_, %d, v%u);\n", r * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, rfr_, %d, v%u);\n", r * Q2_RS, (unsigned)v);
     }
     free(la);
   } else
@@ -12599,15 +12599,15 @@ static int emit_alloc_op(
     if (t->lb[v] != E_LB_TAG) continue;
     /* a spread call that forwards a rest array not made: its registers keep what they hold (nothing the collector follows) */
     if (g_e_spread_call[0] && e_vrs_of(v)) continue;
-    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
+    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * Q2_RS, (unsigned)v);
   }
   /* Typed values the op may read (its window) or that the reload below takes from the
      frame (the registers a fallback-shaped op redefines) are boxed into the frame. */
   /* a copy's registers are numbered past the root's own (`norig`): its operand is one of those */
   for (r = 0; r < (cp ? fn->nregs : fn->norig); r++) {
     Q2ValueId v;
-    int need = (r >= in->win_reg && r < in->win_reg + na) || r * 16 == src_off ||
-               r * 16 == src_off2;
+    int need = (r >= in->win_reg && r < in->win_reg + na) || r * Q2_RS == src_off ||
+               r * Q2_RS == src_off2;
     int k2;
     for (k2 = 0; k2 < in->nredef; k2++)
       if (in->redef_reg != NULL && in->redef_reg[k2] == r) need = 1;
@@ -12615,11 +12615,11 @@ static int emit_alloc_op(
     v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] == E_LB_I32)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", r * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n", r * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_F64)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", r * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", r * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_BOOL)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", r * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n", r * Q2_RS, (unsigned)v);
   }
   fprintf(f, "    { JSValue _o; int _rc;\n");
   /* A helper that can run user code (a forwarded call, valueOf or toString) publishes this frame's
@@ -12665,7 +12665,7 @@ static int emit_alloc_op(
       if (rv2 == Q2_NO_VALUE || rv2 >= (Q2ValueId)t->nvalues || rr < 0 || rr >= fn->nregs ||
           t->lb[rv2] != E_LB_TAG)
         continue;
-      fprintf(f, "        v%u = AOT_REG(fr, %d);\n", (unsigned)rv2, rr * 16);
+      fprintf(f, "        v%u = AOT_REG(fr, %d);\n", (unsigned)rv2, rr * Q2_RS);
     }
   } else if (t->lb[dv] == E_LB_TAG) {
     fprintf(f, "        v%u = _o;\n", (unsigned)dv);
@@ -12783,13 +12783,13 @@ static int emit_inl_guard(
     callee[2 * q + 1] = hx[iv->g->digest[q] & 15];
   }
   callee[32] = 0;
-  cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
+  cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
   if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME && cv < (Q2ValueId)t->nvalues &&
       t->lb[cv] == E_LB_TAG)
     snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
   else
     e_reg_stub_text(cexp, sizeof(cexp), fn, cc);
-  tv = th >= 0 && th / 16 < fn->nregs ? cur[th / 16] : Q2_NO_VALUE;
+  tv = th >= 0 && th / Q2_RS < fn->nregs ? cur[th / Q2_RS] : Q2_NO_VALUE;
   if (th < 0)
     snprintf(rexp, sizeof(rexp), "JS_UNDEFINED");
   else if (tv != Q2_NO_VALUE && tv != E_UNDEF && tv != E_INFRAME && tv < (Q2ValueId)t->nvalues &&
@@ -12811,7 +12811,7 @@ static int emit_inl_guard(
     if (tcv != Q2_NO_VALUE && tcv != E_UNDEF && tcv != E_INFRAME && tcv < (Q2ValueId)t->nvalues && t->lb[tcv] == E_LB_TAG)
       snprintf(tce, sizeof(tce), "v%u", (unsigned)tcv);
     else
-      snprintf(tce, sizeof(tce), "AOT_REG(fr, %d)", tc * 16);
+      snprintf(tce, sizeof(tce), "AOT_REG(fr, %d)", tc * Q2_RS);
     fprintf(f, "    if (__builtin_expect(!q2_is_fn_call(%s), 0)) E_GOTO(vx, %d);\n", tce, in->pc);
   }
   /* THE COPY'S FUNCTION OBJECT. Recorded HERE, where the guard has just proved
@@ -13125,7 +13125,7 @@ static int emit_virt_def(
   }
   callee[32] = 0;
   cc = (int)in->arg[1].val;
-  cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
+  cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
   if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME && cv < (Q2ValueId)t->nvalues &&
       t->lb[cv] == E_LB_TAG)
     snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
@@ -13288,18 +13288,18 @@ static int emit_pure_call(
   th = call_this_off(in);
   off = dest_off(fn, in);
   na = in->win_n;
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (off < 0 || cc < 0 || in->ndef < 1) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 && t->lb[dv] != E_LB_F64 &&
       t->lb[dv] != E_LB_BOOL)
     return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
   {
-    Q2ValueId cv = cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
-    Q2ValueId tv = th >= 0 && th / 16 < fn->nregs ? cur[th / 16] : Q2_NO_VALUE;
+    Q2ValueId cv = cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
+    Q2ValueId tv = th >= 0 && th / Q2_RS < fn->nregs ? cur[th / Q2_RS] : Q2_NO_VALUE;
     if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME &&
         cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
@@ -13341,7 +13341,7 @@ static int emit_pure_call(
       if (wr < 0 || wr >= fn->nregs || (v = cur[wr]) == Q2_NO_VALUE || v == E_UNDEF) {
         snprintf(wexp, sizeof(wexp), "JS_UNDEFINED");
       } else if (v == E_INFRAME || v >= (Q2ValueId)t->nvalues) {
-        snprintf(wexp, sizeof(wexp), "AOT_REG(fr, %d)", wr * 16);
+        snprintf(wexp, sizeof(wexp), "AOT_REG(fr, %d)", wr * Q2_RS);
       } else if (t->lb[v] == E_LB_TAG) {
         snprintf(wexp, sizeof(wexp), "v%u", (unsigned)v);
       } else if (t->lb[v] == E_LB_I32) {
@@ -13351,7 +13351,7 @@ static int emit_pure_call(
       } else if (t->lb[v] == E_LB_BOOL) {
         snprintf(wexp, sizeof(wexp), "JS_MKVAL(JS_TAG_BOOL, b%u)", (unsigned)v);
       } else {
-        snprintf(wexp, sizeof(wexp), "AOT_REG(fr, %d)", wr * 16);
+        snprintf(wexp, sizeof(wexp), "AOT_REG(fr, %d)", wr * Q2_RS);
       }
       fprintf(f, "    args_[%d] = %s;\n", r, wexp);
     }
@@ -13470,7 +13470,7 @@ static void e_builtin_call_tail(
 static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int reg) {
   Q2ValueId v = reg >= 0 && reg < fn->nregs ? cur[reg] : Q2_NO_VALUE;
   if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)t->nvalues) {
-    snprintf(buf, n, "AOT_REG(fr, %d)", reg * 16);
+    snprintf(buf, n, "AOT_REG(fr, %d)", reg * Q2_RS);
     return;
   }
   switch (t->lb[v]) {
@@ -13478,7 +13478,7 @@ static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, co
     case E_LB_F64: snprintf(buf, n, "E_BOX_F64(d%u)", (unsigned)v); break;
     case E_LB_BOOL: snprintf(buf, n, "JS_MKVAL(JS_TAG_BOOL, b%u)", (unsigned)v); break;
     case E_LB_TAG: snprintf(buf, n, "v%u", (unsigned)v); break;
-    default: snprintf(buf, n, "AOT_REG(fr, %d)", reg * 16); break;
+    default: snprintf(buf, n, "AOT_REG(fr, %d)", reg * Q2_RS); break;
   }
 }
 
@@ -13505,8 +13505,8 @@ static int emit_copy_ext_call(
     e_fatal("internal inconsistency (see the message above)", NULL);
   }
   rootpc = fn->inl[in->own - 1].call_pc;
-  e_reg_box(cexp, sizeof(cexp), fn, t, cur, cc / 16);
-  e_reg_box(rexp, sizeof(rexp), fn, t, cur, th / 16);
+  e_reg_box(cexp, sizeof(cexp), fn, t, cur, cc / Q2_RS);
+  e_reg_box(rexp, sizeof(rexp), fn, t, cur, th / Q2_RS);
   for (i = 0; i < na; i++) e_reg_box(wbox[i], sizeof(wbox[i]), fn, t, cur, in->win_reg + i);
   if (!qjs_aot_prof_callees(e_dg(fn, in), in->onext, &n, callee, kind, hits)) n = 0;
   /* the stores made so far are final */
@@ -13584,13 +13584,13 @@ static int emit_copy_real_call(
   th = call_this_off(in);
   off = dest_off(fn, in);
   if (cc < 0 || off < 0 || (in->rop == ROP_call_method && th < 0)) return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   dv = in->def[0];
   if (dreg >= fn->nregs || dv >= (Q2ValueId)t->nvalues) return 0;
   if (t->lb[dv] != E_LB_TAG && !e_def_dead(in, dv)) return 0;
   rootpc = fn->inl[in->own - 1].call_pc;
-  e_reg_box(cexp, sizeof(cexp), fn, t, cur, cc / 16);
-  if (th >= 0) e_reg_box(rexp, sizeof(rexp), fn, t, cur, th / 16);
+  e_reg_box(cexp, sizeof(cexp), fn, t, cur, cc / Q2_RS);
+  if (th >= 0) e_reg_box(rexp, sizeof(rexp), fn, t, cur, th / Q2_RS);
   else snprintf(rexp, sizeof(rexp), "JS_UNDEFINED");
   for (i = 0; i < na; i++) e_reg_box(wbox[i], sizeof(wbox[i]), fn, t, cur, in->win_reg + i);
   if (!qjs_aot_prof_callees(e_dg(fn, in), in->onext, &n, callee, kind, hits)) n = 0;
@@ -13606,7 +13606,7 @@ static int emit_copy_real_call(
     v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v == E_INFRAME || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
     if ((g_e_rooted != NULL && g_e_rooted[v]) || e_kimmortal((unsigned)v)) continue;
-    fprintf(f, "      AOT_SET_B(ctx, rfr_, %d, v%u);\n", r * 16, (unsigned)v);
+    fprintf(f, "      AOT_SET_B(ctx, rfr_, %d, v%u);\n", r * Q2_RS, (unsigned)v);
   }
   free(la);
   fprintf(f, "      cw_[0] = %s; cw_[1] = %s;\n", cexp, rexp);
@@ -13712,9 +13712,9 @@ static int emit_typed_call(
     char cx[96], rx[96];
     Q2ValueId dv0 = in->def[0];
     int off0 = dest_off(fn, in);
-    if (cur == NULL || dv0 >= (Q2ValueId)t->nvalues || (!e_def_dead(in, dv0) && t->lb[dv0] != E_LB_TAG) || off0 < 0 || off0 / 16 >= fn->nregs) return 0;
-    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / 16);
-    e_reg_box(rx, sizeof(rx), fn, t, cur, call_this_off(in) / 16);
+    if (cur == NULL || dv0 >= (Q2ValueId)t->nvalues || (!e_def_dead(in, dv0) && t->lb[dv0] != E_LB_TAG) || off0 < 0 || off0 / Q2_RS >= fn->nregs) return 0;
+    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / Q2_RS);
+    e_reg_box(rx, sizeof(rx), fn, t, cur, call_this_off(in) / Q2_RS);
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     fprintf(f, "    { JSValue _o;\n      if (__builtin_expect(Q2_FORCE_MISS || !q2_array_pop0(ctx, %s, %s, &_o), 0)) E_GOTO(vx, %d);\n", cx, rx, in->pc);
     if (e_def_dead(in, dv0)) {
@@ -13732,9 +13732,9 @@ static int emit_typed_call(
     char cx[96], xa[96], xb[96];
     Q2ValueId dv0 = in->def[0];
     int off0 = dest_off(fn, in);
-    if (cur == NULL || dv0 >= (Q2ValueId)t->nvalues || off0 < 0 || off0 / 16 >= fn->nregs) return 0;
+    if (cur == NULL || dv0 >= (Q2ValueId)t->nvalues || off0 < 0 || off0 / Q2_RS >= fn->nregs) return 0;
     if (!e_def_dead(in, dv0) && t->lb[dv0] != E_LB_TAG && t->lb[dv0] != E_LB_BOOL) return 0;
-    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / 16);
+    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / Q2_RS);
     e_reg_box(xa, sizeof(xa), fn, t, cur, in->win_reg);
     e_reg_box(xb, sizeof(xb), fn, t, cur, in->win_reg + 1);
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
@@ -13760,8 +13760,8 @@ static int emit_typed_call(
     char cx[96], rx[96], ax[96];
     Q2ValueId dv0 = in->def[0];
     if (cur == NULL || dv0 >= (Q2ValueId)t->nvalues || (!e_def_dead(in, dv0) && t->lb[dv0] != E_LB_TAG && t->lb[dv0] != E_LB_I32)) return 0;
-    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / 16);
-    e_reg_box(rx, sizeof(rx), fn, t, cur, call_this_off(in) / 16);
+    e_reg_box(cx, sizeof(cx), fn, t, cur, call_callee_off(in) / Q2_RS);
+    e_reg_box(rx, sizeof(rx), fn, t, cur, call_this_off(in) / Q2_RS);
     e_reg_box(ax, sizeof(ax), fn, t, cur, in->win_reg);
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     fprintf(f, "    { JSValue _o;\n      if (__builtin_expect(Q2_FORCE_MISS || !q2_array_push1(ctx, %s, %s, %s, &_o), 0)) E_GOTO(vx, %d);\n", cx, rx, ax, in->pc);
@@ -13804,7 +13804,7 @@ static int emit_typed_call(
   th = call_this_off(in);
   off = dest_off(fn, in);
   na = in->win_n;
-  w = in->win_reg * 16;
+  w = in->win_reg * Q2_RS;
   if (off < 0 || cc < 0 || in->ndef < 1) return 0;
   dv = in->def[0];
   if (dv >= (Q2ValueId)t->nvalues) return 0;
@@ -13812,7 +13812,7 @@ static int emit_typed_call(
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 &&
       t->lb[dv] != E_LB_F64 && t->lb[dv] != E_LB_BOOL)
     return 0;
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dreg < 0 || dreg >= fn->nregs) return 0;
   /* A typed def's guard exits at the NEXT pc (the call has run), so that exit must
      exist; the same registration the op-call wrapper uses. */
@@ -13823,9 +13823,9 @@ static int emit_typed_call(
      test and pass those, not the frame slots just stored from them (a load that
      follows a store of the same bytes waits for it). */
   {
-    Q2ValueId cv = cur != NULL && cc / 16 < fn->nregs ? cur[cc / 16] : Q2_NO_VALUE;
+    Q2ValueId cv = cur != NULL && cc / Q2_RS < fn->nregs ? cur[cc / Q2_RS] : Q2_NO_VALUE;
     Q2ValueId tv =
-        th >= 0 && cur != NULL && th / 16 < fn->nregs ? cur[th / 16] : Q2_NO_VALUE;
+        th >= 0 && cur != NULL && th / Q2_RS < fn->nregs ? cur[th / Q2_RS] : Q2_NO_VALUE;
     if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv != E_INFRAME &&
         cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG)
       snprintf(cexp, sizeof(cexp), "v%u", (unsigned)cv);
@@ -13919,7 +13919,7 @@ static int emit_typed_call(
         if (av == E_UNDEF)
           snprintf(ae, sizeof(ae), ", JS_UNDEFINED");
         else if (av == E_INFRAME)
-          snprintf(ae, sizeof(ae), ", AOT_REG(fr, %d)", in->win_reg * 16);
+          snprintf(ae, sizeof(ae), ", AOT_REG(fr, %d)", in->win_reg * Q2_RS);
         else if (av != Q2_NO_VALUE && av < (Q2ValueId)t->nvalues) {
           switch (t->lb[av]) {
             case E_LB_I32: snprintf(ae, sizeof(ae), ", JS_MKVAL(JS_TAG_INT, i%u)", (unsigned)av); break;
@@ -14095,7 +14095,7 @@ static int emit_typed_call(
     if (v == Q2_NO_VALUE || v == E_UNDEF) continue;
     if (v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
-    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * 16, (unsigned)v);
+    fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", r * Q2_RS, (unsigned)v);
   }
   /* The argument window: every slot the callee reads must be current. */
   for (r = 0; r < na; r++) {
@@ -14107,16 +14107,16 @@ static int emit_typed_call(
     /* A TAG value in a program register was stored by the loop above. */
     if (t->lb[v] == E_LB_TAG && wr < fn->norig && getenv("QJS_AOT_NODEDUPE") == NULL) continue;
     if (t->lb[v] == E_LB_TAG)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * 16, (unsigned)v);
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_I32)
       fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n",
-              wr * 16, (unsigned)v);
+              wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_F64)
-      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * 16,
+      fprintf(f, "    AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n", wr * Q2_RS,
               (unsigned)v);
     else if (t->lb[v] == E_LB_BOOL)
       fprintf(f, "    AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n",
-              wr * 16, (unsigned)v);
+              wr * Q2_RS, (unsigned)v);
   }
 
   for (k = 0; k < n && k < 4; k++) {
@@ -14164,7 +14164,7 @@ static int emit_typed_call(
       int pj;
       fprintf(f, "        JSValue pa_[%d];\n", pad_to);
       for (pj = 0; pj < na; pj++)
-        fprintf(f, "        pa_[%d] = AOT_REG(fr, %d);\n", pj, w + pj * 16);
+        fprintf(f, "        pa_[%d] = AOT_REG(fr, %d);\n", pj, w + pj * Q2_RS);
       for (pj = na; pj < pad_to; pj++)
         fprintf(f, "        pa_[%d] = JS_UNDEFINED;\n", pj);
     }
@@ -14310,7 +14310,7 @@ static int emit_typed_local_read(
     dv = in->def[0];
     dreg = fn->values[dv].reg;
     if (dreg < 0 || dreg >= fn->nregs) return 0;
-    fprintf(f, "    v%u = this_obj;\n    AOT_SET_B(ctx, fr, %d, this_obj);\n", (unsigned)dv, dreg * 16);
+    fprintf(f, "    v%u = this_obj;\n    AOT_SET_B(ctx, fr, %d, this_obj);\n", (unsigned)dv, dreg * Q2_RS);
     cur[dreg] = dv;
     return 1;
   }
@@ -14644,13 +14644,13 @@ static int emit_typed_global_read(
     /* nothing reads it: no guard, no store */
   } else {
     /* The raw result reaches the frame only when the guard misses. */
-    e_sweep_guard_set(f, "dx", in->next, dreg * 16, "_g");
+    e_sweep_guard_set(f, "dx", in->next, dreg * Q2_RS, "_g");
     if (t->lb[dv] == E_LB_I32)
       fprintf(
           f,
           "        if (__builtin_expect(!Q2_I32_OK(_g, i%u), 0)) "
           "{ AOT_SET_B(ctx, fr, %d, _g); E_GOTO(dx, %d); }\n",
-          (unsigned)dv, dreg * 16, in->next);
+          (unsigned)dv, dreg * Q2_RS, in->next);
     else if (t->lb[dv] == E_LB_F64)
       fprintf(
           f,
@@ -14659,7 +14659,7 @@ static int emit_typed_global_read(
           "        else if (JS_VALUE_GET_TAG(_g) == JS_TAG_FLOAT64) d%u = "
           "JS_VALUE_GET_FLOAT64(_g);\n"
           "        else { AOT_SET_B(ctx, fr, %d, _g); E_GOTO(dx, %d); }\n",
-          (unsigned)dv, (unsigned)dv, dreg * 16, in->next);
+          (unsigned)dv, (unsigned)dv, dreg * Q2_RS, in->next);
     else if (t->lb[dv] == E_LB_BOOL)
       /* a flag the program keeps in a global (`isMountPhase`): a boolean by the profile */
       fprintf(
@@ -14667,7 +14667,7 @@ static int emit_typed_global_read(
           "        if (__builtin_expect(JS_VALUE_GET_TAG(_g) != JS_TAG_BOOL, 0)) "
           "{ AOT_SET_B(ctx, fr, %d, _g); E_GOTO(dx, %d); }\n"
           "        b%u = JS_VALUE_GET_BOOL(_g);\n",
-          dreg * 16, in->next, (unsigned)dv);
+          dreg * Q2_RS, in->next, (unsigned)dv);
   }
   fprintf(f, "      } else {\n");
   if (e_must_exit(fn, in)) {
@@ -14727,7 +14727,7 @@ static int emit_typed_load_this(
         "0)) E_GOTO(vx, %d);\n"
         "    v%u = this_obj;\n"
         "    AOT_SET_B(ctx, fr, %d, this_obj);\n",
-        in->pc, (unsigned)dv, ld * 16);
+        in->pc, (unsigned)dv, ld * Q2_RS);
     if (cur != NULL) cur[ld] = dv;
     return 1;
   }
@@ -14746,7 +14746,7 @@ static int emit_typed_load_this(
       f,
       "      if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n"
       "      else AOT_SET_B(ctx, fr, %d, _t);\n",
-      ld * 16, ld * 16);
+      ld * Q2_RS, ld * Q2_RS);
   fprintf(f, "      v%u = _t;\n", (unsigned)dv);
   fprintf(f, "    }\n");
   if (cur != NULL) cur[ld] = dv;
@@ -15130,7 +15130,7 @@ static int emit_typed_this_field(
         "    { JSValue _t = this_obj, _v;\n"
         "      v%u = _t;\n"
         "      AOT_SET_B(ctx, fr, %d, _t);\n",
-        in->pc, (unsigned)rv, rreg * 16);
+        in->pc, (unsigned)rv, rreg * Q2_RS);
     {
       int aslot;
       if (e_fl_atom_slot(fn, in, site, &aslot))
@@ -15223,7 +15223,7 @@ static int emit_typed_this_field(
   /* The receiver's local is the second def, and the frame slot is what the
      wrapper reads if the hit below misses. */
   fprintf(f, "      v%u = _t;\n", (unsigned)rv);
-  fprintf(f, "      AOT_SET_B(ctx, fr, %d, _t);\n", rreg * 16);
+  fprintf(f, "      AOT_SET_B(ctx, fr, %d, _t);\n", rreg * Q2_RS);
   e_fprint_hit(f, fn, "      ", "_t", site, "&_v", NULL);
   if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) {
     fprintf(stderr, "qjsaot: this read at pc %d: no guard for its def\n", in->pc);
@@ -15233,7 +15233,7 @@ static int emit_typed_this_field(
      generic body's load_this does (the slot already holds it borrowed). The miss
      releases it instead, because the wrapper loads `this` again itself. */
   fprintf(
-      f, "        if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n", rreg * 16);
+      f, "        if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n", rreg * Q2_RS);
   fprintf(f, "      } else {\n");
   if (tl_lmt) {
     fprintf(
@@ -15242,13 +15242,13 @@ static int emit_typed_this_field(
         "        if (q2_lmt_hit(ctx, &lmt_%d, _t, qjs_aot_ld_u32(ecb + %d), &_v%s)) {\n",
         in->pc, in->pc, in->arg[2].off, tl_pme ? (snprintf(tlbuf, sizeof(tlbuf), ", &pme%u", (unsigned)fv), tlbuf) : ", &(const void *){NULL}");
     if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
-    fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * 16);
+    fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * Q2_RS);
   }
   if (in->rop == ROP_get_this_field && in->arg[2].kind == 'a' && in->arg[2].off >= 0 && e_site_mega(fn, site)) {
     /* a field of a plain receiver no cell serves: read through the shape */
     fprintf(f, "        if (qjs_aot_get_atom_plain(_t, qjs_aot_ld_u32(ecb + %d), &_v)) {\n", in->arg[2].off);
     if (!emit_hit_result(f, fn, in, t, fv, freg, "_v")) return 0;
-    fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * 16);
+    fprintf(f, "          if (_own) qjs_aot_set_reg_p(ctx, fr, %d, _t);\n        } else {\n", rreg * Q2_RS);
     plain_open = 1;
   }
   fprintf(f, "        if (_own) JS_FreeValue(ctx, _t);\n");
@@ -15392,7 +15392,7 @@ static int emit_typed_field_chain(
     /* Link 1's result goes to its local; the frame slot is written too, because a
        link-2 miss hands the WHOLE instruction to the wrapper. */
     fprintf(f, "        v%u = _c0;\n", (unsigned)d0v);
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * 16);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * Q2_RS);
     if (pent_p == NULL && e_fl_atom_slot_arg(fn, in, s2, 6, &slot2))
       fprintf(f,
               "        if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(_c0, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_c1) ||\n"
@@ -15410,7 +15410,7 @@ static int emit_typed_field_chain(
     if (t->lb[d1v] == E_LB_I32) fprintf(f, "Q2_I32_OK(_c1, i%u)", (unsigned)d1v);
     else if (t->lb[d1v] == E_LB_F64) fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_INT ? (d%u = (double)JS_VALUE_GET_INT(_c1), 1) : JS_VALUE_GET_TAG(_c1) == JS_TAG_FLOAT64 ? (d%u = JS_VALUE_GET_FLOAT64(_c1), 1) : 0)", (unsigned)d1v, (unsigned)d1v);
     else fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_BOOL ? (b%u = JS_VALUE_GET_BOOL(_c1), 1) : 0)", (unsigned)d1v);
-    fprintf(f, "), 0)) { AOT_SET_B(ctx, fr, %d, _c1); E_GOTO(dx, %d); }\n", d1reg * 16, in->next);
+    fprintf(f, "), 0)) { AOT_SET_B(ctx, fr, %d, _c1); E_GOTO(dx, %d); }\n", d1reg * Q2_RS, in->next);
   }
   fprintf(f, "        } else {\n");
   if (str_mid)
@@ -15432,7 +15432,7 @@ static int emit_typed_field_chain(
       er2 = e_fl_engine_read(f, fn, in, t, cur, d0v, d1v, d1reg, cond, rd);
     }
   /* Link 2 missed: restore the receiver and hand the whole instruction over. */
-  fprintf(f, "          AOT_SET_B(ctx, fr, %d, _rcv);\n", rreg * 16);
+  fprintf(f, "          AOT_SET_B(ctx, fr, %d, _rcv);\n", rreg * Q2_RS);
   g_e_fl_miss_ok = e_site_vouched(fn, s1) && e_site_vouched(fn, s2);
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
     g_e_fl_miss_ok = 0;
@@ -15443,7 +15443,7 @@ static int emit_typed_field_chain(
   if (str_mid) fprintf(f, "          }\n");
   fprintf(f, "        }\n");
   fprintf(f, "      } else {\n");
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _rcv);\n", rreg * 16);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _rcv);\n", rreg * Q2_RS);
   /* The same wrapper on the same instruction: having emitted once, it cannot
      decline now, and a decline here would leave half an instruction written. */
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) {
@@ -15621,7 +15621,7 @@ static int emit_typed_field_write(
       for (r3 = 0; r3 < fn->norig; r3++) {
         Q2ValueId lv3 = cur != NULL ? cur[r3] : Q2_NO_VALUE;
         if (lv3 == Q2_NO_VALUE || lv3 == E_UNDEF || lv3 >= (Q2ValueId)t->nvalues || t->lb[lv3] != E_LB_TAG) continue;
-        fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r3 * 16, (unsigned)lv3);
+        fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r3 * Q2_RS, (unsigned)lv3);
       }
       fprintf(f,
               "        static Q2SetPoly sp_%d; int sr_;\n"
@@ -15647,7 +15647,7 @@ static int emit_typed_field_write(
       if (lv2 == Q2_NO_VALUE || lv2 == E_UNDEF || lv2 >= (Q2ValueId)t->nvalues)
         continue;
       if (t->lb[lv2] == E_LB_TAG)
-        fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r2 * 16, (unsigned)lv2);
+        fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r2 * Q2_RS, (unsigned)lv2);
     }
     fprintf(f, "        if (_ar < 0) return qjs_aot_throw_here(ctx, f, %d);\n", in->pc);
     /* a store to an own property of a receiver the site's cells do not hold (a site that saw more shapes than the profile keeps) */
@@ -15675,18 +15675,18 @@ static int emit_typed_field_write(
     return 1;
   }
   /* The frame must hold the operands before the wrapper syncs and steps. */
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", rreg * 16, (unsigned)rv);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", rreg * Q2_RS, (unsigned)rv);
   if (t->lb[vv] == E_LB_I32)
     fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_INT, i%u));\n",
-            vreg * 16, (unsigned)vv);
+            vreg * Q2_RS, (unsigned)vv);
   else if (t->lb[vv] == E_LB_F64)
     fprintf(f, "        AOT_SET_B(ctx, fr, %d, E_BOX_F64(d%u));\n",
-            vreg * 16, (unsigned)vv);
+            vreg * Q2_RS, (unsigned)vv);
   else if (t->lb[vv] == E_LB_BOOL)
     fprintf(f, "        AOT_SET_B(ctx, fr, %d, JS_MKVAL(JS_TAG_BOOL, b%u));\n",
-            vreg * 16, (unsigned)vv);
+            vreg * Q2_RS, (unsigned)vv);
   else
-    fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", vreg * 16, (unsigned)vv);
+    fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", vreg * Q2_RS, (unsigned)vv);
   if (!emit_typed_opcall(f, fn, in, t, cur, NULL, hex, fi, b)) return 0;
   fprintf(f, "      }\n");
   fprintf(f, "    }\n");
@@ -15717,13 +15717,13 @@ static int emit_hit_result(
     fprintf(f, "        i%u = JS_VALUE_GET_INT(%s);\n", (unsigned)dv, raw);
     return 1;
   }
-  e_sweep_guard_set(f, "dx", in->next, dreg * 16, raw);
+  e_sweep_guard_set(f, "dx", in->next, dreg * Q2_RS, raw);
   if (t->lb[dv] == E_LB_I32)
     fprintf(
         f,
         "        if (__builtin_expect(!%s(%s, i%u), 0)) "
         "{ AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
-        e_i32_guard(t, dv), raw, (unsigned)dv, dreg * 16, raw, in->next);
+        e_i32_guard(t, dv), raw, (unsigned)dv, dreg * Q2_RS, raw, in->next);
   else if (t->lb[dv] == E_LB_F64)
     fprintf(
         f,
@@ -15732,14 +15732,14 @@ static int emit_hit_result(
         "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) d%u = "
         "JS_VALUE_GET_FLOAT64(%s);\n"
         "        else { AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
-        raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, dreg * 16, raw, in->next);
+        raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, dreg * Q2_RS, raw, in->next);
   else if (t->lb[dv] == E_LB_BOOL)
     fprintf(
         f,
         "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_BOOL, 0)) "
         "{ AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n"
         "        b%u = JS_VALUE_GET_BOOL(%s);\n",
-        raw, dreg * 16, raw, in->next, (unsigned)dv, raw);
+        raw, dreg * Q2_RS, raw, in->next, (unsigned)dv, raw);
   else
     return 0;
   return 1;
@@ -16757,7 +16757,7 @@ static int emit_group_chain(
        guard can exit at the next instruction. */
     e_note_stub(
         g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
-    fprintf(f, "      AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * 16);
+    fprintf(f, "      AOT_SET_B(ctx, fr, %d, _c0);\n", d0reg * Q2_RS);
     if (!emit_hit_result(f, fn, in, t, d1v, d1reg, "_c1")) {
       fprintf(
           stderr, "qjsaot: grouped chain at pc %d: no guard for its def\n", in->pc);
@@ -17736,7 +17736,7 @@ static int emit_fl_make_closure(FILE *f, const Q2Func *fn, const Q2Insn *in, con
     return 0;
   }
   dv = in->def[0];
-  dreg = off / 16;
+  dreg = off / Q2_RS;
   if (dv >= (Q2ValueId)t->nvalues || dreg < 0 || dreg >= fn->nregs) return 0;
   dead = e_def_dead(in, dv);
   e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
@@ -19143,8 +19143,8 @@ static int emit_tag_post(
       "                            JS_VALUE_GET_TAG(_n) == JS_TAG_FLOAT64) &&\n"
       "                           q2_unary_fast(%d, _n, &_m), 1)) {\n",
       sign);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _n);\n", r0 * 16);
-  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _m);\n", r1 * 16);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _n);\n", r0 * Q2_RS);
+  fprintf(f, "        AOT_SET_B(ctx, fr, %d, _m);\n", r1 * Q2_RS);
   for (k = 0; k < 2; k++) {
     Q2ValueId dv = k ? d1 : d0;
     const char *raw = k ? "_m" : "_n";
@@ -20609,7 +20609,7 @@ static int emit_typed_return(
     if (r < 0 || r >= g_e_fn->nregs) return 0;
     /* Box into the frame slot the generic return reads, by representation. */
     e_exit_store(f, v, r);
-    e_emit_return(f, r * 16);
+    e_emit_return(f, r * Q2_RS);
   }
   return 1;
 }
@@ -20823,7 +20823,7 @@ run_done:
   }
   if (lit)
     snprintf(g_e_spread_call, sizeof(g_e_spread_call), "qjs_aot_spread_array(ctx, spa_%d, %d, %d, &AOT_REG(fr, %d), &_o)", i2, np, ns,
-             ap->win_reg * 16);
+             ap->win_reg * Q2_RS);
   else if (fwd) {
     char mx[600];
     e_vrs_mat_expr(mx, sizeof(mx));
@@ -20849,7 +20849,7 @@ run_done:
     if (!lit && ap->ndef == 0 && ap->narg >= 1 && ap->arg[0].kind == 'r' && ap->redef_reg != NULL && ap->redef_val != NULL) {
       /* filed as a fallback: the destination is the register it redefines as the first operand. The others it redefines keep their values
          across a direct call (it writes only the destination): each redefined value is the value its register held before. */
-      int dr = (int)ap->arg[0].val / 16, k2, ok2 = 1;
+      int dr = (int)ap->arg[0].val / Q2_RS, k2, ok2 = 1;
       for (k2 = 0; k2 < ap->nredef && ok2; k2++) {
         int rr = ap->redef_reg[k2];
         Q2ValueId rv = ap->redef_val[k2], pv;
@@ -20869,12 +20869,12 @@ run_done:
         }
         if (kl >= (int)sizeof(keep) - 100) ok2 = 0;
       }
-      if (ok2 && adv != Q2_NO_VALUE) aoff = dr * 16;
+      if (ok2 && adv != Q2_NO_VALUE) aoff = dr * Q2_RS;
       else adv = Q2_NO_VALUE;
     }
     /* Up to four compiled callees: the one the callee value enters is called (a callback parameter given several closures). */
     int dn = 0, dk[4];
-    if (getenv("QJS_AOT_NOSPREADDIRECT") == NULL && aoff >= 0 && aoff / 16 < fn->nregs && adv < (Q2ValueId)t->nvalues &&
+    if (getenv("QJS_AOT_NOSPREADDIRECT") == NULL && aoff >= 0 && aoff / Q2_RS < fn->nregs && adv < (Q2ValueId)t->nvalues &&
         (t->lb[adv] == E_LB_TAG || t->lb[adv] == E_LB_I32 || t->lb[adv] == E_LB_F64 || t->lb[adv] == E_LB_BOOL) &&
         qjs_aot_prof_callees(fn->g->digest, ap->next, &xn, xh, xk, xhits) && xn >= 1 &&
         qjs_aot_prof_call_argc(fn->g->digest, ap->next, &amin, &amax) && amin == amax && amin >= np && amin <= 16) {
@@ -21477,7 +21477,7 @@ static void e_vrs_compute(const Q2Func *fn, const ETypes *t, int osr_n) {
   if (ri < 0) return;
   in = &fn->insns[ri];
   if (in->narg < 2 || in->arg[0].kind != 'r') return;
-  dreg = E_ROFF(in->arg[0]) / 16;
+  dreg = E_ROFF(in->arg[0]) / Q2_RS;
   if (dreg < 0 || dreg >= fn->norig) return;
   if (in->ndef == 1 && fn->values[in->def[0]].reg == dreg) R = in->def[0];
   for (q = 0; q < in->nredef && in->redef_reg != NULL && in->redef_val != NULL; q++)
@@ -21489,7 +21489,7 @@ static void e_vrs_compute(const Q2Func *fn, const ETypes *t, int osr_n) {
     if (i == ri) continue;
     for (q = 0; q < x->ndef; q++)
       if (fn->values[x->def[q]].reg == dreg) { if (dbg) fprintf(stderr, "vrs %s: pc %d writes the rest register\n", fn->g->name, x->pc); return; }
-    if (x->narg >= 1 && x->arg[0].kind == 'r' && E_ROFF(x->arg[0]) / 16 == dreg && x->nredef > 0) {
+    if (x->narg >= 1 && x->arg[0].kind == 'r' && E_ROFF(x->arg[0]) / Q2_RS == dreg && x->nredef > 0) {
       for (q = 0; q < x->nredef && x->redef_reg != NULL; q++)
         if (x->redef_reg[q] == dreg) { if (dbg) fprintf(stderr, "vrs %s: pc %d may write the rest register\n", fn->g->name, x->pc); return; }
     }
@@ -23325,7 +23325,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
           emitted = emit_typed_opcall(f, fn, in, &types, cur, NULL, hex, fi, b);
           /* A transfer store emptied its source register. */
           if (emitted && cur != NULL && e_xfer_src_off(in) >= 0) {
-            int sr = e_xfer_src_off(in) / 16;
+            int sr = e_xfer_src_off(in) / Q2_RS;
             if (sr >= 0 && sr < fn->nregs) cur[sr] = E_UNDEF;
           }
         }
@@ -23801,7 +23801,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             fprintf(
                 f,
                 "      if (!Q2_I32_OK(AOT_REG(fr, %d), i%u)) goto osr_fail;\n",
-                rr * 16, (unsigned)vv);
+                rr * Q2_RS, (unsigned)vv);
             break;
           case E_LB_F64:
             fprintf(
@@ -23810,17 +23810,17 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
                 "        if (JS_VALUE_GET_TAG(_x) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_x);\n"
                 "        else if (JS_VALUE_GET_TAG(_x) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_x);\n"
                 "        else goto osr_fail; }\n",
-                rr * 16, (unsigned)vv, (unsigned)vv);
+                rr * Q2_RS, (unsigned)vv, (unsigned)vv);
             break;
           case E_LB_BOOL:
             fprintf(
                 f,
                 "      if (JS_VALUE_GET_TAG(AOT_REG(fr, %d)) != JS_TAG_BOOL) goto osr_fail;\n"
                 "      b%u = JS_VALUE_GET_BOOL(AOT_REG(fr, %d));\n",
-                rr * 16, (unsigned)vv, rr * 16);
+                rr * Q2_RS, (unsigned)vv, rr * Q2_RS);
             break;
           case E_LB_TAG:
-            fprintf(f, "      v%u = AOT_REG(fr, %d);\n", (unsigned)vv, rr * 16);
+            fprintf(f, "      v%u = AOT_REG(fr, %d);\n", (unsigned)vv, rr * Q2_RS);
             break;
           default:
             break;
