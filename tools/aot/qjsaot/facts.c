@@ -388,6 +388,7 @@ static int arg_nearest(const Q2Insn *in, int idx, char kind) {
 typedef struct SiteRef {
   int site;     /* the PIC index, or REG_IC_NONE */
   int64_t recv; /* a value id, E_RECV_THIS or E_RECV_LOCAL(slot) */
+  int slot;     /* the receiver is an object in a frame slot (a local or an argument): tested where it is read, nothing is known of it afterwards */
   int64_t atom;
   int is_store;
 } SiteRef;
@@ -431,11 +432,18 @@ static int64_t site_recv(const Q2Insn *in, int si, Q2ValueId def_recv) {
 /* A receiver the access emitters can test: an SSA value, or `this` of a get_this_field. */
 static int recv_groupable(int64_t recv) { return recv >= 0 || recv == E_RECV_THIS; }
 
+/* A read whose receiver is a variable or argument slot of the frame. Those of a copied callee are left to the generic read. */
+static int slot_recv_op(const Q2Insn *in) {
+  return in->own == 0 && (in->rop == ROP_get_local_field || in->rop == ROP_get_arg_field ||
+                          (in->rop >= ROP_get_local_field_0 && in->rop <= ROP_get_local_field_3)) &&
+         getenv("QJS_AOT_NOSLOTGROUP") == NULL;
+}
+
 static int site_refs(const Q2Insn *in, SiteRef out[2]) {
   const ERole *role = e_roles[in->rop];
   int n = 0, i;
 
-  if (role == NULL || role->mem != E_MEM_FIELD) return 0;
+  if (!slot_recv_op(in) && (role == NULL || role->mem != E_MEM_FIELD)) return 0;
   for (i = 0; i < in->narg && n < 2; i++) {
     Q2ValueId def_recv = Q2_NO_VALUE;
     int ai;
@@ -449,6 +457,7 @@ static int site_refs(const Q2Insn *in, SiteRef out[2]) {
       if (in->ndef >= 1) def_recv = in->def[0];
     }
     out[n].recv = site_recv(in, i, def_recv);
+    out[n].slot = slot_recv_op(in);
     out[n].is_store =
         in->op == Q2_OP_PUT_FIELD || in->rop == ROP_put_field ||
         in->rop == ROP_put_field_xfer;
@@ -484,6 +493,7 @@ static int insn_kind(const Q2Insn *in) {
   }
   /* the guard of a copied callee leaves for the call or falls into the copy */
   if (in->inlg || in->vk == Q2_VK_DEF) return E_SK_PURE;
+  if (slot_recv_op(in)) return E_SK_FIELD;
   if (role == NULL) return E_SK_SAFE;
   if (role->pure) return E_SK_PURE;
   switch (in->op) {
@@ -1087,7 +1097,7 @@ static int is_safepoint(const Q2Func *fn, EFacts *f, const Q2Insn *in, int group
     int nr = site_refs(in, ref), r, grouped = nr > 0;
     if (!grouped_exit) grouped = 0;
     for (r = 0; r < nr; r++)
-      if (ref[r].site < 0 || !recv_groupable(ref[r].recv) ||
+      if (ref[r].site < 0 || !(recv_groupable(ref[r].recv) || ref[r].slot) ||
           (e_facts_site_group(f, ref[r].site) < 0 &&
            !(e_facts_poly_on && nr == 1 && ref[r].recv >= 0 && e_facts_poly_op(in) &&
              e_facts_site_poly(f, ref[r].site))))
@@ -1299,7 +1309,7 @@ static int transfer(const Q2Func *fn, EFacts *f, int insn, FactSet *s,
        ran may have broken every fact. The continuing-miss mode of the speculative body is this one. */
     if (!grouped_exit) grouped = 0;
     for (r = 0; r < nr; r++)
-      if (ref[r].site < 0 || !recv_groupable(ref[r].recv) ||
+      if (ref[r].site < 0 || !(recv_groupable(ref[r].recv) || ref[r].slot) ||
           (e_facts_site_group(f, ref[r].site) < 0 &&
            !(e_facts_poly_on && nr == 1 && ref[r].recv >= 0 && e_facts_poly_op(in) &&
              e_facts_site_poly(f, ref[r].site))))

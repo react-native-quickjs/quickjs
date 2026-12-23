@@ -16713,17 +16713,24 @@ static void e_pp_block_define(FILE *f, int g, const char *recv) {
 
 /* A grouped field READ: tag and shape test (unless implied), the slot load at
    the group's offset; every failure exits before the instruction. */
+/* `slot_recv`: the text of a receiver that is a frame slot, or NULL for the value `rv`. */
 static int emit_group_read(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t,
-    Q2ValueId *cur, int g, int site, Q2ValueId dv, Q2ValueId rv, int dreg) {
-  char test[320], recv[32], cib[24];
+    Q2ValueId *cur, int g, int site, Q2ValueId dv, Q2ValueId rv, const char *slot_recv, int dreg) {
+  char test[480], recv[48], cib[24];
   int skip = g_e_facts->skip[e_insn_idx(fn, in)];
   /* Decide everything before writing a byte. */
   if (t->lb[dv] != E_LB_TAG && t->lb[dv] != E_LB_I32 &&
       t->lb[dv] != E_LB_F64 && t->lb[dv] != E_LB_BOOL)
     return 0;
-  snprintf(recv, sizeof(recv), "v%u", (unsigned)rv);
-  e_group_exit_stub(f, in, cur, rv);
+  if (slot_recv != NULL) {
+    snprintf(recv, sizeof(recv), "%s", slot_recv);
+    e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
+    e_sweep_guard(f, "vx", in->pc);
+  } else {
+    snprintf(recv, sizeof(recv), "v%u", (unsigned)rv);
+    e_group_exit_stub(f, in, cur, rv);
+  }
   if (!skip && (g_e_facts->claimskip[e_insn_idx(fn, in)] & 1)) skip = 2;
   e_group_test(test, sizeof(test), skip, g_e_facts->cellskip[e_insn_idx(fn, in)] & 1, recv, g, site, 0);
   fprintf(f, "    { JSValue _f;\n");
@@ -17375,14 +17382,14 @@ static int emit_typed_local_field(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur,
     int have_types, char hex[33], int fi, int b) {
   Q2ValueId dv;
-  int site, slot, dreg, is_arg = 0;
+  int site, slot, dreg, is_arg = 0, g;
 
   if (!have_types || t == NULL) return 0;
   if (g_e_fl) {
     int wr;
     if (g_e_inl || in->own != 0 || e_vargs_slot(fn) < 0 || e_this_slot(fn) < 0 || e_slot_of(in, &wr) != e_this_slot(fn)) return 0;
   }
-  if (in->ndef < 1 || in->narg < 3 || e_must_exit(fn, in)) return 0;
+  if (in->ndef < 1 || in->narg < 3) return 0;
   if (in->rop >= ROP_get_local_field_0 && in->rop <= ROP_get_local_field_3) {
     slot = in->rop - ROP_get_local_field_0;
     if (in->arg[2].kind != 's') return 0;
@@ -17406,6 +17413,10 @@ static int emit_typed_local_field(
   if (g_e_fl) {
     /* the receiver slot of a frameless body (e_this_slot); a miss leaves before the read */
     if (!e_fl_site_ok(fn, in, site)) return 0;
+    if ((g = e_exit_group(fn, in, site)) >= 0) {
+      e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+      return emit_group_read(f, fn, in, t, cur, g, site, dv, Q2_NO_VALUE, "this_obj", dreg);
+    }
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
     e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
     fprintf(f, "    { JSValue _f;\n      if (__builtin_expect(!Q2_FORCE_MISS && q2_own_read_hit(pic, holders, this_obj, %d, (int)q2_ns, &_f), 1)) {\n", site);
@@ -17415,6 +17426,13 @@ static int emit_typed_local_field(
     if (cur != NULL) cur[dreg] = dv;
     return 1;
   }
+  if ((g = e_exit_group(fn, in, site)) >= 0) {
+    char rs[32];
+    snprintf(rs, sizeof(rs), "%s(f)[%d]", is_arg ? "q2_arg_buf" : "q2_var_buf", slot);
+    e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
+    return emit_group_read(f, fn, in, t, cur, g, site, dv, Q2_NO_VALUE, rs, dreg);
+  }
+  if (e_must_exit(fn, in)) return 0;
   e_note_stub(g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
   fprintf(f, "    { JSValue _f;\n");
   fprintf(
@@ -17947,7 +17965,7 @@ static int emit_typed_field_read(
       /* Register the guard exits' pcs ONCE per body, like the other dx_ users. */
       e_note_stub(
           g_e_dx, g_e_dx_cur, g_e_dx_blk, &g_e_dx_n, in->next, cur, in);
-      return emit_group_read(f, fn, in, t, cur, g, site, dv, rv, dreg);
+      return emit_group_read(f, fn, in, t, cur, g, site, dv, rv, NULL, dreg);
     }
     if (e_poly_site_ok(fn, in, site)) {
       e_note_stub(
