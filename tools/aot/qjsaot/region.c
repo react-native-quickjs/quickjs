@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <sys/mman.h>
 
 #include "emit.h"
@@ -9025,6 +9026,88 @@ static RCtx *rg_ctx_new(void) {
 static void rg_ctx_free(RCtx *c) {
   if (c != NULL) munmap(c, sizeof(RCtx));
 }
+/* Skips a token of emitted C at p; *id and *n name it when it is an identifier. */
+static const char *rg_ctok(const char *p, const char **id, size_t *n) {
+  *id = NULL; *n = 0;
+  if ((*p >= '0' && *p <= '9') || (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
+    while (isalnum((unsigned char)*p) || *p == '.' || ((*p == '+' || *p == '-') && (p[-1] == 'p' || p[-1] == 'e'))) p++;
+    return p;
+  }
+  if (isalpha((unsigned char)*p) || *p == '_') {
+    *id = p;
+    while (isalnum((unsigned char)*p) || *p == '_') p++;
+    *n = (size_t)(p - *id);
+    return p;
+  }
+  return p + 1;
+}
+/* Whether the identifier is a region's local: r<instance>_<kind><number>, kind one of `kinds`. */
+static int rg_ctok_local(const char *id, size_t n, const char *kinds) {
+  size_t k = 1;
+  if (n < 5 || id[0] != 'r' || !isdigit((unsigned char)id[1])) return 0;
+  while (k < n && isdigit((unsigned char)id[k])) k++;
+  if (k + 2 >= n || id[k] != '_' || strchr(kinds, id[k + 1]) == NULL) return 0;
+  for (k += 2; k < n; k++) if (!isdigit((unsigned char)id[k])) return 0;
+  return 1;
+}
+static int rg_ctok_count(const char *buf, const char *id, size_t n) {
+  int c = 0;
+  const char *p = buf;
+  while ((p = memmem(p, strlen(p), id, n)) != NULL) {
+    if ((p == buf || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) && !(isalnum((unsigned char)p[n]) || p[n] == '_')) c++;
+    p += n;
+  }
+  return c;
+}
+/* Whether the code from p to the statement at `to` only computes numbers in the region's locals: no call, no exit, no load, no branch. A block boundary may lie in
+   between when the block is entered from the code before it alone. */
+static int rg_text_pure(const char *buf, const char *p, const char *to) {
+  static const char *const ok[] = { "double", "int32_t", "uint32_t", "void", "q2_toi32", "rggen_", "x_" };
+  while (p < to) {
+    const char *id;
+    size_t n, k;
+    if (p[0] == '/' && p[1] == '*') { p = strstr(p, "*/"); if (p == NULL) return 0; p += 2; continue; }
+    if (*p == '#' || *p == '[' || *p == '"' || *p == '?' || (*p == '-' && p[1] == '>')) return 0;
+    p = rg_ctok(p, &id, &n);
+    if (id == NULL) continue;
+    if (n == 4 && memcmp(id, "goto", 4) == 0) {
+      const char *l1, *l2;
+      size_t n1, n2;
+      while (*p == ' ') p++;
+      p = rg_ctok(p, &l1, &n1);
+      if (l1 == NULL || !rg_ctok_local(l1, n1, "B") || *p != ';') return 0;
+      for (p++; *p == ' ' || *p == '\n'; p++) {}
+      p = rg_ctok(p, &l2, &n2);
+      if (l2 == NULL || n1 != n2 || memcmp(l1, l2, n1) != 0 || *p != ':' || rg_ctok_count(buf, l1, n1) != 2) return 0;
+      continue;
+    }
+    if (rg_ctok_local(id, n, "vid")) continue;
+    for (k = 0; k < sizeof(ok) / sizeof(ok[0]); k++) if (strlen(ok[k]) == n && memcmp(ok[k], id, n) == 0) break;
+    if (k == sizeof(ok) / sizeof(ok[0])) return 0;
+  }
+  return 1;
+}
+/* A number stored to a captured variable that is stored again before anything can look at it: the first store goes. The later store lets the value go that the variable
+   held before both. The reads in between already take the stored number from its local (rg_cellm_find). */
+static void rg_dead_cells(char *buf) {
+  static const char head[] = "{ JSValue *vp_ = q2_vref_ptr(", num[] = "*vp_ = n_; Q2_FREEC(ctx, o_); }";
+  char *p = buf;
+  while (p != NULL && (p = strstr(p, head)) != NULL) {
+    char *cell = p + sizeof(head) - 1, *ce = strstr(cell, ", o_ = *vp_, n_ = "), *end, *q, *t;
+    int local = 0;
+    if (ce == NULL) return;
+    for (t = cell; t < ce; t++) if (*t == 'r' && isdigit((unsigned char)t[1])) local = 1;   /* the function object is in a local, which can change */
+    end = strchr(ce, '\n');
+    if (end == NULL) return;
+    while (*end == ' ' || *end == '\n') end++;
+    if (local || strncmp(end, num, sizeof(num) - 1) != 0) { p = ce; continue; }
+    end += sizeof(num) - 1;
+    q = strstr(end, head);
+    if (q != NULL && strncmp(q + sizeof(head) - 1, cell, (size_t)(ce - cell) + 8) == 0 && rg_text_pure(buf, end, q))
+      for (t = p; t < end; t++) if (*t != '\n') *t = ' ';
+    p = q;
+  }
+}
 static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi, char *why, size_t whyn, int loopinl) {
   RCtx *c;
   char (*rootcur)[40];
@@ -9879,6 +9962,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     for (i = 0; i < c->nin_total; i++) free(mk[i]);
     free(mk);
   }
+  if (getenv("QJS_AOT_REGION_NODEADCELL") == NULL) rg_dead_cells(buf);
   {
     /* the owned list's stack buffer: one entry per site that can hold a reference when the root has no loop (a recursion's every level pays for it),
        a few otherwise (the list moves to the heap when it fills) */
