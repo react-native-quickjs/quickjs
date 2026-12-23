@@ -240,6 +240,11 @@ static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
       return qjs_aot_pool_tag(I->g, (uint32_t)in->arg[2].val) == 1 ? RT_I32 : qjs_aot_pool_tag(I->g, (uint32_t)in->arg[2].val) != 0 ? RT_F64 : RT_ANY;
     }
     case ROP_move: case ROP_move_s: case ROP_move_xfer: return d == 0 && u0 >= 0 ? rg_tyof(I, u0) : RT_ANY;
+    case ROP_to_propkey: case ROP_to_propkey2: {
+      /* an int is its own property key; any other number becomes a string */
+      int t = d == 0 && u0 >= 0 ? rg_tyof(I, u0) : RT_ANY;
+      return t == RT_BOT || t == RT_I32 ? t : RT_ANY;
+    }
     case ROP_get_arg: case ROP_get_arg2: {
       /* an inlined callee's argument is the parent's value (its type) */
       int s0, pi, pv;
@@ -282,13 +287,25 @@ static int rg_ty_transfer(RCtx *c, RInst *I, const Q2Insn *in, int d) {
   return RT_ANY;
 }
 
+/* The receiver test of `to_propkey2`: null and undefined leave before the instruction, and the generic body raises the error. */
+static void rg_key_recv(FILE *o, const RInst *I, const Q2Insn *in, int u1, const char *xl) {
+  if (in->rop != ROP_to_propkey2 || rg_ty_num(I, u1)) return;
+  fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_NULL || JS_VALUE_GET_TAG(%sv%d) == JS_TAG_UNDEFINED, 0)) goto %s;\n", I->pfx, u1, I->pfx, u1, xl);
+}
+/* Whether nothing speaks against value v being an int key: the profile saw no other kind of value in it or in what it is a copy of. */
+static int rg_key_int(const Q2Func *fn, int v) {
+  int b = rg_base(fn, (Q2ValueId)v);
+  if (v < 0 || v >= fn->nvalues || b < 0 || b >= fn->nvalues) return 0;
+  return !(fn->values[v].has_prof && fn->values[v].ptypes != Q2_T_INT32) && !(fn->values[b].has_prof && fn->values[b].ptypes != Q2_T_INT32);
+}
+
 /* Whether def d of `in` can ever be typed (the producers above); the others are ANY from the start. */
 static int rg_ty_cand(const RInst *I, const Q2Insn *in, int d) {
   RArith ar;
   if (rg_ty_loaddefs(I, in) & (1 << d)) return 1;
   if (rg_is_call_op(in)) return d == 0 && in->ndef >= 1 && g_rgm_c != NULL && !getenv("QJS_AOT_REGION_NOF64CALL") && rg_arms_ok(g_rgm_c, I->id, (int)in->def[0]);
   switch (in->rop) {
-    case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const: case ROP_move: case ROP_move_s: case ROP_move_xfer: return d == 0;
+    case ROP_load_i8: case ROP_load_i8_s: case ROP_load_i32: case ROP_load_const: case ROP_move: case ROP_move_s: case ROP_move_xfer: case ROP_to_propkey: case ROP_to_propkey2: return d == 0;
     case ROP_get_arg: case ROP_get_arg2: return I->id != 0;
     case ROP_inc_branch_lt: case ROP_inc_branch_lt_s: return d == 0;
     default: break;
@@ -919,6 +936,16 @@ static int rg_ty_op(RCtx *c, RInst *I, const Q2Insn *in, int dv, int dv2, int u0
         ROpd k;
         rg_kopnd(qjs_aot_pool_tag(I->g, (uint32_t)in->arg[2].val), (int32_t)pn, pn, &k);
         fprintf(o, "        %s = %s;\n", dn, k.s);
+      }
+      return 1;
+    }
+    case ROP_to_propkey: case ROP_to_propkey2: {
+      ROpd a;
+      if (!dn[0] || u0 < 0 || rg_tyof(I, dv) != RT_I32 || rg_tyof(I, u0) != RT_I32) return 0;
+      rg_opnd(I, u0, &a);
+      if (c->emit) {
+        rg_key_recv(o, I, in, u1, xl);
+        rg_emit_conv(o, "        ", RT_I32, dn, &a);
       }
       return 1;
     }

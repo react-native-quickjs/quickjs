@@ -19,6 +19,17 @@
           }
           break;
         }
+        case ROP_to_propkey: case ROP_to_propkey2: {
+          /* the key of `a[i] op= v`: an int is the key itself, anything else leaves before the instruction */
+          if (rg_cold(I, in) && (dv < 0 || u0 < 0 || !rg_key_int(fn, u0))) { if (c->emit) fprintf(o, "        goto %s; /* a property key: never executed in the profile */\n", xl); break; }
+          if (rg_knobgen("QJS_AOT_REGION_NOPROPKEY") || dv < 0 || u0 < 0 || (in->rop == ROP_to_propkey2 && u1 < 0) || !rg_key_int(fn, u0))
+            return rg_fail(c, "pc %d: a property key that is not known to be an int is not in the region subset", in->pc);
+          if (c->emit) {
+            rg_key_recv(o, I, in, u1, xl);
+            fprintf(o, "        if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) != JS_TAG_INT, 0)) goto %s;\n        %sv%d = %sv%d;\n", I->pfx, u0, xl, I->pfx, dv, I->pfx, u0);
+          }
+          break;
+        }
         case ROP_local_uninit: case ROP_local_check: case ROP_local_check_init: {
           /* the temporal dead zone of a frame slot (a captured `let`/`const`, the `this` of a derived constructor): the marker store of the root's own frame, and the two tag
              tests, whose failing side leaves for the generic body, which throws the ReferenceError. An inlined callee has no frame of its own here. */

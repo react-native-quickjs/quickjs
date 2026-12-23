@@ -1830,7 +1830,7 @@ static int rg_shape_stable(int rop) {
     case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
     case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_mod: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_eq: case ROP_neq:
     case ROP_strict_eq: case ROP_strict_neq: case ROP_not: case ROP_inc: case ROP_dec: case ROP_neg: case ROP_unary: case ROP_binary_cpool: case ROP_shl: case ROP_shr: case ROP_sar:
-    case ROP_to_numeric: case ROP_load_const:
+    case ROP_to_numeric: case ROP_load_const: case ROP_to_propkey: case ROP_to_propkey2:
       return 1;
     default: return 0;
   }
@@ -2265,7 +2265,7 @@ static int rg_shape_neutral_(int rop) {
 static int rg_gen_neutral(int rop) {
   if (rg_shape_neutral_(rop)) return 1;
   switch (rop) {
-    case ROP_move_s: case ROP_load_i8_s: case ROP_get_var_ref:
+    case ROP_move_s: case ROP_load_i8_s: case ROP_get_var_ref: case ROP_to_propkey: case ROP_to_propkey2:
     case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_neg: case ROP_inc: case ROP_dec: case ROP_not:
     case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_strict_eq: case ROP_strict_neq:
       return 1;
@@ -7960,6 +7960,10 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
       break;
     case ROP_get_length:
       if (kind != 1 || pos != 0) return sr_no(__LINE__, 0);
+      break;
+    case ROP_to_propkey2:
+      /* the receiver's tag is tested, nothing keeps it */
+      if (pos != 1) return sr_no(__LINE__, 0);
       break;
     case ROP_get_field_chain: case ROP_get_field_chain_own: {
       /* `this.elms.length`: the field that holds the Array, then its length */
