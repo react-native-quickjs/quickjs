@@ -145,6 +145,12 @@ if(RNQJS_APP_VM STREQUAL "register")
     message(STATUS "react-native-quickjs: the engine is compiled with ${RNQJS_CLANG}")
   endif()
   target_compile_definitions(rnqjs_engine PUBLIC QJS_REGVM=1)
+  # One 64-bit word per value. It changes quickjs.h, so everything that
+  # includes it takes the definition, and the AOT generator is built with it
+  # too (scripts/aot/build.js).
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(rnqjs_engine PUBLIC QJS_NAN_BOXING64=1)
+  endif()
 endif()
 # The debugger interface is compiled in as on Android and iOS; it costs nothing
 # until a debugger attaches.
@@ -235,6 +241,9 @@ set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS
   ${RNQJS_APP_DEFINES})
 if(RNQJS_APP_VM STREQUAL "register")
   set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS QJS_REGVM=1)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS QJS_NAN_BOXING64=1)
+  endif()
 endif()
 if(RNQJS_APP_AOT STREQUAL "profile")
   set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_SOURCES

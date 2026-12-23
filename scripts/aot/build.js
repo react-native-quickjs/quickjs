@@ -27,7 +27,7 @@ const ENGINE_SOURCES = ['quickjs.c', 'libregexp.c', 'libunicode.c', 'dtoa.c'];
 // for an AOT build (desktop/CMakeLists.txt): the generator computes the
 // engine's layout hash from its own build, and a unit whose hash differs from
 // the engine's is refused at init.
-const GENERATOR_DEFINES = ['_GNU_SOURCE', 'JS_ENABLE_DEBUGGER=0', 'QJS_REGVM=1', 'QJS_AOT_GEN=1'];
+const GENERATOR_DEFINES = ['_GNU_SOURCE', 'JS_ENABLE_DEBUGGER=0', 'QJS_REGVM=1', 'QJS_NAN_BOXING64=1', 'QJS_AOT_GEN=1'];
 
 function hashFiles(hash, files) {
   for (const file of files) {

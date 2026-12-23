@@ -94,17 +94,16 @@ endif()
 
 # One 64-bit word per value (`QJS_NAN_BOXING64=1`) instead of a 16-byte struct.
 # It changes quickjs.h, so the definition is public. On by default in a 64-bit
-# register-VM build. Generated AOT code and the AOT profiler work on 16-byte
-# values, so with either of them it is off.
+# register-VM build. An AOT unit works only in an engine with the values its
+# generator was built with: the profiling engine, the generator and the engine
+# that links the unit all take the same setting (a unit of the other one is
+# refused when it is bound).
 set(_qjs_nb64 OFF)
-if(QJS_REGVM AND NOT QJS_AOT AND NOT QJS_AOT_PROFILE AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+if(QJS_REGVM AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   set(_qjs_nb64 ON)
 endif()
 option(QJS_NAN_BOXING64 "Hold a JavaScript value in one 64-bit word" ${_qjs_nb64})
 if(QJS_NAN_BOXING64)
-  if(QJS_AOT OR QJS_AOT_PROFILE)
-    message(FATAL_ERROR "QJS_NAN_BOXING64=ON cannot be combined with QJS_AOT=ON or QJS_AOT_PROFILE=ON")
-  endif()
   target_compile_definitions(quickjs PUBLIC QJS_NAN_BOXING64=1)
 endif()
 
