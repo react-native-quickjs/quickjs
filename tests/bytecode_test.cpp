@@ -1105,6 +1105,114 @@ TEST(Bytecode, StrippedBytecodeIsSmallerAndStillRuns) {
       runtime->global().getProperty(*runtime, "total").getNumber(), 1225.0);
 }
 
+/// A program with most of what a function can have, long enough to be packed.
+static std::string packedTestSource() {
+  std::string source = R"JS(
+var out = [];
+function Point(x, y) { this.x = x; this.y = y; }
+Point.prototype.add = function (o) { return new Point(this.x + o.x, this.y + o.y); };
+class Shape { #n = 1; static made = 0; constructor(n) { this.#n = n; Shape.made++; } get n() { return this.#n; } }
+class Named extends Shape { constructor(n, name = 'none') { super(n); this.name = name; } text() { return `${this.name}:${this.n}`; } }
+function* count(n) { try { for (let i = 0; i < n; i++) yield i * 1.5; } finally { out.push('closed'); } }
+function pick(v) { switch (v) { case 1: return 'one'; case 'b': return "caf\u00e9"; case 300: return '\u4f60\u597d'; default: return -70000; } }
+function outer(a, b) { let c = a * b; const f = d => { c += d; return () => c + a; }; return f(3)() + f(4)(); }
+function rest(a, ...more) { arguments[0] = 9; return more.length + a + arguments.length; }
+function many() { return [1, 2.5, 1e300, -1, 12345678901234567890n, null, undefined, /a+b/gi.source, { k: { z: [] }, 'long key': 1 }]; }
+function where() { return new Error('here').stack.split('\n')[0].replace(/^.*[(@/]/, ''); }
+)JS";
+  for (int i = 0; i < 40; i++) {
+    const std::string n = std::to_string(i);
+    source += "function step" + n + "(list, state) { var total = " + n +
+              "; for (var i = 0; i < list.length; i++) { if (list[i] % 3 === " +
+              std::to_string(i % 3) + ") total += list[i] * state.weight" + n +
+              "; else total -= i; } state.weight" + n +
+              " = total; return total > 100 ? 'high' + total : total; }\n";
+    source += "out.push(step" + n + "([1, 2, 3, 4, 5, " + n + "], { weight" + n +
+              ": " + n + " }));\n";
+  }
+  source += R"JS(
+out.push(new Point(1, 2).add(new Point(3, 4)).y, new Named(5, 'n').text(), Shape.made);
+for (const v of count(9)) { if (v > 4) break; out.push(v); }
+out.push(pick(1), pick('b'), pick(300), pick(), outer(2, 3), rest(1, 2, 3), where());
+globalThis.packedResult = out.join() + many().map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join();
+)JS";
+  return source;
+}
+
+/// packedResult after loading the payload with `flags`, or what was thrown.
+static std::string runPacked(const std::vector<uint8_t> &bytes, int flags) {
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = JS_NewContext(rt);
+  JSValue function = JS_ReadObject(
+      ctx, bytes.data() + qjs::kBytecodeHeaderSize,
+      bytes.size() - qjs::kBytecodeHeaderSize, JS_READ_OBJ_BYTECODE | flags);
+  JSValue result =
+      JS_IsException(function) ? function : JS_EvalFunction(ctx, function);
+  JSValue value;
+  if (JS_IsException(result)) {
+    value = JS_GetException(ctx);
+  } else {
+    JS_FreeValue(ctx, result);
+    JSValue global = JS_GetGlobalObject(ctx);
+    value = JS_GetPropertyStr(ctx, global, "packedResult");
+    JS_FreeValue(ctx, global);
+  }
+  const char *text = JS_ToCString(ctx, value);
+  std::string string = text ? text : "";
+  JS_FreeCString(ctx, text);
+  JS_FreeValue(ctx, value);
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+  return string;
+}
+
+TEST(Bytecode, PackedBytecodeRunsAsThePlainForm) {
+  const std::string source = packedTestSource();
+  const std::string stem = tempStem();
+  auto plain = compileToBytecode(source, "--strip-source --no-pack", stem);
+  auto packed = compileToBytecode(source, "--strip-source", stem);
+  ASSERT_GT(packed.size(), qjs::kBytecodeHeaderSize);
+#if QJS_TEST_REGVM
+  EXPECT_LT(packed.size() * 2, plain.size());
+#else
+  EXPECT_EQ(packed, plain);
+#endif
+
+  const std::string expected = runPacked(plain, 0);
+  EXPECT_NE(expected.find("caf\xc3\xa9"), std::string::npos) << expected;
+  EXPECT_EQ(runPacked(packed, 0), expected);
+  EXPECT_EQ(runPacked(packed, JS_READ_OBJ_LAZY), expected);
+  EXPECT_EQ(
+      runPacked(packed, JS_READ_OBJ_LAZY | JS_READ_OBJ_BORROW), expected);
+}
+
+TEST(Bytecode, DamagedPackedBytecodeIsReadSafely) {
+  // The checksum is off, so the reader itself has to refuse what does not
+  // decode. A damaged file may still decode to something: it is not run.
+  auto bytes = compileToBytecode(
+      packedTestSource(), "--no-checksum --strip-source");
+  ASSERT_GT(bytes.size(), qjs::kBytecodeHeaderSize + 5);
+  const size_t first = qjs::kBytecodeHeaderSize + 5;
+  int refused = 0;
+  JSRuntime *rt = JS_NewRuntime();
+  JSContext *ctx = JS_NewContext(rt);
+  for (size_t at = first; at < bytes.size(); at += 3) {
+    std::vector<uint8_t> damaged = bytes;
+    damaged[at] ^= static_cast<uint8_t>(1u << (at % 8));
+    JSValue function = JS_ReadObject(
+        ctx, damaged.data() + qjs::kBytecodeHeaderSize,
+        damaged.size() - qjs::kBytecodeHeaderSize, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(function)) {
+      refused++;
+      JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+    JS_FreeValue(ctx, function);
+  }
+  JS_FreeContext(ctx);
+  JS_FreeRuntime(rt);
+  EXPECT_GT(refused, 0);
+}
+
 TEST(Bytecode, StrippedAndUnstrippedLoadInTheSameRuntime) {
   // A stripped blob and an unstripped one are the same BC_VERSION, so one
   // runtime must accept both, in either order.

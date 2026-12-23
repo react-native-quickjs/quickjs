@@ -19,7 +19,7 @@
  * because bytecode is only loadable by the exact engine build that produced
  * it.
  *
- *   usage: qjsc [--no-checksum] [--strip-source] [--fast-compile] [--aot-input] <input.js> <output.bc>
+ *   usage: qjsc [--no-checksum] [--strip-source] [--no-pack] [--fast-compile] [--aot-input] <input.js> <output.bc>
  *
  * `--strip-source` drops the embedded source text of every function: 3.30 MB
  * -> 1.16 MB on a 990 KB production Metro bundle, and the same saving in
@@ -28,6 +28,10 @@
  * distinguishable from a real native function. Line and column numbers are
  * written under a separate flag and are unaffected, so error.stack is
  * byte-identical either way.
+ *
+ * With the register VM such a file is written packed: about a third of the plain
+ * form's size, and as fast to load; a program of a few lines stays plain, as
+ * that is smaller. `--no-pack` always writes the plain form.
  *
  * `--fast-compile` lowers with the register VM's fast compile mode, the code
  * eval() and runtime source loads get. It exists to measure that mode and to
@@ -109,6 +113,7 @@ static void nsbc_clear_checksum(uint8_t *payload, size_t len) {
 int main(int argc, char **argv) {
   bool keep_checksum = true;
   bool strip_source = false;
+  bool pack = true;
   int compile_flag = JS_EVAL_FLAG_OPTIMIZE;
   int extra_flags = 0;
   int argi = 1;
@@ -117,6 +122,8 @@ int main(int argc, char **argv) {
       keep_checksum = false;
     } else if (strcmp(argv[argi], "--strip-source") == 0) {
       strip_source = true;
+    } else if (strcmp(argv[argi], "--no-pack") == 0) {
+      pack = false;
     } else if (strcmp(argv[argi], "--fast-compile") == 0) {
       compile_flag = JS_EVAL_FLAG_FAST_COMPILE;
     } else if (strcmp(argv[argi], "--aot-input") == 0) {
@@ -130,7 +137,7 @@ int main(int argc, char **argv) {
   if (argc - argi != 2) {
     fprintf(
         stderr,
-        "usage: %s [--no-checksum] [--strip-source] [--fast-compile] <input.js> <output.bc>\n",
+        "usage: %s [--no-checksum] [--strip-source] [--no-pack] [--fast-compile] <input.js> <output.bc>\n",
         argv[0]);
     return 2;
   }
@@ -185,6 +192,28 @@ int main(int argc, char **argv) {
 
   size_t payload_len = 0;
   uint8_t *payload = JS_WriteObject(ctx, &payload_len, compiled, write_flags);
+  if (payload && strip_source && pack) {
+    /* The packed form carries its code tables: a very small program is smaller
+     * without. */
+    size_t packed_len = 0;
+    uint8_t *packed =
+        JS_WriteObject(ctx, &packed_len, compiled, write_flags | JS_WRITE_OBJ_PACK);
+    if (packed && packed_len < payload_len) {
+      js_free(ctx, payload);
+      payload = packed;
+      payload_len = packed_len;
+    } else if (packed) {
+      js_free(ctx, packed);
+    } else {
+      JSValue exception = JS_GetException(ctx);
+      const char *message = JS_ToCString(ctx, exception);
+      fprintf(stderr, "%s is written unpacked: %s\n", in_path, message ? message : "(unknown)");
+      if (message) {
+        JS_FreeCString(ctx, message);
+      }
+      JS_FreeValue(ctx, exception);
+    }
+  }
   JS_FreeValue(ctx, compiled);
   if (!payload) {
     fprintf(stderr, "JS_WriteObject failed for %s\n", in_path);
