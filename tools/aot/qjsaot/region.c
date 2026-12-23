@@ -136,7 +136,7 @@ typedef struct RGlob { char g[40], f[40]; int obj; } RGlob;   /* obj: the value 
 
 /* A construct (`new F(args)` of a global F) in the region: the object is owned by the region (`rn_K`) until it returns or leaves. */
 #define RG_MAXC 256
-typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell, somepath; unsigned fiset, fibad, fidbl, firef; } RCons;   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
+typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int npath; const JSAotGenFunc *tg; int nn; char names[32][40]; int site, direct, fwd; unsigned seen; int esc; int stack, sk_pair, knock, ss, late, nmat, mat[4][5]; unsigned pre; int nrbs; char rbs[8][40]; int chi, par, nkvis, kvis[48][2]; char cfield[40]; int nst, stover; short st[64][4]; unsigned fref; int vok, vstore, nvthis, virt; unsigned vcov; short vthis[32][2]; unsigned char vcls[32], vty[32]; int nls, ls[4][4]; int accum, acn, acv[16], accroom, matacc[4], rslot, varcell, somepath; unsigned fiset, fibad, fidbl, firef; int alen, lone; } RCons;   /* alen: the constant length of a `new Array(n)`, 0 when it is not one; lone: a stack array of its own, not in the field of a stack object */   /* fiset: the fields the fields initializer defines; fibad: those it sets to a value that is not a number; fidbl: to a double; firef: to a counted value */   /* stack: lives in the region's C frame (kind 0 object, kind 1 array); sk_pair: the cons index of its array / its object, else -1; chi: the cons index + 1 of the stack object its field `cfield` holds (a container), par: the cons index + 1 of the container (a child);
    kvis: the container's aliases (instance, value) the analysis followed, for the reads of `cfield` that would hand out the child */
 
 /* TRUST: a class of the region (AOT-REDESIGN.md, the class table): the allocation site, its constructor's global, and its fields in add order. At the region's first
@@ -145,6 +145,7 @@ typedef struct RCons { int inst, pc, kind; char gname[48]; char path[4][40]; int
    the receiver's shape with these, field reads and writes are at the slots of the list; nothing is learned at run time. */
 #define RG_MAXCL 24
 #define RG_MAXSTK 40
+#define RG_LONE_MAX 16   /* the longest `new Array(n)` made in the frame */
 static const Q2Func *g_matdef_fn[16];   /* the results of the moves that make a heap object of a stack object (an origin the region made, for the owned list's compaction) */
 static int g_matdef_v[16], g_nmatdef;
 /* nsh > 1: a class whose instances gain fields late (QJS_AOT_REGION_MSHAPE=1, opt-in): `ms` is its table of up to QJS_AOT_MAXSHAPES profile-observed shapes (fast.h QjsAotClassShapes); shape 0
@@ -3140,6 +3141,15 @@ static int rg_pop(RCtx *c, int ii, const Q2Insn *call, char (*rootcur)[40], cons
   return 1;
 }
 
+/* The value of an instruction that loads a constant int from 1 to max, else 0. */
+static int rg_small_const(const Q2Func *fn, int v, int max) {
+  const Q2Insn *d;
+  v = rg_base(fn, v);
+  if (v < 0 || v >= fn->nvalues || fn->values[v].insn < 0) return 0;
+  d = &fn->insns[fn->values[v].insn];
+  if ((d->rop != ROP_load_i8 && d->rop != ROP_load_i8_s && d->rop != ROP_load_i32) || d->narg < 2 || d->arg[1].val < 1 || d->arg[1].val > max) return 0;
+  return (int)d->arg[1].val;
+}
 /* The C statement that moves the stack object of construct kq to the heap (its heap object lands in sks_m[ss]) and parks the heap objects in the owned list: with the stack child its
    field holds when that is alive (qjs_aot_stack_migrate_child), else alone. A failure leaves with the exception. */
 static void rg_mig_stmt(const RCtx *c, int kq, char *buf, size_t cap) {
@@ -3155,6 +3165,7 @@ static void rg_mig_stmt(const RCtx *c, int kq, char *buf, size_t cap) {
 /* The text that releases the stack object of construct k0 and its Array (a no-op when neither is alive). */
 static void rg_sk_release_text(RCtx *c, int k0, RStr *out) {
   int k1 = c->cons[k0].sk_pair;
+  if (c->cons[k0].lone) { rs_add(out, "if (sk_%d) { qjs_aot_stack_release(ctx, JS_UNDEFINED, SKV_%d); sk_%d = 0; } ", k0, k0, k0); return; }
   if (k1 >= 0) rs_add(out, "if (sk_%d || sk_%d) { qjs_aot_stack_release(ctx, sk_%d ? SKV_%d : JS_UNDEFINED, sk_%d ? SKV_%d : JS_UNDEFINED); sk_%d = 0; sk_%d = 0; } ", k0, k1, k0, k0, k1, k1, k0, k1);
   else if (c->cons[k0].fref == 0 && getenv("QJS_AOT_REGION_MASKCHECK") == NULL && getenv("QJS_AOT_REGION_NOINLREL") == NULL) rs_add(out, "if (sk_%d) { rg_skrel0(ctx, SKV_%d); sk_%d = 0; } ", k0, k0, k0);
   else if (c->cons[k0].fref != ~0u && (c->cons[k0].fref >> 8) == 0 && getenv("QJS_AOT_REGION_MASKCHECK") == NULL && getenv("QJS_AOT_REGION_NOINLREL") == NULL) rs_add(out, "if (sk_%d) { rg_skrelm(ctx, SKV_%d, %uu); sk_%d = 0; } ", k0, k0, c->cons[k0].fref, k0);
@@ -6043,6 +6054,17 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             if (in->win_n > 1 || (in->win_n == 1 && getenv("QJS_AOT_REGION_NOARRLEN") != NULL)) return rg_fail(c, "pc %d: new Array(args)", in->pc);
             K->kind = 1;
             if (in->win_n == 1) {
+              if (!c->emit) K->alen = rg_small_const(fn, (int)in->win_val[0], RG_LONE_MAX);
+              if (c->emit && K->stack && K->lone) {
+                /* the array never leaves the region and holds numbers only: it is made in the region's frame, with room for its length */
+                RStr rl_ = {0};
+                rg_sk_release_text(c, ki, &rl_);
+                fprintf(o, "        %s{ JSValue t_ = qjs_aot_stack_array_init(ctx, skb_%d, sizeof skb_%d, %d);\n          if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED, 0)) goto %s;\n"
+                           "          *q2_slotp(t_, 0) = JS_MKVAL(JS_TAG_INT, %d); sk_%d = 1; rn_%d = t_; %sv%d = t_; }\n",
+                        rl_.p ? rl_.p : "", ki, ki, K->alen, xl, K->alen, ki, ki, I->pfx, dv);
+                free(rl_.p);
+                break;
+              }
               /* `new Array(n)`: an array of that length, or of that one element; a length the constructor refuses, or no memory, leaves and the generic body throws */
               if (c->emit) fprintf(o, "        { JSValue t_ = q2_new_array_n(ctx, %sv%d); if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_OBJECT, 0)) goto %s; %s; rn_%d = t_; %sv%d = t_; }\n",
                                    I->pfx, (int)in->win_val[0], xl, rel_, ki, I->pfx, dv);
@@ -7810,6 +7832,8 @@ static int sr_redef_carries(const Q2Func *q, int ii, int rr, int v) {
   for (d = 0; d < B->nlive_in; d++) if (B->in_reg[d] == reg) return (int)B->in_val[d] == v;
   return -1;
 }
+/* Whether the walk follows a stack array of its own (K->lone): its stores are recorded, and every one must be of a number. */
+static int sr_lone(const RSR *s) { return s->K != NULL && s->K->kind == 1; }
 static int sr_obj(RSR *s, int n, int v, int kind) {
   RCtx *c = s->c;
   RInst *A = c->in[n];
@@ -7953,6 +7977,11 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
     case ROP_get_element:
       if (kind != 1 || pos != 0) return sr_no(__LINE__, 0);
       break;
+    case ROP_put_element: case ROP_put_element_xfer:
+      /* a store into a stack array of its own: the value is recorded, its type is checked when the types are decided */
+      if (kind != 1 || pos != 0 || !sr_lone(s) || in->nuse < 3 || (int)in->use[2] == v || s->nst >= 64) return sr_no(__LINE__, 0);
+      s->st[s->nst][0] = (short)n; s->st[s->nst][1] = (short)in->use[2]; s->st[s->nst][2] = 0; s->st[s->nst][3] = (short)k; s->nst++;
+      break;
     case ROP_put_local_s0:
       /* a forwarding constructor's copy of `this` into its variable slot 0: the slot is read back only by the wrapper's own method read, and an exit
          writes the slot through SKFIX (the migrated heap object) */
@@ -8004,6 +8033,7 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
             (in->rop == ROP_call ? rg_cold(A, in) : callee >= 0 && callee < A->q.nvalues && A->mname != NULL && A->mname[callee][0] == 0 && rg_cold(A, in))) break;
         if (A->fresh && A->cons > 0 && rg_field_init_call(A, in)) break;   /* the constructor's call of its fields initializer: elided, the object is built in its final shape */
         if (kind != 1 || pos != 1 || callee < 0 || callee >= A->q.nvalues || A->mname == NULL) return sr_no(__LINE__, 0);
+        if (sr_lone(s)) return sr_no(__LINE__, 0);   /* its pushes are not recorded */
         if (strcmp(A->mname[callee], "push") != 0 && strcmp(A->mname[callee], "pop") != 0) return sr_no(__LINE__, 0);
         break;
       }
@@ -8401,6 +8431,52 @@ static int sr_live_past_call(RCtx *c, const int (*ls)[4], int nls, int n, int ki
   }
   return 0;
 }
+/* The arrays of a small constant length (`new Array(4)`) that only this region reads and writes: each becomes a stack array of its own when nothing takes it out of the region and it is
+   not alive when its site runs again. Its stores are listed for rg_lone_types, which gives it back to the heap when one is not of a number. */
+static void rg_lone_decide(RCtx *c) {
+  int ki;
+  if (!rg_trust_on() || getenv("QJS_AOT_REGION_NOLONEARR") != NULL) return;
+  for (ki = 0; ki < c->ncons; ki++) {
+    RCons *K = &c->cons[ki];
+    RSR s;
+    RInst *I;
+    int di, dv, ok, nskal0 = c->nskal;
+    if (K->kind != 1 || K->alen <= 0 || K->stack || c->nstack >= RG_MAXSTK || K->inst < 0 || K->inst >= c->nin_total || (I = c->in[K->inst]) == NULL) continue;
+    di = rg_insn_at(&I->q, K->pc);
+    if (di < 0 || I->q.insns[di].ndef < 1) continue;
+    dv = (int)I->q.insns[di].def[0];
+    memset(&s, 0, sizeof(s));
+    s.c = c;
+    s.budget = 400;
+    s.cinst = K->inst;
+    s.cpc = K->pc;
+    s.K = K;
+    g_sr_line = 0;
+    ok = sr_obj(&s, K->inst, dv, 1);
+    if (ok && (I->ploop || I->curloop || rg_val_in_loop(&I->q, dv)) && rg_carried_up(c, K->inst, dv)) { ok = 0; g_sr_line = -1; }
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "stackobj: root %.8s cons %d (inst %d pc %d) new Array(%d): %s (region.c:%d)\n", c->hex, ki, K->inst, K->pc, K->alen, ok ? "in the frame" : "heap", g_sr_line);
+    if (!ok) { c->nskal = nskal0; continue; }
+    K->stack = K->lone = 1;
+    K->nst = s.nst;
+    memcpy(K->st, s.st, sizeof(K->st));
+    c->nstack++;
+  }
+}
+/* After the types are decided: a stack array of its own with a store that is not of a number is the heap's after all (its frame slot stays unused). */
+static void rg_lone_types(RCtx *c) {
+  int ki, q;
+  for (ki = 0; ki < c->ncons; ki++) {
+    RCons *K = &c->cons[ki];
+    if (!K->lone) continue;
+    for (q = 0; q < K->nst; q++) {
+      int ty = rg_tyof(c->in[K->st[q][0]], K->st[q][1]);
+      if (ty != RT_I32 && ty != RT_F64) break;
+    }
+    if (q == K->nst) continue;
+    if (getenv("QJS_AOT_REGION_WHY")) fprintf(stderr, "stackobj: root %.8s cons %d holds a value that is not known to be a number: heap\n", c->hex, ki);
+    K->stack = K->lone = 0;
+  }
+}
 /* The constructs that become stack objects: cons records of kind 0 (direct, complete) and the Array they hold. */
 static void rg_sr_decide(RCtx *c) {
   int ki, pass2, ndefer = 0;
@@ -8617,13 +8693,14 @@ static void rg_sr_decide(RCtx *c) {
       }
     }
   }
+  rg_lone_decide(c);
   {
     /* the stack slots: one per stack object and per Array of a pair; every block has the same size (the region's frame holds them as one array) */
     int need = 0;
     c->nss = 0;
     for (ki = 0; ki < c->ncons; ki++) {
       RCons *K = &c->cons[ki];
-      int b = K->kind == 1 ? 640 : (int)(8 + 48 + (rg_stack_room(K) > 0 ? (int)rg_stack_room(K) : (K->nn > 0 ? K->nn : 1)) * Q2_RS);
+      int b = K->lone ? 176 + (K->alen > 4 ? K->alen : 4) * Q2_RS : K->kind == 1 ? 640 : (int)(8 + 48 + (rg_stack_room(K) > 0 ? (int)rg_stack_room(K) : (K->nn > 0 ? K->nn : 1)) * Q2_RS);
       if (!K->stack) continue;
       K->ss = c->nss++;
       if (b > need) need = b;
@@ -9038,6 +9115,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     c->nin = 1;
     rg_sr_decide(c);
     rg_ty_decide(c);
+    rg_lone_types(c);
     rg_sk_fref(c);
     rg_virt_decide(c);
     if (getenv("QJS_AOT_REGION_NOVIRTTY") == NULL) {
@@ -9257,7 +9335,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     for (g1 = 0; g1 < c->nss; g1++) {
       int pr = -2, q;
       for (q = 0; q < c->ncons; q++)
-        if (c->cons[q].stack && c->cons[q].ss == g1) pr = c->cons[q].kind == 1 ? -2 : c->cons[q].par > 0 ? -3 : c->cons[q].sk_pair >= 0 ? c->cons[c->cons[q].sk_pair].ss : -1;
+        if (c->cons[q].stack && c->cons[q].ss == g1) pr = c->cons[q].lone ? -4 : c->cons[q].kind == 1 ? -2 : c->cons[q].par > 0 ? -3 : c->cons[q].sk_pair >= 0 ? c->cons[c->cons[q].sk_pair].ss : -1;
       fprintf(o, "%s%d", g1 ? ", " : "", pr);
     }
     fprintf(o, "};\n");
@@ -9316,6 +9394,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     fprintf(o, "#define RG_SKV(i_) JS_MKPTR(JS_TAG_OBJECT, (void *)((uint8_t *)(b + (size_t)(i_) * %d) + 8))\n", w);
     fprintf(o, "static __attribute__((noinline, cold)) int rg_skm_%s(JSContext *ctx, uint64_t *b, int *on, JSValue *h) {\n  JSValue ha_ = JS_UNDEFINED; int i;\n  h[%d] = JS_NULL;   /* heap objects may be parked in h: the release looks */\n  for (i = 0; i < %d; i++) {\n    int a = rg_skp_%s[i], ch = rg_skc_%s[i];\n"
                "    if (a == -2 || !(on[i] || (a >= 0 && on[a]))) continue;\n"
+               "    if (a == -4) { if (!qjs_aot_stack_migrate(ctx, JS_UNDEFINED, RG_SKV(i), &ha_, &h[i])) return 0; on[i] = 0; continue; }   /* an array of its own */\n"
                "    if (a == -3 && on[rg_skq_%s[i]]) continue;   /* a child moves with its container */\n"
                "    if (ch >= 0 && on[ch]) { if (!qjs_aot_stack_migrate_child(ctx, on[i] ? RG_SKV(i) : JS_UNDEFINED, RG_SKV(ch), &h[i], &h[ch])) return 0; on[i] = 0; on[ch] = 0; continue; }\n"
                "    if (!qjs_aot_stack_migrate(ctx, on[i] ? RG_SKV(i) : JS_UNDEFINED, a >= 0 && on[a] ? RG_SKV(a) : JS_UNDEFINED, &h[i], a >= 0 ? &h[a] : &ha_)) return 0;\n"
@@ -9325,6 +9404,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     for (g1 = 0; g1 < c->nss; g1++) {
       int q, kq = -1;
       for (q = 0; q < c->ncons; q++) if (c->cons[q].stack && c->cons[q].ss == g1) kq = q;
+      if (kq >= 0 && c->cons[kq].lone) fprintf(o, "  if (on[%d]) { qjs_aot_stack_release(ctx, JS_UNDEFINED, RG_SKV(%d)); on[%d] = 0; }\n", g1, g1, g1);
       if (kq >= 0 && c->cons[kq].kind != 1) {
         const RCons *Kq = &c->cons[kq];
         if (Kq->sk_pair >= 0) {
