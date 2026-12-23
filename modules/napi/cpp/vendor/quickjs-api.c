@@ -3272,7 +3272,7 @@ napi_status jsr_is_float(napi_env env, napi_value value, bool *result) {
 
     RETURN_STATUS_IF_FALSE(JS_IsNumber(jsValue), napi_number_expected)
 
-    *result = JS_VALUE_GET_TAG(jsValue) == JS_TAG_FLOAT64;
+    *result = JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(jsValue));
 
     return napi_clear_last_error(env);
 }

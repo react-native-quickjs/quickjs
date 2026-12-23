@@ -374,7 +374,7 @@ class QuickJSRuntime : public jsi::Runtime {
    */
   __attribute__((always_inline)) jsi::Value borrowValue(JSValue value) {
     // Primitives carry no reference, so they are already borrow-shaped.
-    switch (JS_VALUE_GET_TAG(value)) {
+    switch (JS_VALUE_GET_NORM_TAG(value)) {
       case JS_TAG_UNDEFINED:
         return jsi::Value::undefined();
       case JS_TAG_NULL:
