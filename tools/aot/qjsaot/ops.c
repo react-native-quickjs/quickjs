@@ -30,6 +30,9 @@
 #include "ir.h"
 #include "analysis.h"
 
+/* How a result whose guard fails goes to the frame: as a borrowed value, or (Q2_SET_OWNED) as the owned result of a call, whose reference is
+   given back once the frame holds it. */
+static const char *g_e_hit_set = "AOT_SET_B";
 /* Inline mode: the frameless body of a small leaf, emitted as
    `static inline int ei_HEX(...)` for a compiled caller to run in place. It is the
    frameless emission with three changes: every exit is `return 0` (nothing has
@@ -9656,6 +9659,15 @@ static void e_ctor_av(FILE *f, const Q2Func *fn, const ETypes *t, const Q2ValueI
   snprintf(av, avn, "av_%d_%d", in->pc, fx);
 }
 
+/* emit_hit_result for a result `_o` the body owns: when its guard fails, `set` hands it to the frame. */
+static int emit_hit_owned(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId dv, int dreg, const char *set) {
+  int ok;
+  g_e_hit_set = set;
+  ok = emit_hit_result(f, fn, in, t, dv, dreg, "_o");
+  g_e_hit_set = "AOT_SET_B";
+  return ok;
+}
+
 /* The owned result of a nested call, put where the rest of the body reads it. */
 /* Whether the instruction after `in` is the `return` of the register `in` defines: the owned result
    of a call or construct that goes straight back out. It then needs no register to be adopted into and
@@ -9696,7 +9708,7 @@ static int e_emit_nested_result(
         ind, resslot, ind, resslot, ind, (unsigned)dv, ind, dreg * Q2_RS);
   } else if (t->lb[dv] == E_LB_TAG || t->lb[dv] == E_LB_BOT || e_def_dead(in, dv)) {
     fprintf(f, "%sif (_r == 1 && JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n", ind);
-  } else if (!emit_hit_result(f, fn, in, t, dv, dreg, "_o")) {
+  } else if (!emit_hit_owned(f, fn, in, t, dv, dreg, "Q2_SET_OWNED_IF")) {
     fprintf(stderr, "qjsaot: nested call at pc %d: no guard for its def\n", in->pc);
     e_fatal("internal inconsistency (see the message above)", NULL);
   }
@@ -10300,7 +10312,7 @@ static int emit_inl_nested_call(
           resslot, resslot, (unsigned)dv, dreg * Q2_RS);
     } else if (t->lb[dv] == E_LB_TAG || t->lb[dv] == E_LB_BOT) {
       fprintf(f, "        if (JS_VALUE_HAS_REF_COUNT(_o)) JS_FreeValue(ctx, _o);\n");
-    } else if (!emit_hit_result(f, fn, in, t, dv, dreg, "_o")) {
+    } else if (!emit_hit_owned(f, fn, in, t, dv, dreg, "Q2_SET_OWNED")) {
       fprintf(stderr, "qjsaot: nested call at pc %d: no guard for its def\n", in->pc);
       e_fatal("internal inconsistency (see the message above)", NULL);
     }
@@ -15721,8 +15733,8 @@ static int emit_hit_result(
     fprintf(
         f,
         "        if (__builtin_expect(!%s(%s, i%u), 0)) "
-        "{ AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
-        e_i32_guard(t, dv), raw, (unsigned)dv, dreg * Q2_RS, raw, in->next);
+        "{ %s(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
+        e_i32_guard(t, dv), raw, (unsigned)dv, g_e_hit_set, dreg * Q2_RS, raw, in->next);
   else if (t->lb[dv] == E_LB_F64)
     fprintf(
         f,
@@ -15730,15 +15742,15 @@ static int emit_hit_result(
         "(double)JS_VALUE_GET_INT(%s);\n"
         "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) d%u = "
         "JS_VALUE_GET_FLOAT64(%s);\n"
-        "        else { AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
-        raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, dreg * Q2_RS, raw, in->next);
+        "        else { %s(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
+        raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, g_e_hit_set, dreg * Q2_RS, raw, in->next);
   else if (t->lb[dv] == E_LB_BOOL)
     fprintf(
         f,
         "        if (__builtin_expect(JS_VALUE_GET_TAG(%s) != JS_TAG_BOOL, 0)) "
-        "{ AOT_SET_B(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n"
+        "{ %s(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n"
         "        b%u = JS_VALUE_GET_BOOL(%s);\n",
-        raw, dreg * Q2_RS, raw, in->next, (unsigned)dv, raw);
+        raw, g_e_hit_set, dreg * Q2_RS, raw, in->next, (unsigned)dv, raw);
   else
     return 0;
   return 1;

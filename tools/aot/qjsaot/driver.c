@@ -6177,6 +6177,13 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  return (qjs_aot_load_this)(ctx, f, out);\n"
         "}\n"
         "#define qjs_aot_load_this(ctx, f, out) q2_load_this(ctx, f, out)\n"
+        /* An owned value goes to a frame slot no collection looks at: its reference is given back with collections held, and the exit that
+           follows puts it in a frame they do look at. */
+        "#define Q2_SET_OWNED(ctx_, fr_, off_, v_) do { JSValue so_ = (v_); \\\n"
+        "    if (JS_VALUE_HAS_REF_COUNT(so_)) { uint8_t *rt_h = *(uint8_t **)((uint8_t *)(ctx_) + QJS_AOT_OFF_CTX_RT); \\\n"
+        "      rt_h[QJS_AOT_OFF_RT_GC_HOLD]++; qjs_aot_set_reg_p(ctx_, fr_, off_, so_); rt_h[QJS_AOT_OFF_RT_GC_HOLD]--; } \\\n"
+        "    else AOT_SET_B(ctx_, fr_, off_, so_); } while (0)\n"
+        "#define Q2_SET_OWNED_IF(ctx_, fr_, off_, v_) do { if (_r == 1) Q2_SET_OWNED(ctx_, fr_, off_, v_); else AOT_SET_B(ctx_, fr_, off_, v_); } while (0)\n"
         /* The caller's position at a native call, for a backtrace: the callee's frame
            carries no return address. */
         "#define E_CAP(f, pc) (*(const uint8_t **)((uint8_t *)(f) + QJS_AOT_OFF_REGRUN_CAP_IP) = ecb + (pc))\n"
