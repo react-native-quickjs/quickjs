@@ -252,7 +252,7 @@ typedef struct RCtx {
      holds the matched shape of a value, valid while dsx_ep is the epoch it was made in (an op that may add or delete a field, and every block start, moves the epoch on) */
   struct RDsh { int k, nn; char names[QJS_AOT_SITE_MAXF][40]; char dg[33]; uint8_t acc[QJS_AOT_SITE_MAXF]; /* the fields some access reads or writes by name */ } dsh[48]; int ndsh;
   unsigned dsx_ep; struct { int inst, base; unsigned ep; int var, blk; } dsx[96]; int ndsx; int ndx; int npbl;
-  unsigned strintr;   /* the string builtins read in place (1 charCodeAt, 2 charAt): bound at init */
+  unsigned strintr;   /* the string builtins read in place (a bit for each of rg_str_intrs): bound at init */
   /* the run-time memo of region-stable receivers: rggen_ moves at every op that may change a shape or run code the region cannot see; a receiver's matched
      dispatch shape (rgdt_, by class), a field of the root's `this` the region never stores (rgmf_) and a method arm (rgpg_) are reused while it has not moved
      and the object is the one they were made for */
@@ -7103,8 +7103,8 @@ static void rg_emit_init(RCtx *c) {
     }
   }
   /* the string builtins read in place: own data properties of String.prototype, the engine's, with the facts on the chain from a string */
-  for (q = 0; q < 2; q++) {
-    const char *sn_ = q == 0 ? "charCodeAt" : "charAt", *si_ = q == 0 ? "QJS_AOT_INTR_STR_CHARCODEAT" : "QJS_AOT_INTR_STR_CHARAT";
+  for (q = 0; q < 3; q++) {
+    const char *sn_ = rg_str_intrs[q][0], *si_ = rg_str_intrs[q][1];
     if (!(c->strintr & (1u << q))) continue;
     fprintf(o, "  { JSValue s_ = JS_NewString(ctx, \"a\"), pr_ = JS_IsException(s_) ? JS_UNDEFINED : rg_gpt(ctx, s_); fv = JS_UNDEFINED;\n");
     fprintf(o, "    int ok_ = JS_IsObject(pr_) && rg_dat_%s(ctx, pr_, \"%s\", &fv) && q2_is_intr(fv, %s, 0) && rg_fx_%s(ctx, s_, \"%s\", fv);\n", h, sn_, si_, h, sn_);

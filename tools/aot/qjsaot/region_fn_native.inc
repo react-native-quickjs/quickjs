@@ -80,12 +80,17 @@ static void rg_nat_atom(FILE *o, int id, const char *name) {
   fprintf(o, "); nrt_%d = JS_GetRuntime(ctx); }\n", id);
 }
 
+/* The string builtins a region reads in place, by their bit in `strintr`. */
+static const char *const rg_str_intrs[3][2] = {
+    {"charCodeAt", "QJS_AOT_INTR_STR_CHARCODEAT"}, {"charAt", "QJS_AOT_INTR_STR_CHARAT"}, {"codePointAt", "QJS_AOT_INTR_STR_CODEPOINTAT"}};
+
 /* `recv.name(args)` with no resolved target. exit_pc is the pc of the method read (an exit before the call resumes there). */
 static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc) {
   RInst *I = c->in[ii];
   FILE *o = c->o;
-  int recv_val = (int)call->use[1], k, ki, held_, at = (int)(call - I->q.insns), rd, reg;
-  const char *fast = strcmp(method, "charCodeAt") == 0 ? "QJS_AOT_INTR_STR_CHARCODEAT" : strcmp(method, "charAt") == 0 ? "QJS_AOT_INTR_STR_CHARAT" : NULL;
+  int recv_val = (int)call->use[1], k, ki, held_, at = (int)(call - I->q.insns), rd, reg, si;
+  const char *fast = NULL;
+  for (si = 0; si < 3; si++) if (strcmp(method, rg_str_intrs[si][0]) == 0) { fast = rg_str_intrs[si][1]; break; }
   if (rg_nat_off()) return rg_fail(c, "pc %d: .%s has no resolved targets (a native or unknown call the profile executed)", call->pc, method);
   if (!rg_trust_on()) return rg_fail(c, "pc %d: .%s has no resolved targets (a native call needs TRUST)", call->pc, method);
   if (call->ndef < 1 || (int32_t)call->def[0] < 0 || (int32_t)call->def[0] >= I->q.nvalues || I->q.values[call->def[0]].reg < 0) return rg_fail(c, "pc %d: the call's result has no register", call->pc);
@@ -97,9 +102,9 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
   for (k = rd + 1; k < at; k++)
     if (rg_nat_between(c, I, k)) return rg_fail(c, "pc %d: .%s: code that can run sits between the method read and the call (pc %d)", call->pc, method, I->q.insns[k].pc);
   if (fast != NULL && call->win_n == 1 && rg_prof_on() && getenv("QJS_AOT_REGION_NOSTRINTR") == NULL) {
-    /* `s.charCodeAt(i)` / `s.charAt(i)`: the engine's builtin, bound once at init (String.prototype's own property, with the facts of the chain from a string),
+    /* `s.charCodeAt(i)` / `s.charAt(i)` / `s.codePointAt(i)`: the engine's builtin, bound once at init (String.prototype's own property, with the facts of the chain from a string),
        read in place from a flat string; any other receiver or index leaves before anything ran. No code runs, nothing is owned */
-    c->strintr |= strcmp(method, "charCodeAt") == 0 ? 1u : 2u;
+    c->strintr |= 1u << si;
     rg_noeff_add(c, I->id, call->pc);
     if (c->emit) {
       char xr_[32], rv_[48];
