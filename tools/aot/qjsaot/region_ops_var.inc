@@ -167,6 +167,22 @@
                          "              vc_co_ = q2_fh_hold(ctx, JS_MKPTR(JS_TAG_OBJECT, co_), &vc_co_);\n"
                          "            }\n"
                          "          } }\n", I->pfx, dv, slot_, xl, I->pfx, dv);
+            } else if (rg_fc_fixed(I, is_root) && I->g != NULL && slot_ < I->g->closure_count && I->g->closure_const != NULL && I->g->closure_const[slot_] &&
+                       getenv("QJS_AOT_REGION_NOCONSTCELL") == NULL) {
+              /* a const binding of a function object the init holds: the cell is that function's for good and is initialised once, so the object the first read found
+                 (held from then on) is what every later read finds */
+              fprintf(o, "        { static JSObject *vc_;\n"
+                         "          if (__builtin_expect(vc_ != NULL, 1)) {\n"
+                         "            %sv%d = JS_MKPTR(JS_TAG_OBJECT, vc_);\n"
+                         "          } else {\n"
+                         "            JSValue t_ = q2_vref_get(", I->pfx, dv);
+              rg_cellfn(o, I, is_root);
+              fprintf(o, ", %d);\n"
+                         "            if (__builtin_expect(JS_VALUE_GET_TAG(t_) == JS_TAG_UNINITIALIZED || rgon_ >= RG_OWNCAP, 0)) goto %s;\n"
+                         "            %sv%d = t_;\n"
+                         "            rg_own_dup(ctx, &rgo_, &rgon_, &rgoc_, t_);\n"
+                         "            if (JS_VALUE_GET_TAG(t_) == JS_TAG_OBJECT) vc_ = q2_fh_hold(ctx, t_, &vc_);\n"
+                         "          } }\n", slot_, xl, I->pfx, dv);
             } else if (rg_fc_fixed(I, is_root)) {
               fprintf(o, "        { static JSObject *vc_; static void *vr_;\n"
                          "          JSObject *co_ = ");
