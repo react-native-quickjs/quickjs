@@ -283,6 +283,7 @@ typedef struct RCtx {
      result values, and the stub that continues the builtin in the engine from the element being run (the loop's state is in function-scope locals, cbk_/cbl_/cbr_) */
   int cbany; struct RCb { int inst, ci, pc, special, reduce, cpool, recv, dst, stub, poison, hasinit; int meth; uint64_t hoist, hput; } cb[8]; int ncb;
   uint32_t cbmeth;   /* the builtin methods the init must find as the engine's (bit per RCbMeth) */
+  int swpi, swpa;   /* the instance and the instruction (index + 1) of the second store of the exchange being emitted */
   int cellm[8][3], ncellm;   /* instance, slot, value: rg_cellm_find */
 } RCtx;
 static void rg_vb_mat(RStr *out, const RInst *I, const struct RVB *vb, const char *hex);
@@ -4662,6 +4663,53 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
 #include "region_fn_bit.inc"
 #include "region_fn_native.inc"
 #include "region_fn_var.inc"
+/* Two element stores in a row that may exchange two elements, `t = a[i]; a[i] = a[j]; a[j] = t`: the index of the store after `at` when both go to one array (one value, or the same field of
+   one object read again), nothing between them has an effect, and the second one's operands exist at the first; else -1. */
+static int rg_swap_pair(const RInst *I, int at) {
+  const Q2Func *fn = &I->q;
+  const Q2Insn *p1 = &fn->insns[at], *p2 = NULL;
+  const Q2Block *T = NULL;
+  int b, k, hop, d, at2 = -1, bt[64], nbt = 0;
+  if (p1->nuse < 3 || getenv("QJS_AOT_REGION_NOSWAP") != NULL) return -1;
+  for (b = 0; b < fn->nblocks && T == NULL; b++) if (at >= fn->blocks[b].first_insn && at < fn->blocks[b].first_insn + fn->blocks[b].ninsns) T = &fn->blocks[b];
+  if (T == NULL) return -1;
+  k = at + 1;
+  for (hop = 0; hop < 4 && p2 == NULL; hop++) {
+    for (; k < T->first_insn + T->ninsns; k++) {
+      const Q2Insn *x = &fn->insns[k];
+      if (x->rop == ROP_put_element || x->rop == ROP_put_element_xfer) { p2 = x; at2 = k; break; }
+      if (rg_nat_effect(x) || nbt == 64) return -1;
+      bt[nbt++] = k;
+    }
+    if (p2 != NULL) break;
+    if (T->nsucc != 1 || T->succ_block[0] < 0 || T->succ_block[0] >= fn->nblocks) return -1;
+    T = &fn->blocks[T->succ_block[0]];
+    if (T->npreds != 1 || T->nparams != 0) return -1;
+    k = T->first_insn;
+  }
+  if (p2 == NULL || p2->nuse < 3) return -1;
+  for (d = 0; d < 3; d++) if ((int32_t)p1->use[d] < 0 || (int32_t)p2->use[d] < 0) return -1;
+  if (rg_tyof(I, (int)p1->use[2]) != RT_ANY || rg_tyof(I, (int)p2->use[2]) != RT_ANY) return -1;   /* numbers hold no reference */
+  for (k = 0; k < nbt; k++) {
+    const Q2Insn *x = &fn->insns[bt[k]];
+    for (d = 0; d < x->ndef; d++) if (x->def[d] == p2->use[1] || x->def[d] == p2->use[2]) return -1;
+    for (d = 0; d < x->nredef; d++) if (x->redef_val[d] == p2->use[1] || x->redef_val[d] == p2->use[2]) return -1;
+  }
+  if (rg_base(fn, p1->use[0]) == rg_base(fn, p2->use[0])) return at2;
+  {
+    /* `this.a[i] = ...; this.a[j] = ...`: a field read twice around a store into an array element is one value */
+    const Q2Insn *r1 = NULL, *r2 = NULL;
+    char n1[64], n2[64];
+    int b1 = rg_base(fn, p1->use[0]), b2 = rg_base(fn, p2->use[0]), at1 = -1;
+    for (k = at - 1; k >= 0 && k > at - 40; k--) if (fn->insns[k].ndef >= 1 && (int)fn->insns[k].def[0] == b1) { r1 = &fn->insns[k]; at1 = k; break; }
+    for (k = 0; k < nbt; k++) if (fn->insns[bt[k]].ndef >= 1 && (int)fn->insns[bt[k]].def[0] == b2) r2 = &fn->insns[bt[k]];
+    if (r1 == NULL || r2 == NULL || r1->rop != r2->rop || !(r1->rop == ROP_get_field || r1->rop == ROP_get_field_own || r1->rop == ROP_get_this_field)) return -1;
+    for (k = at1 + 1; k < at; k++) if (rg_nat_effect(&fn->insns[k])) return -1;
+    if (!rg_atom(r1, n1, sizeof(n1)) || !rg_atom(r2, n2, sizeof(n2)) || strcmp(n1, n2) != 0) return -1;
+    if (r1->rop != ROP_get_this_field && (r1->nuse < 1 || r2->nuse < 1 || rg_base(fn, r1->use[0]) != rg_base(fn, r2->use[0]))) return -1;
+  }
+  return at2;
+}
 /* Whether the read of `name` at `in` is an accessor read: the bundle resolves it to functions, and the profile did not see a data slot there. */
 static int rg_getter_site(const RInst *I, const Q2Insn *in, const char *name) {
   const JSAotGenFunc *tg[2];
@@ -5634,7 +5682,16 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (!c->emit && rg_borrow_live(c, ii, in)) rg_note_park(c, ii);
           if (c->emit) {
             char vs_[96];
+            int sw_, at_ = (int)(in - fn->insns), sw2_ = c->swpa == at_ + 1 && c->swpi == ii;
             rg_store_val(I, u2, vs_, sizeof(vs_));   /* a typed element is boxed as the interpreter would store it */
+            c->swpa = 0;
+            sw_ = sw2_ ? -1 : rg_swap_pair(I, at_);
+            if (sw_ >= 0) {
+              const Q2Insn *n_ = &fn->insns[sw_];
+              c->swpa = sw_ + 1; c->swpi = ii;
+              fprintf(o, "        rgsw_ = rg_swap_elem(%sv%d, %sv%d, %s, %sv%d, %sv%d);   /* with the store at pc %d */\n", I->pfx, u0, I->pfx, u1, vs_, I->pfx, (int)n_->use[1], I->pfx, (int)n_->use[2], n_->pc);
+            }
+            if (sw_ >= 0 || sw2_) fprintf(o, "        if (!rgsw_)\n");
             fprintf(o, "        { JSValue old_ = JS_UNDEFINED; if (__builtin_expect(!rg_put_elem(ctx, %sv%d, %sv%d, %s, &old_, &rgag_), 0)) goto %s;\n",
                     I->pfx, u0, I->pfx, u1, vs_, xl);
             if (rg_borrow_live(c, ii, in)) rg_store_release(c, ii, in);
@@ -9312,6 +9369,17 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "  if (strict && (ta == JS_TAG_SYMBOL) != (tb == JS_TAG_SYMBOL)) { *out = 0; return 1; }\n");
   fprintf(o, "  return 0;\n}\n#endif\n");
   fprintf(o, "#ifndef RG_PUTEL_T\n#define RG_PUTEL_T 2\n/* a[i] = v on a plain fast array (*gen counts the stores that appended, which move the storage and the count): 1 when stored (*old is the replaced counted value, or undefined), 0 when nothing was done */\n");
+  /* a[k1] = v1; a[k2] = v2 when the two elements hold exactly v2 and v1: the elements change places, and no reference is taken or dropped. 0: nothing was done */
+  fprintf(o, "static inline __attribute__((always_inline)) int rg_swap_elem(JSValue arr, JSValue k1, JSValue v1, JSValue k2, JSValue v2)\n{\n"
+             "  const unsigned char *p; uint32_t n; JSValue *t;\n"
+             "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k1) != JS_TAG_INT || JS_VALUE_GET_TAG(k2) != JS_TAG_INT) return 0;\n"
+             "  p = (const unsigned char *)JS_VALUE_GET_PTR(arr);\n"
+             "  if (*(const uint16_t *)(p + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != QJS_AOT_CLASS_ARRAY || !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_ODD(p)) return 0;\n"
+             "  n = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n"
+             "  if ((uint32_t)JS_VALUE_GET_INT(k1) >= n || (uint32_t)JS_VALUE_GET_INT(k2) >= n) return 0;\n"
+             "  t = *(JSValue *const *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES);\n"
+             "  if (!Q2_SAMEV(t[JS_VALUE_GET_INT(k1)], v2) || !Q2_SAMEV(t[JS_VALUE_GET_INT(k2)], v1)) return 0;\n"
+             "  t[JS_VALUE_GET_INT(k1)] = v1; t[JS_VALUE_GET_INT(k2)] = v2;\n  return 1;\n}\n");
   fprintf(o, "static inline __attribute__((always_inline)) int rg_put_elem(JSContext *ctx, JSValue arr, JSValue k, JSValue v, JSValue *old, uint32_t *gen)\n{\n");
   fprintf(o, "  unsigned char *p; uint32_t i, count; JSValue *slot, *lenp;\n");
   fprintf(o, "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(k) != JS_TAG_INT) return 0;\n");
@@ -9828,7 +9896,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       if (c->t3maxv > 0) fprintf(f, "    JSValue rg_xv_[%d]; (void)rg_xv_;\n", c->t3maxv);
       if (c->t3maxc > 0) fprintf(f, "    JSObject *rg_xc_[%d]; (void)rg_xc_;\n", c->t3maxc);
       if (c->max_ifr > 0) fprintf(f, "    JSAotFlRec rg_ifr_[%d]; (void)rg_ifr_;\n", c->max_ifr);
-      fprintf(f, "    uint32_t rgag_ = 1; (void)rgag_;\n");
+      fprintf(f, "    uint32_t rgag_ = 1; (void)rgag_; int rgsw_ = 0; (void)rgsw_;\n");
       fprintf(f, "    uint32_t rggen_ = 1; (void)rggen_;\n");
       for (k_ = 0; k_ < c->nrcls; k_++) fprintf(f, "    int rgdt_%d = -1; uint32_t rgdtg_%d = 0; const void *rgdto_%d = NULL; (void)rgdt_%d; (void)rgdtg_%d; (void)rgdto_%d;\n", k_, k_, k_, k_, k_, k_);
       for (k_ = 0; k_ < c->nrfm; k_++) fprintf(f, "    JSValue rgmf_%d = JS_UNDEFINED; uint32_t rgmfg_%d = 0; const void *rgmfo_%d = NULL; (void)rgmf_%d; (void)rgmfg_%d; (void)rgmfo_%d;\n", k_, k_, k_, k_, k_, k_);
