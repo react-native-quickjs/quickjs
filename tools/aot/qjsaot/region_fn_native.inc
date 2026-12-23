@@ -192,6 +192,8 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
 }
 
 /* `recv.name` read out of line by the engine: an accessor (a getter runs code the region cannot see) or a property no class position proves. The result is owned by the site's slot. */
+int qjs_aot_bundle_getter_atom(uint32_t atom);
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
 static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int u0, int dv) {
   RInst *I = c->in[ii];
   FILE *o = c->o;
@@ -217,7 +219,21 @@ static int rg_native_get(RCtx *c, int ii, const Q2Insn *in, const char *nm, int 
     /* a data property of a plain receiver (own, or on a plain prototype chain) reads through the site's shape cache: no code runs, so the live values
        need no reference and no engine call is made; anything else takes the engine read */
     fprintf(o, "        { static Q2NC nc_%d[Q2_NC_N]; JSValue r_;\n", in->pc);
-    fprintf(o, "        if (__builtin_expect(q2_nc_read(%s, nat_%d, nc_%d, &r_), 1)) q2_dup_p(r_);\n        else {\n", rv, in->pc, in->pc);
+    {
+      /* a getter of the program that returns a field of its receiver is read as that field: no code runs, so the live values need no reference. Where the profile's cache never held a
+         shape the getter is tried first, elsewhere after the plain read */
+      int ga_, gs_ = -1, get_, first_;
+      char gr_[160];
+      for (ga_ = 0; ga_ < in->narg && in->arg[ga_].kind != 'a'; ga_++) {}
+      for (int k_ = 0; k_ < in->narg; k_++) if (in->arg[k_].kind == 's') { gs_ = (int)in->arg[k_].val; break; }
+      get_ = ga_ < in->narg && in->own == 0 && qjs_aot_bundle_getter_atom((uint32_t)in->arg[ga_].val) && getenv("QJS_AOT_NOGETTERFAST") == NULL;
+      first_ = get_ && gs_ >= 0 && I->g != NULL && qjs_aot_prof_site_absent(I->g->digest, gs_, in->pc);
+      snprintf(gr_, sizeof(gr_), "q2_getter_read(ctx, %s, nat_%d, ({ static Q2GetterC g_; &g_; }), &r_)", rv, in->pc);
+      if (first_) fprintf(o, "        if (__builtin_expect(%s, 1)) q2_dup_p(r_);\n        else ", gr_);
+      fprintf(o, "        if (__builtin_expect(q2_nc_read(%s, nat_%d, nc_%d, &r_), 1)) q2_dup_p(r_);\n", rv, in->pc, in->pc);
+      if (get_ && !first_) fprintf(o, "        else if (%s) q2_dup_p(r_);\n", gr_);
+    }
+    fprintf(o, "        else {\n");
     rg_ool_live(c, ii, in, 0, o);
     rg_emit_cap(c, ii, in->pc, o);
     fprintf(o, "          r_ = JS_GetProperty(ctx, %s, nat_%d);\n", rv, in->pc);
