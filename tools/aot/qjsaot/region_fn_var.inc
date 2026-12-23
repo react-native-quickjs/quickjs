@@ -121,6 +121,7 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
     case ROP_sub: a->kind = 1; a->sub = REG_BIN_SUB; return 1;
     case ROP_mul: a->kind = 1; a->sub = REG_BIN_MUL; return 1;
     case ROP_div: a->kind = 1; a->sub = REG_BIN_DIV; return 1;
+    case ROP_pow: a->kind = 1; a->sub = REG_BIN_POW; return 1;
     case ROP_mul_add: case ROP_mul_sub: case ROP_add_mul: case ROP_sub_mul: a->kind = 4; return in->nuse >= 3;
     case ROP_add_imm_s: case ROP_add_imm_self_s: a->kind = 2; a->sub = REG_BIN_ADD; return rg_imm_of(in, &a->k);
     case ROP_sub_imm_s: case ROP_sub_imm_self_s: a->kind = 2; a->sub = REG_BIN_SUB; return rg_imm_of(in, &a->k);
@@ -139,9 +140,9 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
         a->kind = (a->k & 31) != 0 ? 7 : 8;
         return 1;
       }
-      if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL && sub != REG_BIN_DIV) return 0;
+      if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL && sub != REG_BIN_DIV && sub != REG_BIN_POW) return 0;
       a->kind = 2; a->sub = sub;
-      if (sub == REG_BIN_MUL || sub == REG_BIN_DIV) { a->k = (int32_t)in->arg[3].val; return 1; }
+      if (sub == REG_BIN_MUL || sub == REG_BIN_DIV || sub == REG_BIN_POW) { a->k = (int32_t)in->arg[3].val; return 1; }
       return rg_imm_of(in, &a->k);
     case ROP_binary_cpool: {
       double pn = 0;
@@ -149,7 +150,7 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
       if (in->narg < 5) return 0;
       sub = (int)in->arg[1].val & 0x3f;
       pidx = (uint32_t)in->arg[4].val;
-      if (!(sub == REG_BIN_ADD || sub == REG_BIN_SUB || sub == REG_BIN_MUL || sub == REG_BIN_DIV || sub == REG_BIN_SHR || rg_sub_bits(sub))) return 0;
+      if (!(sub == REG_BIN_ADD || sub == REG_BIN_SUB || sub == REG_BIN_MUL || sub == REG_BIN_DIV || sub == REG_BIN_POW || sub == REG_BIN_SHR || rg_sub_bits(sub))) return 0;
       if (in->arg[3].val != REG_CONST_CPOOL || !qjs_aot_pool_num(I->g, pidx, &pn)) return 0;
       if (rg_sub_bits(sub) || (sub == REG_BIN_SHR && (rg_const_i32(pn) & 31) != 0)) { a->kind = 7; a->sub = sub; a->k = rg_const_i32(pn); return qjs_aot_pool_tag(I->g, pidx) != 0; }   /* `x & 0xffffffff`: the constant's int32 is the second operand */
       if (sub == REG_BIN_SHR) { a->kind = 8; a->sub = sub; return qjs_aot_pool_tag(I->g, pidx) != 0; }
@@ -181,7 +182,7 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
 static int rg_ty_bin(int sub, int ta, int tb, int int_only) {
   if (ta == RT_ANY || tb == RT_ANY) return RT_ANY;
   if (ta == RT_BOT || tb == RT_BOT) return RT_BOT;
-  if (sub == REG_BIN_DIV) return RT_F64;
+  if (sub == REG_BIN_DIV || sub == REG_BIN_POW) return RT_F64;
   if (ta == RT_I32 && tb == RT_I32) return int_only ? RT_I32 : RT_F64;
   return RT_F64;
 }
@@ -853,6 +854,7 @@ static void rg_emit_bin(FILE *o, int sub, int rty, const char *dst, const ROpd *
       fprintf(o, "        { int32_t r_; if (__builtin_expect(__builtin_%s_overflow(%s, %s, &r_), 0)) goto %s; %s = r_; }\n", sub == REG_BIN_ADD ? "add" : "sub", a->s, b->s, xl, dst);
     return;
   }
+  if (sub == REG_BIN_POW) { fprintf(o, "        %s = q2_pow(%s, %s);\n", dst, rg_dx(a, xs, sizeof(xs)), rg_dx(b, ys, sizeof(ys))); return; }
   fprintf(o, "        %s = %s %s %s;\n", dst, rg_dx(a, xs, sizeof(xs)), opc, rg_dx(b, ys, sizeof(ys)));
 }
 /* dst (an int32) = a <bitwise sub> b: each operand is ToInt32 of its number (an int32 as it is, a double through q2_toi32); shifts take the count mod 32 and wrap */

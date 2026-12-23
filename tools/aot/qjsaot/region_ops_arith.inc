@@ -24,12 +24,11 @@
              anything else a double that is not normalised. Any other operand leaves */
           if (dv < 0 || u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: arithmetic", in->pc);
           if (c->emit) {
-            fprintf(o, "        { double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT;\n", I->pfx, u0, I->pfx, u1);
-            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
-            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
-            fprintf(o, "          d_ = (!__builtin_isfinite(y_) && __builtin_fabs(x_) == 1.0) ? __builtin_nan(\"\") : __builtin_pow(x_, y_);\n");
-            fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", I->pfx, dv);
-            fprintf(o, "          else %sv%d = __JS_NewFloat64(d_); }\n", I->pfx, dv);
+            char a_[24], b_[24], d_[24];
+            snprintf(a_, sizeof(a_), "%sv%d", I->pfx, u0); snprintf(b_, sizeof(b_), "%sv%d", I->pfx, u1); snprintf(d_, sizeof(d_), "%sv%d", I->pfx, dv);
+            fprintf(o, "        {\n");
+            rg_arith(o, REG_BIN_POW, d_, a_, b_, xl);
+            fprintf(o, "        }\n");
           }
           break;
         }
@@ -101,14 +100,14 @@
             }
             break;
           }
-          if (in->narg >= 4 && in->arg[1].kind == 'b' && (int)in->arg[1].val == REG_BIN_DIV && dv >= 0 && u0 >= 0) {
-            /* a quotient by an int immediate: as the binary op with an int constant */
+          if (in->narg >= 4 && in->arg[1].kind == 'b' && ((int)in->arg[1].val == REG_BIN_DIV || (int)in->arg[1].val == REG_BIN_POW) && dv >= 0 && u0 >= 0) {
+            /* a quotient by an int immediate, or a power of one: as the binary op with an int constant */
             if (c->emit) {
               char a_[24], d_[24];
               snprintf(a_, sizeof(a_), "%sv%d", I->pfx, u0);
               snprintf(d_, sizeof(d_), "%sv%d", I->pfx, dv);
               fprintf(o, "        { JSValue kc_ = JS_MKVAL(JS_TAG_INT, %d);\n", (int)(int32_t)in->arg[3].val);
-              rg_arith(o, REG_BIN_DIV, d_, a_, "kc_", xl);
+              rg_arith(o, (int)in->arg[1].val, d_, a_, "kc_", xl);
               fprintf(o, "        }\n");
             }
             break;

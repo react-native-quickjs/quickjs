@@ -174,16 +174,7 @@
             snprintf(an, sizeof(an), "%sv%d", I->pfx, u0);
             snprintf(dn, sizeof(dn), "%sv%d", I->pfx, dv);
             fprintf(o, "        { JSValue kc_ = %s;\n", cs);
-            if (sub == REG_BIN_POW) {
-              /* `a ** constant`, as ROP_pow: the IEEE pow except that a non-finite exponent of +-1 is NaN; two ints give an int when the result is one */
-              fprintf(o, "          double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(kc_) == JS_TAG_INT;\n", an);
-              fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", an, an, an, xl);
-              fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(kc_); else if (Q2_ISF64(kc_)) y_ = JS_VALUE_GET_FLOAT64(kc_); else goto %s;\n", xl);
-              fprintf(o, "          d_ = (!__builtin_isfinite(y_) && __builtin_fabs(x_) == 1.0) ? __builtin_nan(\"\") : __builtin_pow(x_, y_);\n");
-              fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %s = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", dn);
-              fprintf(o, "          else %s = __JS_NewFloat64(d_);\n", dn);
-            } else
-              rg_arith(o, sub, dn, an, "kc_", xl);
+            rg_arith(o, sub, dn, an, "kc_", xl);
             fprintf(o, "        }\n");
           }
           break;

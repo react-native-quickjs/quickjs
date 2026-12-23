@@ -1831,7 +1831,7 @@ static int rg_shape_stable(int rop) {
     case ROP_get_local_s0: case ROP_get_local_s1: case ROP_get_local_s2: case ROP_get_local_s3:
     case ROP_put_local_s0: case ROP_put_local_s1: case ROP_put_local_s2: case ROP_put_local_s3:
     case ROP_put_local_xfer_s0: case ROP_put_local_xfer_s1: case ROP_put_local_xfer_s2: case ROP_put_local_xfer_s3:
-    case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_mod: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_eq: case ROP_neq:
+    case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_mod: case ROP_pow: case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_eq: case ROP_neq:
     case ROP_strict_eq: case ROP_strict_neq: case ROP_not: case ROP_inc: case ROP_dec: case ROP_neg: case ROP_unary: case ROP_binary_cpool: case ROP_shl: case ROP_shr: case ROP_sar:
     case ROP_to_numeric: case ROP_load_const: case ROP_to_propkey: case ROP_to_propkey2:
       return 1;
@@ -2269,7 +2269,7 @@ static int rg_gen_neutral(int rop) {
   if (rg_shape_neutral_(rop)) return 1;
   switch (rop) {
     case ROP_move_s: case ROP_load_i8_s: case ROP_get_var_ref: case ROP_to_propkey: case ROP_to_propkey2:
-    case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_neg: case ROP_inc: case ROP_dec: case ROP_not:
+    case ROP_add: case ROP_sub: case ROP_mul: case ROP_div: case ROP_pow: case ROP_neg: case ROP_inc: case ROP_dec: case ROP_not:
     case ROP_lt: case ROP_lte: case ROP_gt: case ROP_gte: case ROP_strict_eq: case ROP_strict_neq:
     case ROP_bitand: case ROP_bitor: case ROP_bitxor: case ROP_shl: case ROP_sar: case ROP_shr:
       return 1;
@@ -4629,6 +4629,16 @@ static const char *rg_subop(int sub) {
 /* `a <sub> b` on two values of C text (the arithmetic of the add/sub/mul/div cases above, and the number comparisons): an int pair gives an int when the result is one,
    anything else that is a number gives a double, any other operand leaves through `xl`. */
 static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const char *b, const char *xl) {
+  if (sub == REG_BIN_POW) {
+    /* numbers only, as the engine's: two ints give an int when the result is one, anything else a double that is not normalised */
+    fprintf(o, "          double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT;\n", a, b);
+    fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, xl);
+    fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, xl);
+    fprintf(o, "          d_ = q2_pow(x_, y_);\n");
+    fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %s = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", dst);
+    fprintf(o, "          else %s = __JS_NewFloat64(d_);\n", dst);
+    return;
+  }
   const char *opc = sub == REG_BIN_ADD ? "+" : sub == REG_BIN_SUB ? "-" : sub == REG_BIN_MUL ? "*" : sub == REG_BIN_DIV ? "/" : NULL;
   const char *cmp = rg_subop(sub);
   fprintf(o, "        { double x_, y_; int ia_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT;\n", a, b);
