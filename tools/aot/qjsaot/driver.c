@@ -1781,6 +1781,7 @@ static int fused_input_op(int op) {
   switch (op) {
     case ROP_init_fields: case ROP_put_field_cn: case ROP_put_field2: case ROP_put_field3:
     case ROP_get_var_ref_check: case ROP_put_var_ref_check: case ROP_get_local_check: case ROP_put_local_check:
+    case ROP_imm_imm: case ROP_reg_imm: case ROP_shift_bit: case ROP_move2:
       return 1;
     default:
       return 0;

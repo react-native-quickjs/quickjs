@@ -851,7 +851,8 @@ void e_roles_check(void) {
 
     /* the instructions of a fused input have no entry: the generator refuses such an input at load */
     if (role == NULL && (r == ROP_init_fields || r == ROP_put_field_cn || r == ROP_put_field2 || r == ROP_put_field3 ||
-                         r == ROP_get_var_ref_check || r == ROP_put_var_ref_check || r == ROP_get_local_check || r == ROP_put_local_check))
+                         r == ROP_get_var_ref_check || r == ROP_put_var_ref_check || r == ROP_get_local_check || r == ROP_put_local_check ||
+                         r == ROP_imm_imm || r == ROP_reg_imm || r == ROP_shift_bit || r == ROP_move2))
       continue;
     if (role == NULL) {
       fprintf(stderr, "e_roles: no entry for ROP %d\n", r);
