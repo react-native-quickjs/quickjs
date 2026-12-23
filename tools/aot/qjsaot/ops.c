@@ -16423,7 +16423,7 @@ static int emit_elem_region_write(
     int known = ow >= 0 && ow < t->nvalues && (t->lb[ow] == E_LB_I32 || t->lb[ow] == E_LB_F64 || t->lb[ow] == E_LB_BOOL);
     if (!known)
       fprintf(f, "      JSValue _ov = JS_UNDEFINED;\n"
-                 "      if (__builtin_expect((JS_VALUE_GET_TAG(*_s) & ~(int)(JS_TAG_FLOAT64 | JS_TAG_BOOL)) != 0, 0)) { if (!JS_VALUE_HAS_REF_COUNT(*_s)) E_GOTO(vx, %d); _ov = *_s; }\n", in->pc);
+                 "      if (__builtin_expect(Q2_NOT_NUM_BOOL(*_s), 0)) { if (!JS_VALUE_HAS_REF_COUNT(*_s)) E_GOTO(vx, %d); _ov = *_s; }\n", in->pc);
     old_ = !known;
   }
   fprintf(f, "      { JSValue _nv = %s;\n", vb);

@@ -6151,7 +6151,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         /* the tag of a double is any from JS_TAG_FLOAT64 up: every test of a tag in the unit sees them as one, and still compiles to one compare */
         "#undef JS_VALUE_GET_TAG\n"
         "#define JS_VALUE_GET_TAG(v) JS_VALUE_GET_NORM_TAG(v)\n"
-        "#elif !defined(JS_NAN_BOXING) && defined(__SSE2__)\n"
+        /* neither a number nor a boolean: the overwritten element of an array store, which then may be a reference or a hole */
+        "#define Q2_NOT_NUM_BOOL(v_) ({ unsigned nt_ = (unsigned)((uint64_t)(v_) >> 48); nt_ < (unsigned)JS_TAG_FLOAT64 && nt_ - (unsigned)JS_TAG_INT > (unsigned)(JS_TAG_BOOL - JS_TAG_INT); })\n"
+        "#else\n"
+        "#define Q2_NOT_NUM_BOOL(v_) ((JS_VALUE_GET_TAG(v_) & ~(int)(JS_TAG_FLOAT64 | JS_TAG_BOOL)) != 0)\n"
+        "#endif\n"
+        "#if !QJS_NAN_BOXING64 && !defined(JS_NAN_BOXING) && defined(__SSE2__)\n"
         "#include <emmintrin.h>\n"
         "static inline JSValue q2_mkval(int32_t tag, int32_t val)\n"
         "{\n"
@@ -11801,7 +11806,7 @@ int qjsaot_driver_main(int argc, char **argv) {
             "      if (!JS_IsObject(rfn) || !qjs_aot_function_digest(rfn, dg2) || memcmp(dg2, digest, 16) != 0) { JS_FreeValue(ctx, rfn); continue; }\n"
             "      bfn = rfn;\n"
             "    }\n"
-            "    if (getenv(\"QJS_AOT_STATS\")) fprintf(stderr, \"aot layout row %%u path '%%s' built against %%s\\n\", i, q2_layout_path[i], bfn.u.ptr == fn.u.ptr ? \"the constructing closure\" : \"the path's closure\");\n"
+            "    if (getenv(\"QJS_AOT_STATS\")) fprintf(stderr, \"aot layout row %%u path '%%s' built against %%s\\n\", i, q2_layout_path[i], JS_VALUE_GET_PTR(bfn) == JS_VALUE_GET_PTR(fn) ? \"the constructing closure\" : \"the path's closure\");\n"
             "    proto = qjs_aot_function_prototype(ctx, bfn);\n"
             "    if (JS_IsUndefined(proto)) {\n"
             "      q2_layout_state[i] = 2;\n"
