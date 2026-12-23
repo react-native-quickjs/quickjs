@@ -187,6 +187,8 @@ module.exports = {
     // instructions the generator models (--aot-input), and the profile build
     // compiles them too, so the profile names the functions the unit binds to.
     const args = dev ? [] : ['--strip-source'];
+    // The register VM's release bytecode is packed unless the app says otherwise.
+    if (!dev && !config.bytecode.packed) args.push('--no-pack');
     if (aot !== 'off') args.push('--aot-input');
     if (aot === 'profile') {
       // Prints the banner; fails a CI or packaging build.

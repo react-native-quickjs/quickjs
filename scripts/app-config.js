@@ -21,6 +21,9 @@
 //       "include": [module...], "exclude": [module...],
 //       "minCalls": n, "minLoopIterations": n, "budget": bytes
 //     },
+//     "bytecode": {                      release bytecode (register VM)
+//       "packed": true | false           packed: smallest file; default true
+//     },
 //     "runtime": {                       QuickJSRuntimeConfig defaults
 //       "memoryLimit": bytes, "stackSize": bytes,
 //       "gc": { "defer": bool, "idleGapMs": n, "maxDeferralMs": n,
@@ -30,7 +33,7 @@
 //
 // Absent keys keep each platform's existing default; an explicit Gradle
 // property or environment variable still overrides the file. RNQJS_AOT
-// overrides "aot.mode".
+// overrides "aot.mode", RNQJS_BYTECODE_PACKED=0|1 "bytecode.packed".
 'use strict';
 
 const fs = require('node:fs');
@@ -81,7 +84,7 @@ function resolve(options, where) {
   // that still set it keep building.
   checkKeys(
     options,
-    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson', 'aot'],
+    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson', 'aot', 'bytecode'],
     where,
   );
 
@@ -123,6 +126,7 @@ function resolve(options, where) {
   return {
     vm,
     aot: resolveAot(options.aot, vm, `${where}.aot`),
+    bytecode: resolveBytecode(options.bytecode, `${where}.bytecode`),
     featureFlags,
     debugger: debuggerOption,
     hermesCompat: bool(options.hermesCompat, `${where}.hermesCompat`),
@@ -137,6 +141,23 @@ function resolve(options, where) {
       },
     },
   };
+}
+
+// How release bytecode is written. Packed is under half the size of its source;
+// plain is about three times as large and starts the app slightly faster.
+function resolveBytecode(bytecode, where) {
+  bytecode = bytecode ?? {};
+  if (typeof bytecode !== 'object' || bytecode === null || Array.isArray(bytecode)) {
+    fail(`${where} must be an object`);
+  }
+  checkKeys(bytecode, ['packed'], where);
+  const packed = bool(bytecode.packed, `${where}.packed`) ?? true;
+  const fromEnv = process.env.RNQJS_BYTECODE_PACKED;
+  if (fromEnv === undefined || fromEnv === '') return { packed };
+  if (fromEnv !== '0' && fromEnv !== '1') {
+    fail(`RNQJS_BYTECODE_PACKED must be 0 or 1 (got "${fromEnv}")`);
+  }
+  return { packed: fromEnv === '1' };
 }
 
 const AOT_MODES = ['off', 'profile', 'compile'];

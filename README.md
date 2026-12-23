@@ -133,6 +133,7 @@ after changing them.
 | `runtime.gc.idleGapMs` | Idle gap before a deferred collection runs | `120` |
 | `runtime.gc.maxDeferralMs` | Longest a collection is deferred | `2000` |
 | `runtime.gc.pressureBytes` | Heap size past which a deferred collection stops waiting for idle, `0` to derive it | `0` |
+| `bytecode.packed` | Write the register VM's release bytecode in its packed form, see [Bytecode bundles](#bytecode-bundles) (desktop) | `true` |
 | `aot` | [Ahead-of-time compilation](#ahead-of-time-compilation) of the register VM (desktop) | `{"mode": "off"}` |
 
 `featureFlags` sets React Native feature flags on desktop (react-native-gpui),
@@ -211,7 +212,7 @@ builds and omitted from release builds.
 
 Release builds compile the JavaScript bundle to QuickJS bytecode, which is what
 the app then loads. Debug builds are untouched -- they load JavaScript from
-Metro. There is nothing to configure.
+Metro. There is nothing you need to configure.
 
 The compiler is pinned to the engine by `BC_VERSION`, because bytecode is only
 loadable by the engine build that produced it. If the two ever disagree the
@@ -219,6 +220,21 @@ build stops rather than shipping a bundle the app cannot read.
 
 Set `RNQJS_BYTECODE=0` (iOS) or `-PrnqjsBytecode=false` (Android) to ship plain
 JavaScript instead.
+
+With `"vm": "register"`, release bytecode is written packed, which is under half
+the size of the JavaScript it was compiled from. The plain form is about three
+times as large, and an app starts about a millisecond sooner from it. To ship
+the plain form:
+
+```json
+"react-native-quickjs": {
+  "vm": "register",
+  "bytecode": { "packed": false }
+}
+```
+
+`RNQJS_BYTECODE_PACKED=0|1` overrides `bytecode.packed`. The engine loads both
+forms, so nothing else changes.
 
 ### Babel preset
 
