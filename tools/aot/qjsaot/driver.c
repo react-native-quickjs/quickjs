@@ -9262,6 +9262,7 @@ int qjsaot_driver_main(int argc, char **argv) {
       fprintf(
           f,
           "#define Q2_CLAIM_BAD(recv_, off_, v_) 0\n"
+          "#define q2_claims_ask(shape_, left_) 0\n"
           "#define Q2_ENTERS_LAYOUT(shape_) 0\n"
           "#define Q2_OBJ_IN_LAYOUT(obj_) 0\n");
     fprintf(
@@ -10828,6 +10829,15 @@ int qjsaot_driver_main(int argc, char **argv) {
           "  if (slot >= 32u) return 0;\n"
           "  c = q2_layout_claim[id - 1u][slot];\n"
           "  return c != 0u && !q2_claim_val_ok(c, v);\n"
+          "}\n"
+          "/* Whether the claims of the layout that shape `sh` ends have a bit of `left` set, a byte for each of the first eight slots */\n"
+          "static inline __attribute__((always_inline)) int q2_claims_ask(const void *sh, unsigned long long left)\n"
+          "{\n"
+          "  uint32_t id = (uint32_t)*(const uint16_t *)((const unsigned char *)sh + QJS_AOT_OFF_SHAPE_LAYOUT_ID);\n"
+          "  unsigned long long w;\n"
+          "  if (id == 0u || id > (uint32_t)Q2_LAYOUT_COUNT) return 0;\n"
+          "  __builtin_memcpy(&w, q2_layout_claim[id - 1u], sizeof(w));\n"
+          "  return (w & left) != 0;\n"
           "}\n\n");
     /* The inline unary fast path for neg and inc: an int whose result stays an
        int, or a float64. Anything else (-0, an overflow, a coercion) returns 0

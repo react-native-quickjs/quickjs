@@ -2665,10 +2665,21 @@ static int rg_ctor_noreturn(const Q2Func *fn) {
 
 /* The layout claim check of an object the region made in its class's final shape, once its fields are stored: each slot against the unit's claim
    table inline; only an object a slot contradicts goes to the engine (whose check breaks the layout). */
+static int rg_num_field(RCtx *c, int ki, int ni, const char *name);
 static void rg_emit_filled(RCtx *c, FILE *o, int ki) {
   RCons *K = &c->cons[ki];
-  int j;
-  fprintf(o, "        if (*(const uint16_t *)((const unsigned char *)rgc_s_%s_%d + QJS_AOT_OFF_SHAPE_LAYOUT_ID) != 0 && (0", c->hex, ki);
+  int j, nnum = 0;
+  unsigned long long left = 0;
+  fprintf(o, "        if (*(const uint16_t *)((const unsigned char *)rgc_s_%s_%d + QJS_AOT_OFF_SHAPE_LAYOUT_ID) != 0", c->hex, ki);
+  /* a field that holds only numbers meets the claim "no reference" whatever the number is: when that is all the claims of the layout's first eight slots ask of such
+     fields, and nothing is asked of the others, no slot has to be read */
+  for (j = 0; j < K->nn && K->nn <= 8; j++) {
+    int num = rg_num_field(c, ki, j, K->names[j]);
+    nnum += num;
+    left |= (num ? 0xffull & ~(unsigned long long)QJS_AOT_CLAIM_NOREF : 0xffull) << (8 * j);
+  }
+  if (nnum > 0) fprintf(o, " && q2_claims_ask(rgc_s_%s_%d, 0x%llxull)", c->hex, ki, left);
+  fprintf(o, " && (0");
   for (j = 0; j < K->nn; j++) fprintf(o, " || Q2_CLAIM_BAD(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY, *q2_slotp(rn_%d, %du * QJS_AOT_SIZEOF_JSPROPERTY))", ki, j, ki, j);
   fprintf(o, ")) qjs_aot_object_filled(ctx, rn_%d);\n", ki);
 }
@@ -4677,11 +4688,13 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
    constructor instances of the construct is of a typed number, and the fields initializer puts no reference there. */
 static int rg_num_field(RCtx *c, int ki, int ni, const char *name) {
   const RCons *K = &c->cons[ki];
-  int i, k;
+  int i, k, seen = 0;
   if (getenv("QJS_AOT_REGION_NONUMSTORE") != NULL || ((K->firef | K->pre) & (1u << ni)) || name[0] == '#') return 0;
   for (i = 0; i < c->nin_total; i++) {
     const RInst *J = c->in[i];
     if (J == NULL || J->cons != ki + 1) continue;
+    if (J->ool) return 0;
+    seen = 1;
     for (k = 0; k < J->q.ninsns; k++) {
       const Q2Insn *in = &J->q.insns[k];
       char nm[40];
@@ -4691,7 +4704,7 @@ static int rg_num_field(RCtx *c, int ki, int ni, const char *name) {
       } else if (in->rop == ROP_put_element || in->rop == ROP_put_element_xfer) return 0;   /* the element can be this field */
     }
   }
-  return 1;
+  return seen;
 }
 /* Two element stores in a row that may exchange two elements, `t = a[i]; a[i] = a[j]; a[j] = t`: the index of the store after `at` when both go to one array (one value, or the same field of
    one object read again), nothing between them has an effect, and the second one's operands exist at the first; else -1. */
