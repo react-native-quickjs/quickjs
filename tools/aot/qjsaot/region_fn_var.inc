@@ -102,6 +102,14 @@ static int rg_imm_of(const Q2Insn *in, int32_t *k) {
   return found;
 }
 
+/* ToInt32 of a number constant. */
+static int32_t rg_const_i32(double d) {
+  if (!(d - d == 0)) return 0;
+  d = fmod(trunc(d), 4294967296.0);
+  return (int32_t)(uint32_t)(int64_t)d;
+}
+/* Whether `sub` works on ToInt32 of its operands and gives an int32. */
+static int rg_sub_bits(int sub) { return sub == REG_BIN_AND || sub == REG_BIN_OR || sub == REG_BIN_XOR || sub == REG_BIN_SHL || sub == REG_BIN_SAR; }
 /* The shape of a typed arithmetic instruction: 0 for any other. kind 1 = a binary of two values (sub in *sub), 2 = a binary with an int immediate, 3 = with a pool constant, 4 = fused
    (mul then add/sub), 5 = unary (neg 'n', inc 'i', dec 'd', identity 'p') */
 typedef struct { int kind, sub; int32_t k; double kd; int ktag; char un; } RArith;
@@ -134,8 +142,9 @@ static int rg_arith_shape(const RInst *I, const Q2Insn *in, RArith *a) {
       if (in->narg < 5) return 0;
       sub = (int)in->arg[1].val & 0x3f;
       pidx = (uint32_t)in->arg[4].val;
-      if (!(sub == REG_BIN_ADD || sub == REG_BIN_SUB || sub == REG_BIN_MUL || sub == REG_BIN_DIV)) return 0;
+      if (!(sub == REG_BIN_ADD || sub == REG_BIN_SUB || sub == REG_BIN_MUL || sub == REG_BIN_DIV || rg_sub_bits(sub))) return 0;
       if (in->arg[3].val != REG_CONST_CPOOL || !qjs_aot_pool_num(I->g, pidx, &pn)) return 0;
+      if (rg_sub_bits(sub)) { a->kind = 7; a->sub = sub; a->k = rg_const_i32(pn); return qjs_aot_pool_tag(I->g, pidx) != 0; }   /* `x & 0xffffffff`: the constant's int32 is the second operand */
       a->kind = 3; a->sub = sub; a->kd = pn; a->ktag = qjs_aot_pool_tag(I->g, pidx);
       if (a->ktag == 1) a->k = (int32_t)pn;
       return a->ktag != 0;

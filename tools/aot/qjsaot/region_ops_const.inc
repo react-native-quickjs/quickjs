@@ -152,6 +152,13 @@
           sub = (int)in->arg[1].val & 0x3f;
           pidx = (uint32_t)in->arg[4].val;
           ptag = in->arg[3].val == REG_CONST_CPOOL && qjs_aot_pool_num(I->g, pidx, &pn) ? qjs_aot_pool_tag(I->g, pidx) : 0;
+          if (ptag != 0 && (rg_sub_bits(sub) || sub == REG_BIN_SHR)) {
+            char a_[24], d_[24];
+            snprintf(a_, sizeof(a_), "%sv%d", I->pfx, u0);
+            snprintf(d_, sizeof(d_), "%sv%d", I->pfx, dv);
+            if (c->emit) rg_bitop(o, sub, d_, a_, NULL, rg_const_i32(pn), xl, "QJS_AOT_REGION_NOBITIMM");
+            break;
+          }
           if (ptag == 0 || !(sub == REG_BIN_ADD || sub == REG_BIN_SUB || sub == REG_BIN_MUL || sub == REG_BIN_DIV || sub == REG_BIN_POW || rg_subop(sub) != NULL)) {
             if (rg_cold(I, in)) {
               if (c->emit) fprintf(o, "        goto %s; /* binary_cpool: never executed in the profile */\n", xl);
