@@ -6158,10 +6158,10 @@ int qjsaot_driver_main(int argc, char **argv) {
         "}\n"
         "#undef JS_MKVAL\n"
         "#define JS_MKVAL(tag, val) q2_mkval((tag), (val))\n"
+        "#endif\n"
         /* c ? a : b for values. A ?: that yields a struct gets its branch weights the wrong way round in a profile-guided clang build
            (18 and 21), and everything behind the arm that runs is then laid out as cold code; an if statement gets the right ones. */
         "#define E_SEL(c_, a_, b_) ({ JSValue es_; if (c_) es_ = (a_); else es_ = (b_); es_; })\n"
-        "#endif\n"
         /* `this` is an object in nearly every call. The out-of-line helper writes the
            result as two words, which the caller then copies as one 16-byte load: that
            load cannot be forwarded from them and stalls. Reading the slot here avoids
