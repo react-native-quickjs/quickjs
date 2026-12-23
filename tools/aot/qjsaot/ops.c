@@ -9067,6 +9067,7 @@ static int emit_typed_elem_write(
     int have_types, char hex[33], int fi, int b) {
   char elemcall[640], sk[128] = "", tk[96] = "";
   int rc_;   /* the stored value may be counted: the store takes and drops references */
+  int grow_; /* a frameless store that also adds the next element */
   const ERole *role = e_roles[in->rop];
   Q2ValueId av, kv, vv;
   int areg, kreg, vreg;
@@ -9093,9 +9094,10 @@ static int emit_typed_elem_write(
      leaves on the other cases, so only a number or a bool is stored there: an
      object stored over a slot would leave on every execution. */
   if (t->lb[av] != E_LB_TAG) return 0;
-  /* A frameless body leaves at a miss and cannot run the store's slow path: a store that
-     grows the array or fills a hole would leave on every call. */
-  if (g_e_fl && elem_pc_store_misses(fn, in)) {
+  /* A frameless body leaves at a miss and cannot run the store's slow path. A store that adds the next element is made there, as it runs no
+     JavaScript and no collection. The profile does not tell it from one that fills a hole, which leaves; a store under another key than an integer is neither. */
+  grow_ = g_e_fl && elem_pc_store_misses(fn, in);
+  if (grow_ && ((t->lb[kv] != E_LB_I32 && fn->values[kv].ptypes != Q2_T_INT32) || getenv("QJS_AOT_NOFLGROW") != NULL)) {
     e_fl_block("a store that grows an array or fills a hole", in);
     return 0;
   }
@@ -9134,7 +9136,10 @@ static int emit_typed_elem_write(
       f,
       "      if (__builtin_expect(!Q2_FORCE_MISS && %s, 1)) {\n",
       g_e_fl ? (snprintf(elemcall, sizeof(elemcall),
-                          "q2_elem_put_rc(ctx, v%u, %s, %s)", (unsigned)av, kb, vb),
+                          grow_ ? "(q2_elem_put_rc(ctx, v%u, %s, %s) || q2_elem_append_rc(ctx, v%u, %s, %s) ||\n"
+                                  "           (q2_elem_unfilled(v%u, %s) && q2_elem_fill(ctx, v%u, (uint32_t)JS_VALUE_GET_INT(%s), %s)))"
+                                : "q2_elem_put_rc(ctx, v%u, %s, %s)",
+                          (unsigned)av, kb, vb, (unsigned)av, kb, vb, (unsigned)av, kb, (unsigned)av, kb, vb),
                  elemcall)
               : (snprintf(elemcall, sizeof(elemcall),
                           rc_ ? "(q2_elem_put_rc(ctx, v%u, %s, %s) || q2_elem_append_rc(ctx, v%u, %s, %s)%s%s)"
