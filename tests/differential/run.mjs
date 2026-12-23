@@ -26,11 +26,13 @@
  * serializer drops is present in one run and absent in the other, so a corpus
  * that only ever ran from source cannot see the difference.
  *
+ * A file whose first line is `// TZ=<zone>` runs in that time zone, in both engines.
+ *
  * Exit status is non-zero on the first mismatch, and the difference is printed.
  * Any engine binary that runs a script and provides `print` works.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync, mkdtempSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdtempSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -110,8 +112,13 @@ if (files.length === 0) {
 }
 
 let failed = 0;
+const ownZone = process.env.TZ;
 for (const f of files) {
   const src = join(CORPUS, f);
+  const zone = /^\/\/ TZ=(\S+)/.exec(readFileSync(src, 'utf8'));
+  if (zone) process.env.TZ = zone[1];
+  else if (ownZone === undefined) delete process.env.TZ;
+  else process.env.TZ = ownZone;
   // node has no `print`; give it one, in a wrapper so the corpus file itself
   // stays byte-identical between the two runs.
   const nodeWrapper = join(tmp, 'node-' + f);
