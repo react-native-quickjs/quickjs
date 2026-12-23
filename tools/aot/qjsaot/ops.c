@@ -18693,7 +18693,7 @@ static int emit_typed_inc_branch(
 }
 
 
-/* A double built only from int32 values by add, subtract and multiply by an immediate is exact while its magnitude stays below 2^53,
+/* A double built only from int32 values by add, subtract and multiply by an integer constant is exact while its magnitude stays below 2^53,
    so its ToInt32 is the same arithmetic done modulo 2^32. Writes that wrapped expression into buf and the magnitude bound into *bound;
    returns 0 when a term is not such a value. */
 #define E_WRAP_MAX 1400
@@ -18707,7 +18707,7 @@ static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int de
   }
   if (depth > 12 || t->lb[a] != E_LB_F64 || g_e_fn == NULL || a >= (Q2ValueId)g_e_fn->nvalues || g_e_fn->values[a].insn < 0) return 0;
   di = &g_e_fn->insns[g_e_fn->values[a].insn];
-  if (di->own != 0 || di->ndef != 1 || di->def[0] != a) return 0;
+  if (di->ndef != 1 || di->def[0] != a) return 0;
   if (di->op == Q2_OP_BINARY && di->nuse == 2 && (di->sub == REG_BIN_ADD || di->sub == REG_BIN_SUB)) {
     char l[E_WRAP_MAX / 2], r[E_WRAP_MAX / 2];
     double bl, br;
@@ -18722,6 +18722,21 @@ static int e_wrap_expr(char *buf, size_t n, const ETypes *t, Q2ValueId a, int de
     char l[E_WRAP_MAX / 2];
     double bl;
     if (di->nuse != 1) return 0;
+    if (di->rop == ROP_binary_cpool && di->narg >= 5 && (uint32_t)di->arg[3].val == (uint32_t)REG_CONST_CPOOL) {
+      /* an integer from the constant pool of the function the instruction belongs to: its low 32 bits */
+      double c, m;
+      int tag = qjs_aot_pool_tag(q2_insn_g(g_e_fn, di), (uint32_t)di->arg[4].val);
+      sub = (int)di->arg[1].val;
+      if (sub != REG_BIN_ADD && sub != REG_BIN_SUB && sub != REG_BIN_MUL) return 0;
+      if ((tag != E_POOL_INT && tag != E_POOL_DOUBLE) || !qjs_aot_pool_num(q2_insn_g(g_e_fn, di), (uint32_t)di->arg[4].val, &c)) return 0;
+      if (!__builtin_isfinite(c) || trunc(c) != c || fabs(c) > 9007199254740992.0) return 0;
+      if (!e_wrap_expr(l, sizeof(l), t, di->use[0], depth + 1, &bl)) return 0;
+      *bound = sub == REG_BIN_MUL ? bl * fabs(c) : bl + fabs(c);
+      if (*bound > 9007199254740992.0) return 0;
+      m = fmod(c, 4294967296.0);
+      if (m < 0) m += 4294967296.0;
+      return snprintf(buf, n, "(%s %c %uu)", l, sub == REG_BIN_ADD ? '+' : sub == REG_BIN_SUB ? '-' : '*', (unsigned)(uint32_t)m) < (int)n;
+    }
     if ((di->rop == ROP_binary_imm_s || di->rop == ROP_binary_imm) && di->narg >= 4 && di->arg[1].kind == 'b' &&
         (di->arg[3].kind == 'i' || di->arg[3].kind == 'I')) {
       sub = (int)di->arg[1].val;
