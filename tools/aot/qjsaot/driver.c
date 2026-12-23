@@ -9055,7 +9055,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "    unsigned char *p;\n"
         "    unsigned i;\n"
         "#ifdef Q2_REGION_YOUNG\n"
-        "    p = kr <= 4u ? q2_yalloc(ctx, sh, kr) : 0;\n"
+        "    p = q2_yalloc(ctx, sh, kr);\n"
         "    if (__builtin_expect(p == 0, 0))\n"
         "#endif\n"
         "    p = q2_alloc_plain(ctx, sh, kr);\n"
