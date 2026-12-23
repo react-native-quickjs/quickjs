@@ -22,7 +22,7 @@ int main(void) {
   for (int i = 0; i < n; i++) {
     uint32_t off = 99, roff = 99, woff = 99;
     if (!qjs_aot_shape_slot(sh, atoms[i], &off) || !qjs_aot_shape_rslot(sh, atoms[i], &roff) ||
-        !qjs_aot_shape_wslot(sh, atoms[i], &woff) || off != (uint32_t)i * 16u) {
+        !qjs_aot_shape_wslot(sh, atoms[i], &woff) || off != (uint32_t)(i * sizeof(JSValue))) {
       printf("FAIL atom %d (%u) not found or at offset %u\n", i, atoms[i], off);
       bad++;
     }

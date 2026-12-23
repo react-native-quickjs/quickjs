@@ -35,7 +35,7 @@ for f in libregexp libunicode dtoa; do "$CLANG" -O2 $BASE -c $S/$f.c -o "$O/obj/
 "$CLANG" -O2 $BASE -c tools/bytecode/qjsc.c -o "$O/obj/qjsc.o" || exit 1
 "$CLANG" -o "$O/run-prof" "$O/obj/qjs-bench.o" "$O/obj/prof.o" $LIBS || exit 1
 "$CLANG" -o "$O/run-plain" "$O/obj/qjs-bench.o" "$O/obj/plain.o" $LIBS || exit 1
-"$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
+"$CLANG" -o "$O/qjsc" --aot-input "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
 
 # mk <name> <inlines: 1|0> <v1 source on stdin> <sed script turning v1 into v2>
 mk() { mkdir -p "$O/$1"; echo "$2" > "$O/$1/inl"; cat > "$O/$1/v1.js"; sed "$3" "$O/$1/v1.js" > "$O/$1/v2.js"
@@ -122,7 +122,7 @@ EOF
 stat() { sed -n "/^unit-stats enters=/{s/.* $2=\([0-9]*\).*/\1/p;q}" "$1"; }
 for c in c1 c2 c3 c4 c5 c6 c7a c7b; do
   W=$O/$c
-  for v in v1 v2; do "$O/qjsc" "$W/$v.js" "$W/$v.bc" > /dev/null || { echo "FAIL $c: qjsc"; fail=1; continue 2; }; done
+  for v in v1 v2; do "$O/qjsc" --aot-input "$W/$v.js" "$W/$v.bc" > /dev/null || { echo "FAIL $c: qjsc"; fail=1; continue 2; }; done
   QJS_BENCH_MAX_SECS=0 QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$O/run-prof" "$W/v1.bc" > /dev/null 2>&1
   "$O/qjsaot" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" --hot-cover 0.99 "$W/v1.bc" > "$W/gen.out" 2>&1 \
     || { echo "FAIL $c: generator"; fail=1; continue; }

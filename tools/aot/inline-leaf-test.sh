@@ -33,7 +33,7 @@ for f in libregexp libunicode dtoa; do "$CLANG" -O2 $BASE -c $S/$f.c -o "$O/obj/
 "$CLANG" -O2 $BASE -c tools/bytecode/qjsc.c -o "$O/obj/qjsc.o" || exit 1
 "$CLANG" -o "$O/run-prof" "$O/obj/qjs-bench.o" "$O/obj/prof.o" $LIBS || exit 1
 "$CLANG" -o "$O/run-plain" "$O/obj/qjs-bench.o" "$O/obj/plain.o" $LIBS || exit 1
-"$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
+"$CLANG" -o "$O/qjsc" --aot-input "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
 
 cat > "$O/t.js" <<'EOF'
 function Task(pri) { this.pri = pri; this.held = false; this.count = 0; }
@@ -55,7 +55,7 @@ var total = 0;
 for (var r = 0; r < 400; r++) total += step(list, 2000);
 print(total, list.map(function (t) { return t.count; }).join());
 EOF
-"$O/qjsc" "$O/t.js" "$O/t.bc" > /dev/null || exit 1
+"$O/qjsc" --aot-input "$O/t.js" "$O/t.bc" > /dev/null || exit 1
 QJS_BENCH_MAX_SECS=0 QJS_AOT_PROFILE_OUT="$O/p.qjsprof" "$O/run-prof" "$O/t.bc" > /dev/null 2>&1
 "$O/qjsaot" --report "$O/report" --out "$O/u.c" --layout-header "$O/u-l.h" --profile "$O/p.qjsprof" --hot-cover 0.99 "$O/t.bc" > "$O/gen.out" 2>&1 \
   || { echo "FAIL generator"; tail -5 "$O/gen.out"; exit 1; }

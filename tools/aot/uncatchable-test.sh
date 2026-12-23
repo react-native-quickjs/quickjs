@@ -33,12 +33,12 @@ for f in libregexp libunicode dtoa; do "$CLANG" -O2 $BASE -c $S/$f.c -o "$O/obj/
 "$CLANG" -O2 $BASE -c tools/bytecode/qjsc.c -o "$O/obj/qjsc.o" || exit 1
 "$CLANG" -o "$O/run-prof" "$O/obj/qjs-bench.o" "$O/obj/prof.o" $LIBS || exit 1
 "$CLANG" -o "$O/run-plain" "$O/obj/qjs-bench.o" "$O/obj/plain.o" $LIBS || exit 1
-"$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
+"$CLANG" -o "$O/qjsc" --aot-input "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
 
 fail=0
 for t in catch finally forof; do
   src=tests/uncatchable/$t.js
-  "$O/qjsc" "$src" "$O/$t.bc" > /dev/null || { echo "FAIL $t qjsc"; fail=1; continue; }
+  "$O/qjsc" --aot-input "$src" "$O/$t.bc" > /dev/null || { echo "FAIL $t qjsc"; fail=1; continue; }
   QJS_BENCH_MAX_SECS=0 QJS_AOT_PROFILE_OUT="$O/$t.qjsprof" "$O/run-prof" "$O/$t.bc" > /dev/null 2>&1
   "$O/qjsaot" --out "$O/$t.c" --layout-header "$O/$t-l.h" --profile "$O/$t.qjsprof" --hot-cover 0.99 "$O/$t.bc" > "$O/$t.gen" 2>&1 \
     || { echo "FAIL $t generator"; tail -5 "$O/$t.gen"; fail=1; continue; }
