@@ -5711,7 +5711,9 @@ static void e_emit_exit(
     for (ii = 0; ii < fn->ninsns; ii++)
       if (fn->insns[ii].pc == pc) {
         const ERole *rl = e_roles[fn->insns[ii].rop];
-        sus = rl != NULL && rl->control == E_CF_SUSPEND;
+        /* the return of a generator or async function leaves the body the way a suspension does: the engine's step puts the value where the
+           resumer reads it */
+        sus = (rl != NULL && rl->control == E_CF_SUSPEND) || fn->insns[ii].rop == ROP_return_async;
         break;
       }
     if (sus && e_yield_at(fn, pc) != NULL) {
