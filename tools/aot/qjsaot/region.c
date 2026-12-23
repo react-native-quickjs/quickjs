@@ -4673,6 +4673,26 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
 #include "region_fn_bit.inc"
 #include "region_fn_native.inc"
 #include "region_fn_var.inc"
+/* Whether field `ni` (.name) of construct ki holds only undefined, a constant or typed numbers while the region constructs the object: every store to a field of that name in the
+   constructor instances of the construct is of a typed number, and the fields initializer puts no reference there. */
+static int rg_num_field(RCtx *c, int ki, int ni, const char *name) {
+  const RCons *K = &c->cons[ki];
+  int i, k;
+  if (getenv("QJS_AOT_REGION_NONUMSTORE") != NULL || ((K->firef | K->pre) & (1u << ni)) || name[0] == '#') return 0;
+  for (i = 0; i < c->nin_total; i++) {
+    const RInst *J = c->in[i];
+    if (J == NULL || J->cons != ki + 1) continue;
+    for (k = 0; k < J->q.ninsns; k++) {
+      const Q2Insn *in = &J->q.insns[k];
+      char nm[40];
+      if (in->rop == ROP_put_field || in->rop == ROP_put_field_xfer) {
+        if (!rg_atom(in, nm, sizeof(nm))) return 0;
+        if (strcmp(nm, name) == 0 && (in->nuse < 2 || !rg_ty_num(J, (int)in->use[1]))) return 0;
+      } else if (in->rop == ROP_put_element || in->rop == ROP_put_element_xfer) return 0;   /* the element can be this field */
+    }
+  }
+  return 1;
+}
 /* Two element stores in a row that may exchange two elements, `t = a[i]; a[i] = a[j]; a[j] = t`: the index of the store after `at` when both go to one array (one value, or the same field of
    one object read again), nothing between them has an effect, and the second one's operands exist at the first; else -1. */
 static int rg_swap_pair(const RInst *I, int at) {
@@ -5543,7 +5563,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
             }
             if (K->esc) return rg_fail(c, "pc %d: .%s is stored by the constructor after the object was seen", in->pc, nm);
             K->seen |= 1u << ni;
-            if (c->emit && K->direct)
+            if (c->emit && K->direct && rg_ty_num(I, u1) && rg_num_field(c, I->cons - 1, ni, nm))
+              /* a number over undefined or a number: nothing to count or to release, whether the object is young or not */
+              fprintf(o, "        *q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY) = %sv%d;   /* .%s: numbers only until the object is seen */\n", I->pfx, u0, ni, I->pfx, u1, nm);
+            else if (c->emit && K->direct)
               /* the object was made in its final shape: the field's slot is its place in the list, and it held undefined */
               /* (a nursery cell's slot is uncounted: the store takes no count) */
               fprintf(o, "        { JSValue nv_ = %sv%d, *sp_ = q2_slotp(%sv%d, %du * QJS_AOT_SIZEOF_JSPROPERTY); if (Q2_YCR(%sv%d)) *sp_ = nv_; else { JSValue old_ = *sp_; q2_dup_p(nv_); *sp_ = nv_; if (JS_VALUE_HAS_REF_COUNT(old_)) JS_FreeValue(ctx, old_); } }\n", I->pfx, u1, I->pfx, u0, ni, I->pfx, u0);
