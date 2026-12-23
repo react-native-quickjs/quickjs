@@ -6520,9 +6520,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         }
         eo = strlen(edge[s]);
         if (getenv("QJS_AOT_REGION_WHY") && rg_trust_on() && fn->rpo_pos != NULL) fprintf(stderr, "compact: root %.8s inst %d block %d -> %d %s ok=%d\n", c->hex, ii, b, B->succ_block[s], fn->rpo_pos[B->succ_block[s]] <= fn->rpo_pos[b] ? "BACK" : "fwd", rg_compact_ok(fn, B->succ_block[s]));
-        if (rg_trust_on() && ii < 256 && c->park[ii] && rg_compact_ok(fn, B->succ_block[s])) {
+        if (rg_trust_on() && ii < 256 && rg_compact_ok(fn, B->succ_block[s])) {
+          /* every entry of a loop sets its mark: a site in the loop can be the first one known to park a value, and it is seen after the entry was written */
           int id = rg_cmk_id(c, ii, B->succ_block[s]);
           if (id >= 0 && fn->rpo_pos != NULL && fn->rpo_pos[B->succ_block[s]] <= fn->rpo_pos[b]) {
+            if (!c->park[ii]) continue;
             /* a back edge: free what the loop parked and its parameters no longer hold */
             eo += (size_t)snprintf(edge[s] + eo, sizeof(edge[s]) - eo, "if (__builtin_expect(rgon_ - rgmk_[%d] >= %d, 0)) { JSValue kp_[%d]; ", id, 64 + T->nparams, T->nparams > 0 ? T->nparams : 1);
             for (j = 0; j < T->nparams; j++) eo += (size_t)snprintf(edge[s] + eo, sizeof(edge[s]) - eo, "kp_[%d] = %sv%u; ", j, I->pfx, (unsigned)T->param_val[j]);
