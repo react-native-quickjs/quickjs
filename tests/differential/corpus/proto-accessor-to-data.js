@@ -8,10 +8,10 @@ function readX(v) { return v.x; }
 var sum = 0;
 for (var i = 0; i < 2000; i++) sum += readX(o);
 Object.defineProperty(proto, 'x', { writable: true });
-console.log(sum, readX(o), Object.getOwnPropertyDescriptor(proto, 'x').writable);
+print(sum, readX(o), Object.getOwnPropertyDescriptor(proto, 'x').writable);
 
 var r = /a/g;
 var before = '';
 for (var j = 0; j < 2000; j++) before = r.flags + ':' + 'aaa'.match(r).length;
 Object.defineProperty(RegExp.prototype, 'global', { writable: true });
-console.log(before, JSON.stringify(r.flags), 'aaa'.match(r).length);
+print(before, JSON.stringify(r.flags), 'aaa'.match(r).length);

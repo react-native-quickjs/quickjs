@@ -38,4 +38,4 @@ Object.defineProperty(A.prototype, "tag", {
 const seen = [];
 for (const o of objs.slice(0, 14)) seen.push(readTag(o));
 out.push(seen.join(","));
-console.log(out.join("|"));
+print(out.join("|"));

@@ -25,6 +25,6 @@ Array.prototype[Symbol.iterator] = orig;
 out.push(fwd(show, 6, 7));
 out.push(String(Array.isArray(seen)) + ":" + seen.join(","));
 
-console.log(out.slice(0, 3).join("|"));
-console.log(out.slice(-11).join("|"));
-console.log(out.length);
+print(out.slice(0, 3).join("|"));
+print(out.slice(-11).join("|"));
+print(out.length);
