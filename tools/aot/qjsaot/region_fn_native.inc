@@ -160,6 +160,9 @@ static int rg_native_call(RCtx *c, int ii, const char *method, const Q2Insn *cal
       fprintf(o, "          if (JS_VALUE_GET_TAG(av_[0]) == JS_TAG_INT && q2_flat_str(&fl_) && q2_strproto_hit(ctx, fl_, &sc_%d, (uint32_t)nat_%d, &fm_) &&\n", call->pc, call->pc);
       fprintf(o, "              (%sq2_is_intr(fm_, %s, 0)) && q2_intr_str(ctx, %s, fl_, q2_numv(av_[0]), &o_)) { %s = o_; goto nd_%d_%d; } }\n", rg_nat_kn() ? "nk_ == 1 || " : "", fast, fast, resvar, ii, call->pc);
     }
+    if (strcmp(method, "indexOf") == 0 && call->win_n == 1)
+      /* the search of a plain array runs no code, so the live values need no reference and the frames no record */
+      fprintf(o, "        { static uint32_t ix_ = ~0u; JSValue o_; if (q2_array_indexof_m(ctx, %s, (uint32_t)nat_%d, &ix_, av_[0], &o_)) { %s = o_; goto nd_%d_%d; } }\n", rv, call->pc, resvar, ii, call->pc);
     if (rg_nat_kn()) fprintf(o, "        if (nk_ != 4) {\n");
     rg_ool_live(c, ii, call, 0, o);
     if (rg_nat_kn()) fprintf(o, "        }\n");
