@@ -297,13 +297,14 @@ static int rx_first_set(RX *x, int q, uint32_t (*iv)[2], int *n, int depth)
 }
 
 /* A branch whose first character is known is tested before its resume point is pushed: when the character cannot start it, control goes to the other
-   branch with nothing to undo. Only when both branches are further on, so every backward jump still polls. */
-static void rx_first_test(RX *x, int pc, int next, int other)
+   branch with nothing to undo. Only when both branches are further on, so every backward jump still polls. 1 when no character that passes the test
+   can start the other branch: a failure after the test has nothing to resume there, so no resume point is needed. */
+static int rx_first_test(RX *x, int pc, int next, int other)
 {
-  uint32_t iv[RX_NFIRST][2], lo = 0xffffffffu, hi = 0, c;
+  uint32_t iv[RX_NFIRST][2], ov[RX_NFIRST][2], lo = 0xffffffffu, hi = 0, c;
   char cond[200];
-  int n = 0, i, k;
-  if (other <= pc || next <= pc || getenv("QJS_AOT_NORXFIRST") != NULL || !rx_first_set(x, next, iv, &n, 0) || n == 0) return;
+  int n = 0, m = 0, i, k;
+  if (other <= pc || next <= pc || getenv("QJS_AOT_NORXFIRST") != NULL || !rx_first_set(x, next, iv, &n, 0) || n == 0) return 0;
   for (i = 0; i < n; i++) { if (iv[i][0] < lo) lo = iv[i][0]; if (iv[i][1] > hi) hi = iv[i][1]; }
   if (x->w == 8) {
     uint64_t bm[4] = {0, 0, 0, 0};
@@ -319,8 +320,11 @@ static void rx_first_test(RX *x, int pc, int next, int other)
   } else if (n <= 3) {
     int w = 0;
     for (i = 0; i < n; i++) w += snprintf(cond + w, sizeof(cond) - (size_t)w, "%s(c >= %uu && c <= %uu)", i ? " || " : "", iv[i][0], iv[i][1]);
-  } else return;
+  } else return 0;
   fprintf(x->o, "    if (cptr >= cbuf_end) goto L%d;\n    { const uint8_t *q_ = cptr; GET_CHAR(c, q_, cbuf_end, cbuf_type); (void)q_; if (!(%s)) goto L%d; }\n", other, cond, other);
+  if (getenv("QJS_AOT_NORXDISJOINT") != NULL || !rx_first_set(x, other, ov, &m, 0)) return 0;
+  for (i = 0; i < n; i++) for (k = 0; k < m; k++) if (iv[i][0] <= ov[k][1] && ov[k][0] <= iv[i][1]) return 0;
+  return 1;
 }
 
 static void rx_poll(RX *x) { fprintf(x->o, "    if (lre_poll_timeout(s)) return LRE_RET_TIMEOUT;\n"); }
@@ -464,8 +468,8 @@ static void rx_func(RX *x)
       int alen = rx_run_of(code, pc, &a, &e);
       int t = pc + 5 + (int32_t)get_u32(code + pc + 1);
       if (alen) { rx_run(x, a, alen, e); break; }
-      if (op == REOP_split_next_first) { rx_first_test(x, pc, pc + 5, t); rx_push_split(x, t); }
-      else { rx_first_test(x, pc, t, pc + 5); rx_push_split(x, pc + 5); fprintf(o, "    goto L%d;\n", t); }
+      if (op == REOP_split_next_first) { if (!rx_first_test(x, pc, pc + 5, t)) rx_push_split(x, t); }
+      else { if (!rx_first_test(x, pc, t, pc + 5)) rx_push_split(x, pc + 5); fprintf(o, "    goto L%d;\n", t); }
       break;
     }
     case REOP_save_start: case REOP_save_end:
