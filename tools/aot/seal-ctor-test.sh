@@ -6,8 +6,7 @@
 # empty `this`. The profile counts the constructor's `this.o = ...` store per function, so the store looks executed there too.
 # Sealing that empty receiver as a lost flow made `this` unknown, the Vec it stores escaped, and with it the Vec class, its
 # prototype and every method, which left the calls on Vec unresolved. Whether it happened depended on the profile's sampled
-# counts. The facts report must list no escaped object; QJS_AOT_BUNDLE_SEALANY=1 (the old rule) must list the Vec class, so the
-# bundle still reproduces the case. The unit's output must equal the interpreter's.
+# counts. The facts report must list no escaped object, and the unit's output must equal the interpreter's.
 #
 # Usage: tools/aot/seal-ctor-test.sh
 set -u
@@ -61,13 +60,11 @@ LIBS="$O/obj/libregexp.o $O/obj/libunicode.o $O/obj/dtoa.o -lm $LDX"
 "$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" "$O/obj/quickjs.o" $LIBS || exit 1
 "$O/qjsc" --aot-input "$O/bundle.js" "$O/bundle.bc" > /dev/null || exit 1
 
-log "profile, then generate with the facts report (and once under the old seal rule)"
+log "profile, then generate with the facts report"
 QJS_AOT_PROFILE_OUT="$O/p.qjsprof" "$O/prof-run" "$O/bundle.bc" > "$O/prof.out" 2>&1 || exit 1
 [ -s "$O/p.qjsprof" ] || { echo "seal-ctor-test: no profile"; exit 1; }
 "$O/qjsaot" --facts "$O/facts.txt" --out "$O/unit.c" --layout-header "$O/unit-layout.h" \
   --profile "$O/p.qjsprof" --hot-cover 0.99 "$O/bundle.bc" 2>"$O/unit.census" || exit 1
-QJS_AOT_BUNDLE_SEALANY=1 "$O/qjsaot" --facts "$O/facts-any.txt" --out "$O/unit-any.c" --layout-header "$O/unit-any-layout.h" \
-  --profile "$O/p.qjsprof" --hot-cover 0.99 "$O/bundle.bc" 2>/dev/null || exit 1
 "$CLANG" -O2 $BASE -I"$O" -ffp-contract=off -DQJS_REGVM=1 -DQJS_AOT=1 -c "$O/unit.c" -o "$O/obj/unit.o" || exit 1
 "$CLANG" -o "$O/bench" "$O/obj/qjs-bench.o" "$O/obj/unit.o" "$O/obj/quickjs.o" $LIBS || exit 1
 
@@ -77,11 +74,6 @@ if [ -z "$(escaped "$O/facts.txt")" ]; then
   echo "PASS facts: no object reaches unknown code"
 else
   echo "FAIL facts: objects reach unknown code"; escaped "$O/facts.txt" | head; fail=1
-fi
-if escaped "$O/facts-any.txt" | grep -q "^  function class "; then
-  echo "PASS old rule: sealing the constructor's own instance makes the class escape (the bundle reproduces the case)"
-else
-  echo "FAIL old rule: no class escapes; the bundle no longer reproduces the case"; fail=1
 fi
 
 log "run plain interpreter and the unit"

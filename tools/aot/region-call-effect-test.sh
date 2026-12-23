@@ -71,7 +71,8 @@ QJS_AOT_PROFILE_OUT="$O/p.qjsprof" "$O/prof-run" "$O/train.bc" > "$O/prof.out" 2
 # unit NAME [ENV...]: generate, build and run the program's unit
 unit() {
   local n=$1; shift
-  env "$@" "$O/qjsaot" --report "$O/$n.report" --out "$O/$n.c" --layout-header "$O/$n-layout.h" --profile "$O/p.qjsprof" --all \
+  # bump stays out of line: expanded, the region makes no call to resume after
+  env QJS_AOT_REGION_OOLLOOP=1 "$@" "$O/qjsaot" --report "$O/$n.report" --out "$O/$n.c" --layout-header "$O/$n-layout.h" --profile "$O/p.qjsprof" --all \
     "$O/prog.bc" 2>"$O/$n.census" || return 1
   sed -i "s|#include \"$O/$n-layout.h\"|#include \"$n-layout.h\"|" "$O/$n.c"
   "$CLANG" -O2 $BASE -I"$O" -ffp-contract=off -DQJS_REGVM=1 -DQJS_AOT=1 -c "$O/$n.c" -o "$O/obj/$n.o" || return 1

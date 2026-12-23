@@ -35,7 +35,7 @@ for f in libregexp libunicode dtoa; do "$CLANG" -O2 $BASE -c $S/$f.c -o "$O/obj/
 "$CLANG" -O2 $BASE -c tools/bytecode/qjsc.c -o "$O/obj/qjsc.o" || exit 1
 "$CLANG" -o "$O/run-prof" "$O/obj/qjs-bench.o" "$O/obj/prof.o" $LIBS || exit 1
 "$CLANG" -o "$O/run-plain" "$O/obj/qjs-bench.o" "$O/obj/plain.o" $LIBS || exit 1
-"$CLANG" -o "$O/qjsc" --aot-input "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
+"$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" "$O/obj/plain.o" $LIBS || exit 1
 
 # mk <name> <inlines: 1|0> <v1 source on stdin> <sed script turning v1 into v2>
 mk() { mkdir -p "$O/$1"; echo "$2" > "$O/$1/inl"; cat > "$O/$1/v1.js"; sed "$3" "$O/$1/v1.js" > "$O/$1/v2.js"

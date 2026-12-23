@@ -63,7 +63,7 @@ done
 "$CLANG" -o "$O/prof-run" "$O/obj/qjs-bench.o" \
   "$O/obj/quickjs-prof.o" "$O/obj/libregexp.o" "$O/obj/libunicode.o" "$O/obj/dtoa.o" -lm $LDX || exit 1
 "$CLANG" -O2 $BASE -c tools/bytecode/qjsc.c -o "$O/obj/qjsc.o" || exit 1
-"$CLANG" -o "$O/qjsc" --aot-input "$O/obj/qjsc.o" \
+"$CLANG" -o "$O/qjsc" "$O/obj/qjsc.o" \
   "$O/obj/quickjs.o" "$O/obj/libregexp.o" "$O/obj/libunicode.o" "$O/obj/dtoa.o" -lm $LDX || exit 1
 "$O/qjsc" --aot-input "$O/bundleA.js" "$O/bundleA.bc" > /dev/null || exit 1
 "$O/qjsc" --aot-input "$O/bundleB.js" "$O/bundleB.bc" > /dev/null || exit 1

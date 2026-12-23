@@ -3,9 +3,10 @@
 # unit-script-scan-test.sh -- the scripts a unit was generated from are not scanned at their first evaluation.
 #
 # Two qjsc scripts are loaded one after another; the second stores by a computed key, which the eval scan treats as able to write
-# any name. The unit's facts were derived from both scripts, so the second script's first evaluation must break no layout. A
-# second evaluation of the same script, and source text the unit never saw, are still scanned and break the layout. Every run's
-# output must equal the interpreter's.
+# any name. The unit's facts were derived from both scripts, so the second script's first evaluation must break no fact: the region
+# of `sum` runs. A second evaluation of the same script, and source text the unit never saw, are still scanned and break the facts
+# the region relies on, so its entries are bypassed. A constructor's layout stays in use in every run: only a write of the
+# prototype breaks it. Every run's output must equal the interpreter's.
 #
 # Usage: tools/aot/unit-script-scan-test.sh
 set -u
@@ -64,7 +65,7 @@ QJS_AOT_PROFILE_OUT="$O/p.qjsprof" "$O/prof-run" --shell "$O/once.js" > "$O/prof
 "$CLANG" -O2 $BASE -I"$O" -ffp-contract=off -DQJS_REGVM=1 -DQJS_AOT=1 -c "$O/unit.c" -o "$O/obj/unit.o" || exit 1
 "$CLANG" -o "$O/bench" "$O/obj/qjs-bench.o" "$O/obj/unit.o" "$O/obj/quickjs.o" $L || exit 1
 
-# run <case> <want>: <want> is "none" when no layout may break, "some" when one must.
+# run <case> <want>: <want> is "none" when no fact may break, "some" when one must.
 run() {
   "$O/plain-run" --shell "$O/$1.js" > "$O/$1.plain" 2>&1
   QJS_AOT_STATS=1 "$O/bench" --shell "$O/$1.js" > "$O/$1.aot" 2> "$O/$1.err"
@@ -73,11 +74,10 @@ run() {
   else
     echo "FAIL $1: output differs"; diff "$O/$1.plain" "$O/$1.aot" | head; fail=1
   fi
-  local b; b=$(command grep -oE 'broken=0x[0-9a-f]+' "$O/$1.err" | head -1)
-  case "$2:$b" in
-    none:broken=0x0|some:broken=0x[1-9a-f]*) echo "PASS $1: layouts $b" ;;
-    *) echo "FAIL $1: layouts '$b', want $2 broken"; fail=1 ;;
-  esac
+  local b=none
+  command grep -qE '^aot region .*bypassed-entries=[1-9]' "$O/$1.err" && b=some
+  if [ "$b" = "$2" ]; then echo "PASS $1: $b of the region's entries bypassed"; else echo "FAIL $1: $b of the region's entries bypassed, want $2"; fail=1; fi
+  command grep -q 'broken=0x0' "$O/$1.err" || { echo "FAIL $1: a layout broke"; fail=1; }
 }
 log "run"
 run once none
