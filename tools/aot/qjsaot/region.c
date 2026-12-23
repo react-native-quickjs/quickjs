@@ -4626,8 +4626,8 @@ static void rg_arith(FILE *o, int sub, const char *dst, const char *a, const cha
     fprintf(o, "          if (__builtin_expect(ia_ && ib_, 1)) %s = (JS_VALUE_GET_INT(%s) %s JS_VALUE_GET_INT(%s)) ? JS_TRUE : JS_FALSE;\n", dst, a, cmp, b);
     fprintf(o, "          else {\n");
   }
-  fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, xl);
-  fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, xl);
+  fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, xl);
+  fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, xl);
   if (opc != NULL) fprintf(o, "          %s = __JS_NewFloat64(x_ %s y_); } }\n", dst, opc);
   else fprintf(o, "          %s = x_ %s y_ ? JS_TRUE : JS_FALSE; } }\n", dst, cmp);
 }
@@ -6510,8 +6510,8 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         } else {
         /* two ints compare as ints, any other two numbers as doubles (NaN compares false, as the engine's), anything else leaves */
         fprintf(o, "        { int c_; if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT, 1)) c_ = JS_VALUE_GET_INT(%sv%d) %s JS_VALUE_GET_INT(%sv%d);\n", I->pfx, a, I->pfx, bb, I->pfx, a, cmp, I->pfx, bb);
-        fprintf(o, "          else { double x_, y_; if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) x_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, a, I->pfx, a, I->pfx, a, I->pfx, a, xl2);
-        fprintf(o, "            if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) y_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, bb, I->pfx, bb, I->pfx, bb, I->pfx, bb, xl2);
+        fprintf(o, "          else { double x_, y_; if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) x_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, a, I->pfx, a, I->pfx, a, I->pfx, a, xl2);
+        fprintf(o, "            if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT) y_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, bb, I->pfx, bb, I->pfx, bb, I->pfx, bb, xl2);
         fprintf(o, "            c_ = x_ %s y_; }\n", cmp);
         fprintf(o, "          if (c_ %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n",
                 (last->sub & 0x40) ? "== 0" : "!= 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
@@ -6527,7 +6527,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         if (last->rop == ROP_branch_null || last->rop == ROP_branch_not_null)
           fprintf(o, "        { int nv_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_NULL;\n", I->pfx, a);
         else
-          fprintf(o, "        { int tg_ = JS_VALUE_GET_TAG(%sv%d), nv_ = tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED;\n          if (__builtin_expect(tg_ == JS_TAG_OBJECT && Q2_HTMLDDA(ctx), 0)) goto %s;\n", I->pfx, a, xl2);
+          fprintf(o, "        { int tg_ = Q2_TAG(%sv%d), nv_ = tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED;\n          if (__builtin_expect(tg_ == JS_TAG_OBJECT && Q2_HTMLDDA(ctx), 0)) goto %s;\n", I->pfx, a, xl2);
         fprintf(o, "          if (nv_ %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n", neg ? "== 0" : "!= 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
       } else if (last != NULL && last->op == Q2_OP_BRANCH && B->nsucc == 2 && last->rop != ROP_branch_if && last->rop != ROP_branch_if_not) {
         return rg_fail(c, "pc %d: a branch kind the region does not know (rop %d)", last->pc, (int)last->rop);
@@ -6552,7 +6552,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                    "          else if (tg_ == JS_TAG_OBJECT) { if (__builtin_expect(Q2_HTMLDDA(ctx), 0)) goto %s; tv_ = 1; }\n"
                    "          else if (tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_NULL) tv_ = 0;\n"
                    "          else if (tg_ == JS_TAG_STRING) tv_ = (*(const uint32_t *)((const unsigned char *)JS_VALUE_GET_PTR(%sv%d) + QJS_AOT_OFF_JSSTRING_LEN_BITS) & 0x7fffffffu) != 0;\n"
-                   "          else if (tg_ == JS_TAG_FLOAT64) { double d_ = JS_VALUE_GET_FLOAT64(%sv%d); tv_ = d_ != 0 && d_ == d_; }\n"
+                   "          else if (Q2_TF64(tg_)) { double d_ = JS_VALUE_GET_FLOAT64(%sv%d); tv_ = d_ != 0 && d_ == d_; }\n"
                    "          else goto %s;\n",
                 I->pfx, a, I->pfx, a, xl2, I->pfx, a, I->pfx, a, xl2);
         fprintf(o, "          if (tv_ %s) { %s goto %sB%d; } else { %s goto %sB%d; } }\n",
@@ -9159,9 +9159,9 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   /* the list starts in the region's stack buffer (a negative capacity) and moves to the heap when it fills */
   fprintf(o, "static __attribute__((noinline)) void rg_own_grow(JSValue **p, int *cap) { int oc = *cap < 0 ? -*cap : *cap, nc = oc * 2; JSValue *q = *cap < 0 ? malloc((size_t)nc * sizeof(JSValue)) : realloc(*p, (size_t)nc * sizeof(JSValue)); if (q == NULL) abort(); if (*cap < 0) { memcpy(q, *p, (size_t)oc * sizeof(JSValue));\n#ifdef Q2_REGION_YOUNG\n  for (int i = 0; i < oc; i++) if (Q2_YVAL(q[i])) q2_note_young_(q[i]); /* the young collection does not scan the heap */\n#endif\n  } *p = q; *cap = nc; }\n");
   if (getenv("QJS_AOT_KO_NUMNORM") != NULL)   /* (the knock-out: the unguarded conversion, whose result for a double outside int32 the optimizer may assume away) */
-    fprintf(o, "static inline __attribute__((always_inline)) JSValue rg_numnorm(JSValue v)\n{\n  if (JS_VALUE_GET_TAG(v) == JS_TAG_FLOAT64) { double d = JS_VALUE_GET_FLOAT64(v); int32_t i = (int32_t)d; if (d == (double)i && !(i == 0 && __builtin_signbit(d))) return JS_MKVAL(JS_TAG_INT, i); }\n  return v;\n}\n");
+    fprintf(o, "static inline __attribute__((always_inline)) JSValue rg_numnorm(JSValue v)\n{\n  if (Q2_ISF64(v)) { double d = JS_VALUE_GET_FLOAT64(v); int32_t i = (int32_t)d; if (d == (double)i && !(i == 0 && __builtin_signbit(d))) return JS_MKVAL(JS_TAG_INT, i); }\n  return v;\n}\n");
   else
-  fprintf(o, "static inline __attribute__((always_inline)) JSValue rg_numnorm(JSValue v)\n{\n  if (JS_VALUE_GET_TAG(v) == JS_TAG_FLOAT64) { double d = JS_VALUE_GET_FLOAT64(v); if (d >= -2147483648.0 && d <= 2147483647.0) { int32_t i = (int32_t)d; if (d == (double)i && !(i == 0 && __builtin_signbit(d))) return JS_MKVAL(JS_TAG_INT, i); } }\n  return v;\n}\n");
+  fprintf(o, "static inline __attribute__((always_inline)) JSValue rg_numnorm(JSValue v)\n{\n  if (Q2_ISF64(v)) { double d = JS_VALUE_GET_FLOAT64(v); if (d >= -2147483648.0 && d <= 2147483647.0) { int32_t i = (int32_t)d; if (d == (double)i && !(i == 0 && __builtin_signbit(d))) return JS_MKVAL(JS_TAG_INT, i); } }\n  return v;\n}\n");
   fprintf(o, "static inline __attribute__((always_inline)) void rg_own_add(JSValue **p, int *n, int *cap, JSValue v) { if (*n >= (*cap < 0 ? -*cap : *cap)) rg_own_grow(p, cap); (*p)[(*n)++] = v; }\n");
   /* A young cell is held like any other: the stack scan pins it only while it is young, and once promoted a full collection frees one in a dead cycle that no count
      holds, so the list takes a reference for a borrowed value and keeps the one it is handed. */
@@ -9230,7 +9230,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "      double d_; int32_t n_; void *base_ = *(void **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); uint32_t len_ = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n");
   fprintf(o, "      if ((uint32_t)JS_VALUE_GET_INT(k) >= len_) return 0;\n      i = (uint32_t)JS_VALUE_GET_INT(k);\n");
   fprintf(o, "      if (JS_VALUE_GET_TAG(v) == JS_TAG_INT) { n_ = JS_VALUE_GET_INT(v); d_ = (double)n_; }\n");
-  fprintf(o, "      else if (JS_VALUE_GET_TAG(v) == JS_TAG_FLOAT64) { d_ = JS_VALUE_GET_FLOAT64(v); n_ = q2_toi32(d_); }\n      else return 0;\n");
+  fprintf(o, "      else if (Q2_ISF64(v)) { d_ = JS_VALUE_GET_FLOAT64(v); n_ = q2_toi32(d_); }\n      else return 0;\n");
   fprintf(o, "      if (cl_ == QJS_AOT_CLASS_FLOAT32_ARRAY) ((float *)base_)[i] = (float)d_;\n      else if (cl_ == QJS_AOT_CLASS_FLOAT64_ARRAY) ((double *)base_)[i] = d_;\n");
   fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT32_ARRAY || cl_ == QJS_AOT_CLASS_UINT32_ARRAY) ((int32_t *)base_)[i] = n_;\n");
   fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY) ((int16_t *)base_)[i] = (int16_t)n_;\n");

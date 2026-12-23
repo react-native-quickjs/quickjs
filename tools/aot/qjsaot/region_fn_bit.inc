@@ -8,9 +8,9 @@ static int rg_knockbuild(void) { static int v = -1; if (v < 0) v = getenv("QJS_A
 /* `int32_t var` = ToInt32 of the number in `a` (C text of a JSValue); any other tag leaves through xl. The double path is q2_toi32 (total, no exit). */
 static void rg_toi32(FILE *o, const char *var, const char *a, const char *xl, const char *knob) {
   if (knob != NULL && rg_knockbuild())
-    fprintf(o, "          if (getenv(\"%s\")) %s = JS_VALUE_GET_TAG(%s) == JS_TAG_INT ? JS_VALUE_GET_INT(%s) : JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64 ? (int32_t)JS_VALUE_GET_FLOAT64(%s) : 0; else\n", knob, var, a, a, a, a);
+    fprintf(o, "          if (getenv(\"%s\")) %s = JS_VALUE_GET_TAG(%s) == JS_TAG_INT ? JS_VALUE_GET_INT(%s) : Q2_ISF64(%s) ? (int32_t)JS_VALUE_GET_FLOAT64(%s) : 0; else\n", knob, var, a, a, a, a);
   /* undefined and null are NaN and 0, a boolean is 0 or 1: ToInt32 of each, with no code run */
-  fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) %s = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) %s = q2_toi32(JS_VALUE_GET_FLOAT64(%s)); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED || JS_VALUE_GET_TAG(%s) == JS_TAG_NULL) %s = 0; else if (JS_VALUE_GET_TAG(%s) == JS_TAG_BOOL) %s = JS_VALUE_GET_INT(%s); else goto %s;\n", a, var, a, a, var, a, a, a, var, a, var, a, xl);
+  fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) %s = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) %s = q2_toi32(JS_VALUE_GET_FLOAT64(%s)); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED || JS_VALUE_GET_TAG(%s) == JS_TAG_NULL) %s = 0; else if (JS_VALUE_GET_TAG(%s) == JS_TAG_BOOL) %s = JS_VALUE_GET_INT(%s); else goto %s;\n", a, var, a, a, var, a, a, a, var, a, var, a, xl);
 }
 
 /* dst = a <sub> b for OR AND XOR SHL SAR SHR MOD; b is C text of a JSValue, or NULL for the immediate `imm`. Returns 0 when sub is none of them. */
@@ -33,9 +33,9 @@ static int rg_bitop(FILE *o, int sub, const char *dst, const char *a, const char
     else
       fprintf(o, "            if (r_ == 0 && x_ < 0) %s = __JS_NewFloat64(-0.0); else %s = JS_MKVAL(JS_TAG_INT, r_); } }\n", dst, dst);
     fprintf(o, "          else { double x_, y_, r_; int32_t t_;\n");
-    fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) x_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, a, xl);
+    fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) x_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", a, a, a, a, xl);
     if (b != NULL)
-      fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) y_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, b, xl);
+      fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) y_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) y_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", b, b, b, b, xl);
     else fprintf(o, "          y_ = (double)%d;\n", (int)imm);
     fprintf(o, "          r_ = fmod(x_, y_); t_ = r_ >= -2147483648.0 && r_ <= 2147483647.0 ? (int32_t)r_ : 0;\n");
     fprintf(o, "          %s = E_SEL(r_ == (double)t_ && !(t_ == 0 && __builtin_signbit(r_)) && r_ >= -2147483648.0 && r_ <= 2147483647.0, JS_MKVAL(JS_TAG_INT, t_), __JS_NewFloat64(r_)); } }\n", dst);
@@ -83,7 +83,7 @@ static int rg_cmpimm(RCtx *c, const RInst *I, const Q2Insn *in, int dv, int u0, 
     fprintf(o, "        { int c_;\n");
     if (rg_knockbuild()) fprintf(o, "          if (getenv(\"QJS_AOT_REGION_NOCMPIMM\") && JS_VALUE_GET_TAG(%s) == JS_TAG_INT) c_ = JS_VALUE_GET_INT(%s) %s %d + 1; else\n", a_, a_, op, (int)imm);
     fprintf(o, "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) c_ = JS_VALUE_GET_INT(%s) %s %d;\n", a_, a_, op, (int)imm);
-    fprintf(o, "          else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) c_ = JS_VALUE_GET_FLOAT64(%s) %s (double)%d;\n", a_, a_, op, (int)imm);
+    fprintf(o, "          else if (Q2_ISF64(%s)) c_ = JS_VALUE_GET_FLOAT64(%s) %s (double)%d;\n", a_, a_, op, (int)imm);
     if (strict) fprintf(o, "          else c_ = %d;   /* a different type is never strictly equal */\n", negate ? 1 : 0);
     else if (eqf) fprintf(o, "          else if (JS_VALUE_GET_TAG(%s) == JS_TAG_NULL || JS_VALUE_GET_TAG(%s) == JS_TAG_UNDEFINED) c_ = %d;   /* null and undefined are never == a number */\n          else goto %s;\n", a_, a_, negate ? 1 : 0, xl);
     else fprintf(o, "          else goto %s;\n", xl);

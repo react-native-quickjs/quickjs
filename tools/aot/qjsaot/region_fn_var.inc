@@ -855,7 +855,7 @@ static void rg_emit_load_conv(FILE *o, const RInst *I, int v, const char *src, c
   else snprintf(ib, sizeof(ib), "(double)JS_VALUE_GET_INT(%s)", src);
   if (rg_f64_knob("QJS_AOT_REGION_F64NOGUARD")) snprintf(other, sizeof(other), "{ if (!%s) goto %s; %sd%d = JS_VALUE_GET_FLOAT64(%s); }", RG_KN("NOGUARD"), xl, I->pfx, v, src);
   else snprintf(other, sizeof(other), "goto %s;", xl);
-  fprintf(o, "        { int tg_ = JS_VALUE_GET_TAG(%s); if (tg_ == JS_TAG_FLOAT64) %sd%d = JS_VALUE_GET_FLOAT64(%s); else if (__builtin_expect(tg_ == JS_TAG_INT, 1)) %sd%d = %s; else %s }\n",
+  fprintf(o, "        { int tg_ = Q2_TAG(%s); if (Q2_TF64(tg_)) %sd%d = JS_VALUE_GET_FLOAT64(%s); else if (__builtin_expect(tg_ == JS_TAG_INT, 1)) %sd%d = %s; else %s }\n",
           src, I->pfx, v, src, I->pfx, v, ib, other);
 }
 
@@ -968,7 +968,7 @@ static int rg_ty_op(RCtx *c, RInst *I, const Q2Insn *in, int dv, int dv2, int u0
         if (rg_tyof(I, dv) == RT_I32)
           rs_add(&c->hoist, "    int32_t rgh_%d; { JSValue t_ = %s; if (__builtin_expect(JS_VALUE_GET_TAG(t_) != JS_TAG_INT, 0)) return aot_g_%s(ctx, f, fr, entry_pc); rgh_%d = JS_VALUE_GET_INT(t_); }\n", k_, cpt_, c->hex, k_);
         else
-          rs_add(&c->hoist, "    double rgh_%d; { JSValue t_ = %s; int tg_ = JS_VALUE_GET_TAG(t_); if (tg_ == JS_TAG_FLOAT64) rgh_%d = JS_VALUE_GET_FLOAT64(t_); else if (tg_ == JS_TAG_INT) rgh_%d = (double)JS_VALUE_GET_INT(t_); else return aot_g_%s(ctx, f, fr, entry_pc); }\n", k_, cpt_, k_, k_, c->hex);
+          rs_add(&c->hoist, "    double rgh_%d; { JSValue t_ = %s; int tg_ = Q2_TAG(t_); if (Q2_TF64(tg_)) rgh_%d = JS_VALUE_GET_FLOAT64(t_); else if (tg_ == JS_TAG_INT) rgh_%d = (double)JS_VALUE_GET_INT(t_); else return aot_g_%s(ctx, f, fr, entry_pc); }\n", k_, cpt_, k_, k_, c->hex);
       }
       fprintf(o, "        %s = rgh_%d;\n", dn, k_);
       return 1;

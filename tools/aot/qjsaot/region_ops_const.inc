@@ -78,25 +78,25 @@
               return rg_fail(c, "pc %d: unary sub-operation %d is not in the region subset", in->pc, sub);
           }
           if (c->emit) {
-            fprintf(o, "        { JSValue x_ = %sv%d; int tg_ = JS_VALUE_GET_TAG(x_); (void)tg_;\n", P, u0);
+            fprintf(o, "        { JSValue x_ = %sv%d; int tg_ = Q2_TAG(x_); (void)tg_;\n", P, u0);
             switch (sub) {
               case REG_UN_NEG:
                 fprintf(o, "          if (tg_ == JS_TAG_INT) { int32_t i_ = JS_VALUE_GET_INT(x_); %sv%d = i_ == 0 ? __JS_NewFloat64(-0.0) : i_ == INT32_MIN ? __JS_NewFloat64(2147483648.0) : JS_MKVAL(JS_TAG_INT, -i_); }\n", P, dv);
-                fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) %sv%d = __JS_NewFloat64(-JS_VALUE_GET_FLOAT64(x_)); else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          else if (Q2_TF64(tg_)) %sv%d = __JS_NewFloat64(-JS_VALUE_GET_FLOAT64(x_)); else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_INC:
                 fprintf(o, "          if (tg_ == JS_TAG_INT) { int32_t i_ = JS_VALUE_GET_INT(x_); %sv%d = i_ == INT32_MAX ? __JS_NewFloat64(2147483648.0) : JS_MKVAL(JS_TAG_INT, i_ + 1); }\n", P, dv);
-                fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) %sv%d = __JS_NewFloat64(JS_VALUE_GET_FLOAT64(x_) + 1); else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          else if (Q2_TF64(tg_)) %sv%d = __JS_NewFloat64(JS_VALUE_GET_FLOAT64(x_) + 1); else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_DEC:
                 fprintf(o, "          if (tg_ == JS_TAG_INT) { int32_t i_ = JS_VALUE_GET_INT(x_); %sv%d = i_ == INT32_MIN ? __JS_NewFloat64(-2147483649.0) : JS_MKVAL(JS_TAG_INT, i_ - 1); }\n", P, dv);
-                fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) %sv%d = __JS_NewFloat64(JS_VALUE_GET_FLOAT64(x_) - 1); else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          else if (Q2_TF64(tg_)) %sv%d = __JS_NewFloat64(JS_VALUE_GET_FLOAT64(x_) - 1); else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_NOT:
                 fprintf(o, "          if (tg_ == JS_TAG_INT) %sv%d = JS_MKVAL(JS_TAG_INT, ~JS_VALUE_GET_INT(x_)); else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_PLUS: case REG_UN_TO_NUMERIC:
-                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_FLOAT64) %sv%d = x_; else goto %s; }\n", P, dv, xl);
+                fprintf(o, "          if (tg_ == JS_TAG_INT || Q2_TF64(tg_)) %sv%d = x_; else goto %s; }\n", P, dv, xl);
                 break;
               case REG_UN_IS_UNDEFINED:
                 fprintf(o, "          %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; }\n", P, dv);
@@ -110,7 +110,7 @@
               case REG_UN_LNOT:
                 /* every tag at or below undefined is its payload's zero test (an int, a bool, null, undefined); a double is zero or NaN; an object, a string, a symbol take the engine's */
                 fprintf(o, "          if (JS_TAG_IS_INT_LIKE(tg_)) %sv%d = JS_VALUE_GET_INT(x_) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
-                fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) { double d_ = JS_VALUE_GET_FLOAT64(x_); %sv%d = d_ == 0 || d_ != d_ ? JS_TRUE : JS_FALSE; }\n", P, dv);
+                fprintf(o, "          else if (Q2_TF64(tg_)) { double d_ = JS_VALUE_GET_FLOAT64(x_); %sv%d = d_ == 0 || d_ != d_ ? JS_TRUE : JS_FALSE; }\n", P, dv);
                 /* an object is truthy (no code runs) unless it is an HTMLDDA object, which leaves */
                 /* a flat string is false when empty */
                 fprintf(o, "          else if (tg_ == JS_TAG_STRING) %sv%d = (*(const uint32_t *)((const unsigned char *)JS_VALUE_GET_PTR(x_) + QJS_AOT_OFF_JSSTRING_LEN_BITS) & 0x7fffffffu) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
@@ -132,10 +132,10 @@
                         e_builtin_atom_id("undefined"), e_builtin_atom_id("object"), e_builtin_atom_id("boolean"), P, dv, P, dv);
                 break;
               case REG_UN_TYPEOF_IS_UNDEFINED:
-                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 0 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
+                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || Q2_TF64(tg_)) %sv%d = tg_ == JS_TAG_UNDEFINED ? JS_TRUE : JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 0 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
                 break;
               case REG_UN_TYPEOF_IS_FUNCTION:
-                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || tg_ == JS_TAG_FLOAT64) %sv%d = JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 2 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
+                fprintf(o, "          if (tg_ == JS_TAG_INT || tg_ == JS_TAG_BOOL || tg_ == JS_TAG_NULL || tg_ == JS_TAG_UNDEFINED || tg_ == JS_TAG_STRING || Q2_TF64(tg_)) %sv%d = JS_FALSE; else if (tg_ == JS_TAG_OBJECT) %sv%d = qjs_aot_obj_typeof(ctx, x_) == 2 ? JS_TRUE : JS_FALSE; else goto %s; }\n", P, dv, P, dv, xl);
                 break;
             }
           }
@@ -170,8 +170,8 @@
             if (sub == REG_BIN_POW) {
               /* `a ** constant`, as ROP_pow: the IEEE pow except that a non-finite exponent of +-1 is NaN; two ints give an int when the result is one */
               fprintf(o, "          double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%s) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(kc_) == JS_TAG_INT;\n", an);
-              fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", an, an, an, xl);
-              fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(kc_); else if (JS_VALUE_GET_TAG(kc_) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(kc_); else goto %s;\n", xl);
+              fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%s); else if (Q2_ISF64(%s)) x_ = JS_VALUE_GET_FLOAT64(%s); else goto %s;\n", an, an, an, xl);
+              fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(kc_); else if (Q2_ISF64(kc_)) y_ = JS_VALUE_GET_FLOAT64(kc_); else goto %s;\n", xl);
               fprintf(o, "          d_ = (!__builtin_isfinite(y_) && __builtin_fabs(x_) == 1.0) ? __builtin_nan(\"\") : __builtin_pow(x_, y_);\n");
               fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %s = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", dn);
               fprintf(o, "          else %s = __JS_NewFloat64(d_);\n", dn);

@@ -25,8 +25,8 @@
           if (dv < 0 || u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: arithmetic", in->pc);
           if (c->emit) {
             fprintf(o, "        { double x_, y_, d_; int ia_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT, ib_ = JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT;\n", I->pfx, u0, I->pfx, u1);
-            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
-            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
+            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
+            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
             fprintf(o, "          d_ = (!__builtin_isfinite(y_) && __builtin_fabs(x_) == 1.0) ? __builtin_nan(\"\") : __builtin_pow(x_, y_);\n");
             fprintf(o, "          if (ia_ && ib_ && d_ >= -2147483648.0 && d_ <= 2147483647.0 && d_ == (double)(int32_t)d_ && !(d_ == 0 && __builtin_signbit(d_))) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)d_);\n", I->pfx, dv);
             fprintf(o, "          else %sv%d = __JS_NewFloat64(d_); }\n", I->pfx, dv);
@@ -58,8 +58,8 @@
                          "            if (__builtin_expect(r_ == 0 || rgon_ >= RG_OWNCAP, 0)) { if (r_ > 0) JS_FreeValue(ctx, s_); goto %s; }\n"
                          "            rg_own_put(ctx, &rgo_, &rgon_, &rgoc_, s_); %sv%d = s_;\n", I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
             fprintf(o, "          } else {\n");
-            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
-            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_FLOAT64) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
+            fprintf(o, "          if (ia_) x_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) x_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u0, I->pfx, u0, I->pfx, u0, xl);
+            fprintf(o, "          if (ib_) y_ = JS_VALUE_GET_INT(%sv%d); else if (Q2_ISF64(%sv%d)) y_ = JS_VALUE_GET_FLOAT64(%sv%d); else goto %s;\n", I->pfx, u1, I->pfx, u1, I->pfx, u1, xl);
             fprintf(o, "          %sv%d = __JS_NewFloat64(x_ %s y_); } }\n", I->pfx, dv, opc);
           }
           break;

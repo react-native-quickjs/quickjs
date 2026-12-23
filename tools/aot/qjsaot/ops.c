@@ -1917,8 +1917,8 @@ static int emit_native_branch_cmp(
       "        _c = q2_cmp_int(%d, JS_VALUE_GET_INT(_a), "
       "JS_VALUE_GET_INT(_b));\n",
       base);
-  fprintf(f, "    } else if (JS_VALUE_GET_TAG(_a) == JS_TAG_FLOAT64 &&\n");
-  fprintf(f, "             JS_VALUE_GET_TAG(_b) == JS_TAG_FLOAT64) {\n");
+  fprintf(f, "    } else if (Q2_ISF64(_a) &&\n");
+  fprintf(f, "             Q2_ISF64(_b)) {\n");
   fprintf(
       f,
       "        _c = q2_cmp_double(%d, JS_VALUE_GET_FLOAT64(_a), "
@@ -6636,9 +6636,9 @@ static int emit_typed_var_ref_load(
     fprintf(
         f,
         "    { JSValue _c = qjs_aot_get_var_ref(f, %d);\n"
-        "      int _tg = JS_VALUE_GET_TAG(_c);\n"
+        "      int _tg = Q2_TAG(_c);\n"
         "      if (_tg == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_c);\n"
-        "      else if (_tg == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_c);\n"
+        "      else if (Q2_TF64(_tg)) d%u = JS_VALUE_GET_FLOAT64(_c);\n"
         "      else E_GOTO(vx, %d); }\n",
         slot, (unsigned)d, (unsigned)d, in->pc);
   } else if (t->lb[d] == E_LB_BOOL) {
@@ -7463,9 +7463,9 @@ static int emit_typed_opcall(
         e_sweep_guard(f, "dx", in->next);
         fprintf(
             f,
-            "    { JSValue _r = AOT_REG(fr, %d); int _tg = JS_VALUE_GET_TAG(_r);\n"
+            "    { JSValue _r = AOT_REG(fr, %d); int _tg = Q2_TAG(_r);\n"
             "      if (_tg == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_r);\n"
-            "      else if (_tg == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_r);\n"
+            "      else if (Q2_TF64(_tg)) d%u = JS_VALUE_GET_FLOAT64(_r);\n"
             "      else E_GOTO(dx, %d); }\n",
             reg * Q2_RS, (unsigned)v, (unsigned)v, in->next);
         any = 1;
@@ -7962,8 +7962,8 @@ static int emit_typed_branch_loc(
       f,
       "    if (__builtin_expect(JS_VALUE_IS_BOTH_INT(_a, _b), 1))\n"
       "        c_ = (JS_VALUE_GET_INT(_a) %s JS_VALUE_GET_INT(_b)) ^ %d;\n"
-      "    else if ((JS_VALUE_GET_TAG(_a) == JS_TAG_INT || JS_VALUE_GET_TAG(_a) == JS_TAG_FLOAT64) &&\n"
-      "             (JS_VALUE_GET_TAG(_b) == JS_TAG_INT || JS_VALUE_GET_TAG(_b) == JS_TAG_FLOAT64))\n"
+      "    else if ((JS_VALUE_GET_TAG(_a) == JS_TAG_INT || Q2_ISF64(_a)) &&\n"
+      "             (JS_VALUE_GET_TAG(_b) == JS_TAG_INT || Q2_ISF64(_b)))\n"
       "        c_ = ((JS_VALUE_GET_TAG(_a) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(_a) : JS_VALUE_GET_FLOAT64(_a)) %s\n"
       "              (JS_VALUE_GET_TAG(_b) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(_b) : JS_VALUE_GET_FLOAT64(_b))) ^ %d;\n",
       cop, inv, cop, inv);
@@ -9023,7 +9023,7 @@ static int emit_typed_elem_read(
             f,
             "        if (JS_VALUE_GET_TAG(_e) == JS_TAG_INT) d%u = "
             "(double)JS_VALUE_GET_INT(_e);\n"
-            "        else if (JS_VALUE_GET_TAG(_e) == JS_TAG_FLOAT64) d%u = "
+            "        else if (Q2_ISF64(_e)) d%u = "
             "JS_VALUE_GET_FLOAT64(_e);\n"
             "        else { AOT_SET_B(ctx, fr, %d, _e); E_GOTO(dx, %d); }\n",
             (unsigned)dv, (unsigned)dv, dreg * Q2_RS, in->next);
@@ -12703,7 +12703,7 @@ static int emit_alloc_op(
     fprintf(
         f,
         "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_o);\n"
-        "        else if (JS_VALUE_GET_TAG(_o) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_o);\n"
+        "        else if (Q2_ISF64(_o)) d%u = JS_VALUE_GET_FLOAT64(_o);\n"
         "        else E_GOTO(dx, %d);\n",
         (unsigned)dv, (unsigned)dv, in->next);
   }
@@ -13420,7 +13420,7 @@ static int emit_pure_call(
         fprintf(
             f,
             "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_o);\n"
-            "        else if (JS_VALUE_GET_TAG(_o) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_o);\n"
+            "        else if (Q2_ISF64(_o)) d%u = JS_VALUE_GET_FLOAT64(_o);\n"
             "        else %s\n",
             (unsigned)dv, (unsigned)dv, miss);
     }
@@ -13469,7 +13469,7 @@ static void e_builtin_call_tail(
         f,
         "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_INT) d%u = "
         "(double)JS_VALUE_GET_INT(_o);\n"
-        "        else if (JS_VALUE_GET_TAG(_o) == JS_TAG_FLOAT64) d%u = "
+        "        else if (Q2_ISF64(_o)) d%u = "
         "JS_VALUE_GET_FLOAT64(_o);\n"
         "        else E_GOTO(dx, %d);\n",
         (unsigned)dv, (unsigned)dv, in->next);
@@ -14256,7 +14256,7 @@ static int emit_typed_call(
           f,
           "        if (JS_VALUE_GET_TAG(_o) == JS_TAG_INT) d%u = "
           "(double)JS_VALUE_GET_INT(_o);\n"
-          "        else if (JS_VALUE_GET_TAG(_o) == JS_TAG_FLOAT64) d%u = "
+          "        else if (Q2_ISF64(_o)) d%u = "
           "JS_VALUE_GET_FLOAT64(_o);\n"
           "        else E_GOTO(dx, %d);\n",
           (unsigned)dv, (unsigned)dv, in->next);
@@ -14594,7 +14594,7 @@ static int emit_typed_global_read(
       fprintf(
           f,
           "      if (JS_VALUE_GET_TAG(_g) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_g);\n"
-          "      else if (JS_VALUE_GET_TAG(_g) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_g);\n"
+          "      else if (Q2_ISF64(_g)) d%u = JS_VALUE_GET_FLOAT64(_g);\n"
           "      else E_GOTO(vx, %d);\n",
           (unsigned)dv, (unsigned)dv, in->pc);
     fprintf(f, "    }\n");
@@ -14667,7 +14667,7 @@ static int emit_typed_global_read(
           f,
           "        if (JS_VALUE_GET_TAG(_g) == JS_TAG_INT) d%u = "
           "(double)JS_VALUE_GET_INT(_g);\n"
-          "        else if (JS_VALUE_GET_TAG(_g) == JS_TAG_FLOAT64) d%u = "
+          "        else if (Q2_ISF64(_g)) d%u = "
           "JS_VALUE_GET_FLOAT64(_g);\n"
           "        else { AOT_SET_B(ctx, fr, %d, _g); E_GOTO(dx, %d); }\n",
           (unsigned)dv, (unsigned)dv, dreg * Q2_RS, in->next);
@@ -14824,7 +14824,7 @@ static int emit_typed_strict_eq(
     e_cmp_expr(ex, sizeof(ex), REG_BIN_STRICT_EQ, t, av, bv, 1, 1);
     fprintf(
         f,
-        "      else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64)\n"
+        "      else if (Q2_ISF64(v%u))\n"
         "          _e = %s;\n",
         (unsigned)tv, ex);
     {
@@ -14916,8 +14916,8 @@ static int emit_tag_cmp_value(
       f,
       "      if (__builtin_expect(JS_VALUE_IS_BOTH_INT(v%u, v%u), 1))\n"
       "        c_ = JS_VALUE_GET_INT(v%u) %s JS_VALUE_GET_INT(v%u);\n"
-      "      else if ((JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64) &&\n"
-      "               (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64))\n"
+      "      else if ((JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || Q2_ISF64(v%u)) &&\n"
+      "               (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || Q2_ISF64(v%u)))\n"
       "        c_ = (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(v%u) : JS_VALUE_GET_FLOAT64(v%u)) %s\n"
       "             (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT ? (double)JS_VALUE_GET_INT(v%u) : JS_VALUE_GET_FLOAT64(v%u));\n",
       (unsigned)av, (unsigned)bv, (unsigned)av, cop, (unsigned)bv, (unsigned)av, (unsigned)av,
@@ -15419,7 +15419,7 @@ static int emit_typed_field_chain(
     e_sweep_guard(f, "dx", in->next);
     fprintf(f, "          if (__builtin_expect(!(");
     if (t->lb[d1v] == E_LB_I32) fprintf(f, "Q2_I32_OK(_c1, i%u)", (unsigned)d1v);
-    else if (t->lb[d1v] == E_LB_F64) fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_INT ? (d%u = (double)JS_VALUE_GET_INT(_c1), 1) : JS_VALUE_GET_TAG(_c1) == JS_TAG_FLOAT64 ? (d%u = JS_VALUE_GET_FLOAT64(_c1), 1) : 0)", (unsigned)d1v, (unsigned)d1v);
+    else if (t->lb[d1v] == E_LB_F64) fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_INT ? (d%u = (double)JS_VALUE_GET_INT(_c1), 1) : Q2_ISF64(_c1) ? (d%u = JS_VALUE_GET_FLOAT64(_c1), 1) : 0)", (unsigned)d1v, (unsigned)d1v);
     else fprintf(f, "(JS_VALUE_GET_TAG(_c1) == JS_TAG_BOOL ? (b%u = JS_VALUE_GET_BOOL(_c1), 1) : 0)", (unsigned)d1v);
     fprintf(f, "), 0)) { AOT_SET_B(ctx, fr, %d, _c1); E_GOTO(dx, %d); }\n", d1reg * Q2_RS, in->next);
   }
@@ -15740,7 +15740,7 @@ static int emit_hit_result(
         f,
         "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) d%u = "
         "(double)JS_VALUE_GET_INT(%s);\n"
-        "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) d%u = "
+        "        else if (Q2_ISF64(%s)) d%u = "
         "JS_VALUE_GET_FLOAT64(%s);\n"
         "        else { %s(ctx, fr, %d, %s); E_GOTO(dx, %d); }\n",
         raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, g_e_hit_set, dreg * Q2_RS, raw, in->next);
@@ -16073,7 +16073,7 @@ static int emit_ta_region_write(
     fprintf(f, "      if (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT) {\n", (unsigned)vv);
     fprintf(f, "        int32_t _xi = JS_VALUE_GET_INT(v%u);\n", (unsigned)vv);
     e_ta_store_stmt(f, &ti, (unsigned)root, 0, "_xi");
-    fprintf(f, "      } else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64) {\n", (unsigned)vv);
+    fprintf(f, "      } else if (Q2_ISF64(v%u)) {\n", (unsigned)vv);
     fprintf(f, "        double _xd = JS_VALUE_GET_FLOAT64(v%u);\n", (unsigned)vv);
     e_ta_store_stmt(f, &ti, (unsigned)root, 1, "_xd");
     fprintf(f, "      } else E_GOTO(vx, %d);\n", in->pc);
@@ -16275,7 +16275,7 @@ static int emit_elem_region_read(
     fprintf(
         f,
         "      if (JS_VALUE_GET_TAG(_e) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_e);\n"
-        "      else if (JS_VALUE_GET_TAG(_e) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_e);\n"
+        "      else if (Q2_ISF64(_e)) d%u = JS_VALUE_GET_FLOAT64(_e);\n"
         "      else E_GOTO(vx, %d);\n",
         (unsigned)dv, (unsigned)dv, in->pc);
   else if (t->lb[dv] == E_LB_BOOL)
@@ -16360,7 +16360,7 @@ static int emit_pk_region_write(
       fprintf(
           f,
           "      if (__builtin_expect(JS_VALUE_GET_TAG(v%u) == JS_TAG_INT, 0)) ((double *)pkp%u)[_i] = (double)JS_VALUE_GET_INT(v%u);\n"
-          "      else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64) ((double *)pkp%u)[_i] = JS_VALUE_GET_FLOAT64(v%u);\n"
+          "      else if (Q2_ISF64(v%u)) ((double *)pkp%u)[_i] = JS_VALUE_GET_FLOAT64(v%u);\n"
           "      else E_GOTO(vx, %d);\n",
           (unsigned)vv, (unsigned)root, (unsigned)vv, (unsigned)vv, (unsigned)root, (unsigned)vv, in->pc);
     else
@@ -18668,7 +18668,7 @@ static int emit_typed_inc_branch(
         f,
         "    if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_INT, 1))\n"
         "        c_ = (%s < JS_VALUE_GET_INT(%s));\n"
-        "    else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64)\n"
+        "    else if (Q2_ISF64(%s))\n"
         "        c_ = ((double)%s < JS_VALUE_GET_FLOAT64(%s));\n"
         "    else goto hx_%d;\n",
         bn, cn, bn, bn, cn, bn, in->pc);
@@ -19156,7 +19156,7 @@ static int emit_tag_post(
   fprintf(
       f,
       "      if (__builtin_expect((JS_VALUE_GET_TAG(_n) == JS_TAG_INT ||\n"
-      "                            JS_VALUE_GET_TAG(_n) == JS_TAG_FLOAT64) &&\n"
+      "                            Q2_ISF64(_n)) &&\n"
       "                           q2_unary_fast(%d, _n, &_m), 1)) {\n",
       sign);
   fprintf(f, "        AOT_SET_B(ctx, fr, %d, _n);\n", r0 * Q2_RS);
@@ -19181,7 +19181,7 @@ static int emit_tag_post(
           f,
           "        if (JS_VALUE_GET_TAG(%s) == JS_TAG_INT) d%u = "
           "(double)JS_VALUE_GET_INT(%s);\n"
-          "        else if (JS_VALUE_GET_TAG(%s) == JS_TAG_FLOAT64) d%u = "
+          "        else if (Q2_ISF64(%s)) d%u = "
           "JS_VALUE_GET_FLOAT64(%s);\n"
           "        else E_GOTO(dx, %d);\n",
           raw, (unsigned)dv, raw, raw, (unsigned)dv, raw, in->next);
@@ -19308,7 +19308,7 @@ static int emit_tag_branch_truthy(
           "    if (__builtin_expect(JS_TAG_IS_INT_LIKE(JS_VALUE_GET_TAG(v%u))"
           ", 1))\n"
           "        c_ = JS_VALUE_GET_INT(v%u) != 0;\n"
-          "    else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64)\n"
+          "    else if (Q2_ISF64(v%u))\n"
           "        c_ = JS_VALUE_GET_FLOAT64(v%u) != 0 && "
           "JS_VALUE_GET_FLOAT64(v%u) == JS_VALUE_GET_FLOAT64(v%u);\n"
           "    else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_OBJECT)\n"
@@ -19787,9 +19787,9 @@ static int emit_typed_branch(
             "    if (__builtin_expect(JS_VALUE_IS_BOTH_INT(v%u, v%u), 1))\n"
             "        c_ = (JS_VALUE_GET_INT(v%u) %s JS_VALUE_GET_INT(v%u));\n"
             "    else if ((JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || "
-            "JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64) &&\n"
+            "Q2_ISF64(v%u)) &&\n"
             "             (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT || "
-            "JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64))\n"
+            "Q2_ISF64(v%u)))\n"
             "        c_ = ((JS_VALUE_GET_TAG(v%u) == JS_TAG_INT ? "
             "(double)JS_VALUE_GET_INT(v%u) : JS_VALUE_GET_FLOAT64(v%u)) %s\n"
             "              (JS_VALUE_GET_TAG(v%u) == JS_TAG_INT ? "
@@ -19850,14 +19850,14 @@ static int emit_typed_branch(
           e_cmp_expr(ex, sizeof(ex), base, t, av, bv, 1, 1);
           fprintf(
               f,
-              "    else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64)\n"
+              "    else if (Q2_ISF64(v%u))\n"
               "        c_ = %s;\n",
               (unsigned)tv, ex);
         } else {
           e_cmp_expr(ex, sizeof(ex), base, t, av, bv, 1, 1);
           fprintf(
               f,
-              "    else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64)\n"
+              "    else if (Q2_ISF64(v%u))\n"
               "        c_ = %s;\n",
               (unsigned)tv, ex);
         }
@@ -20236,7 +20236,7 @@ static int emit_typeof_inline(FILE *f, const Q2Func *fn, const Q2Insn *in, const
     fprintf(f, "    v%u = q2_atom_str_pre(ctx, %uu);\n", (unsigned)d, ab_);
   else if (t->lb[a] == E_LB_TAG) {
     fprintf(f,
-            "    { uint32_t ta_; int tg_ = JS_VALUE_GET_TAG(v%u);\n"
+            "    { uint32_t ta_; int tg_ = Q2_TAG(v%u);\n"
             "      if (tg_ == JS_TAG_INT || JS_TAG_IS_FLOAT64(tg_)) ta_ = %uu;\n"
             "      else if (tg_ == JS_TAG_STRING || tg_ == JS_TAG_STRING_ROPE) ta_ = %uu;\n"
             "      else if (tg_ == JS_TAG_OBJECT) { int k_ = qjs_aot_obj_typeof(ctx, v%u); ta_ = k_ == 2 ? %uu : k_ == 1 ? %uu : %uu; }\n"
@@ -20287,7 +20287,7 @@ static int emit_streq_const(FILE *f, const Q2Func *fn, const Q2Insn *in, const E
   else
     snprintf(code, sizeof(code), "%s", e_gwarm_code()); /* a frameless body has no frame, only the code pointer read at entry */
   fprintf(f,
-          "    { int c_; int tg_ = JS_VALUE_GET_TAG(v%u);\n"
+          "    { int c_; int tg_ = Q2_TAG(v%u);\n"
           "      if (tg_ != JS_TAG_STRING && tg_ != JS_TAG_STRING_ROPE) c_ = 0;\n"
           "      else { JSValue k_ = q2_atom_str(ctx, qjs_aot_ld_u32(%s + %d));\n"
           "        if (!q2_str_eq(v%u, k_, &c_)) c_ = JS_IsStrictEqual(ctx, v%u, k_); }\n",
@@ -23807,7 +23807,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
             fprintf(
                 f,
                 "        if (JS_VALUE_GET_TAG(_g) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_g);\n"
-                "        else if (JS_VALUE_GET_TAG(_g) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_g);\n"
+                "        else if (Q2_ISF64(_g)) d%u = JS_VALUE_GET_FLOAT64(_g);\n"
                 "        else goto osr_fail; }\n",
                 (unsigned)vv, (unsigned)vv);
           continue;
@@ -23824,7 +23824,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
                 f,
                 "      { JSValue _x = AOT_REG(fr, %d);\n"
                 "        if (JS_VALUE_GET_TAG(_x) == JS_TAG_INT) d%u = (double)JS_VALUE_GET_INT(_x);\n"
-                "        else if (JS_VALUE_GET_TAG(_x) == JS_TAG_FLOAT64) d%u = JS_VALUE_GET_FLOAT64(_x);\n"
+                "        else if (Q2_ISF64(_x)) d%u = JS_VALUE_GET_FLOAT64(_x);\n"
                 "        else goto osr_fail; }\n",
                 rr * Q2_RS, (unsigned)vv, (unsigned)vv);
             break;
