@@ -5262,6 +5262,10 @@ int qjsaot_driver_main(int argc, char **argv) {
           "#define QJS_AOT_OFF_FNBC_REALM %uu\n"
           "#define QJS_AOT_OFF_REGRUN_NCTL %uu\n"
           "#define QJS_AOT_OFF_REGRUN_RESUME_MARKER %uu\n"
+          "#define QJS_AOT_OFF_REGRUN_CTL %uu\n"
+          "#define QJS_AOT_SIZEOF_REGCTL %uu\n"
+          "#define QJS_AOT_OFF_REGCTL_KIND %uu\n"
+          "#define QJS_AOT_REGCTL_ITER %uu\n"
           "#define QJS_AOT_OFF_SF_CUR_PC %uu\n"
           "#define QJS_AOT_OFF_SF_CUR_SP %uu\n"
           "#define QJS_AOT_OFF_SF_RV_OWNS_REGS %uu\n"
@@ -5381,6 +5385,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           lay.off_regrun_ret_ip, lay.off_regrun_fr, lay.off_regrun_var_refs,
           lay.off_regrun_hdr_pack, lay.off_regrun_cap_ip, lay.off_fnbc_realm,
           lay.off_regrun_nctl, lay.off_regrun_resume_marker,
+          lay.off_regrun_ctl, lay.sizeof_regctl, lay.off_regctl_kind, lay.regctl_iter,
           lay.off_sf_cur_pc, lay.off_sf_cur_sp, lay.off_sf_rv_owns_regs,
           lay.off_rt_regvm_cur, lay.off_rt_stack_limit, lay.off_rt_fl_top,
           lay.off_rt_zpark, lay.off_rt_zpark_len, lay.off_rt_zpark_cap, lay.off_rt_zct_nobj, lay.off_rt_drc_pend, lay.off_rt_drc_pend_i,
@@ -7678,9 +7683,29 @@ int qjsaot_driver_main(int argc, char **argv) {
            owns it) and the iterator's index advanced, as the engine's own step does. Every other
            case, the end of the iteration included, is the engine's. */
         "static const void *e_arrnext_fn;\n"
+        /* The step of a loop whose index is in its control record, the top one: 1 with the element, 2 at the end of a plain array (the index is
+           past the elements and past the length), 0 when the engine has to step. */
         "static inline __attribute__((always_inline)) int q2_cursor_next(JSRegRun *f, JSValue it, JSValue nx, JSValue *out)\n"
         "{\n"
-        "  return JS_VALUE_GET_TAG(nx) == JS_TAG_CATCH_OFFSET && JS_VALUE_GET_TAG(it) == JS_TAG_OBJECT && qjs_aot_cursor_next(f, it, out);\n"
+        "  const unsigned char *p;\n"
+        "  unsigned char *e;\n"
+        "  uint32_t n, i;\n"
+        "  JSValue len;\n"
+        "  if (JS_VALUE_GET_TAG(nx) != JS_TAG_CATCH_OFFSET || JS_VALUE_GET_TAG(it) != JS_TAG_OBJECT) return 0;\n"
+        "  p = (const unsigned char *)JS_VALUE_GET_PTR(it);\n"
+        "  n = *(const uint16_t *)((const unsigned char *)f + QJS_AOT_OFF_REGRUN_NCTL);\n"
+        "  e = *(unsigned char *const *)((const unsigned char *)f + QJS_AOT_OFF_REGRUN_CTL) + (size_t)n * QJS_AOT_SIZEOF_REGCTL - QJS_AOT_SIZEOF_REGCTL;\n"
+        "  if (__builtin_expect(n == 0 || e[QJS_AOT_OFF_REGCTL_KIND] != QJS_AOT_REGCTL_ITER ||\n"
+        "                       !(p[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) || QJS_AOT_ARR_HOLES(p) || QJS_AOT_ARR_KIND_ODD(p), 0))\n"
+        "    return qjs_aot_cursor_next(f, it, out);\n"
+        "  i = *(const uint32_t *)e;\n"
+        "  if (i < *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT)) {\n"
+        "    *out = (*(JSValue *const *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i];\n"
+        "    *(uint32_t *)e = i + 1;\n"
+        "    return 1;\n"
+        "  }\n"
+        "  len = *(const JSValue *)(*(const unsigned char *const *)(p + QJS_AOT_OFF_JSOBJECT_PROP) + QJS_AOT_OFF_JSPROPERTY_U_VALUE);\n"
+        "  return JS_VALUE_GET_TAG(len) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(len) <= i ? 2 : 0;\n"
         "}\n"
         "static inline __attribute__((always_inline)) int q2_iter_next_fast(JSValue it, JSValue nx, JSValue *out)\n"
         "{\n"

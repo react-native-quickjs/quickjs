@@ -6967,7 +6967,7 @@ static int e_emit_dsrun(FILE *f, const Q2Func *fn, const Q2Insn *in, const EType
 
 /* The step of a for-of over a dense array, before the instruction's op call: when the iterator is an
    Array Iterator over a dense array whose `next` is the builtin, the element is read in place and the
-   index advanced (q2_iter_next_fast), and the window registers the step writes take their new values
+   index advanced (q2_iter_next_fast, q2_cursor_next), and the window registers the step writes take their new values
    in their locals without the frame or the step. Returns 1 when the test was written; the caller
    writes the op call after it and the label `it_<pc>` after that. */
 static int e_emit_iter_fast(
@@ -6979,8 +6979,7 @@ static int e_emit_iter_fast(
   w = E_ROFF(in->arg[0]);
   wr = w / Q2_RS;
   if (w % Q2_RS != 0 || wr < 0 || wr + 3 >= fn->nregs) return 0;
-  /* The step writes the value and `done` registers (and clears the iterator slot at the end, which
-     this path never reaches); the IR also lists the other live registers as redefined, and they keep
+  /* The step writes the value and `done` registers, and clears the iterator slot at the end; the IR also lists the other live registers as redefined, and they keep
      the value they have. */
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
@@ -7006,12 +7005,19 @@ static int e_emit_iter_fast(
     else
       return 0;
   }
-  fprintf(f, "    { JSValue _ev;\n      if (q2_iter_next_fast(%s, %s, &_ev) || q2_cursor_next(f, %s, %s, &_ev)) {\n", ie, ne, ie, ne);
+  fprintf(f, "    { JSValue _ev;\n      int _st = q2_iter_next_fast(%s, %s, &_ev) ? 1 : q2_cursor_next(f, %s, %s, &_ev);\n      if (_st == 1) {\n", ie, ne, ie, ne);
   for (r = 0; r < in->nredef; r++) {
     int rr = in->redef_reg[r];
     fprintf(
         f, "        v%u = %s;\n", (unsigned)in->redef_val[r],
         rr == wr + 2 ? "_ev" : rr == wr + 3 ? "JS_FALSE" : old[r]);
+  }
+  fprintf(f, "        goto it_%d;\n      }\n      if (_st == 2) {\n", in->pc);
+  for (r = 0; r < in->nredef; r++) {
+    int rr = in->redef_reg[r];
+    fprintf(
+        f, "        v%u = %s;\n", (unsigned)in->redef_val[r],
+        rr == wr || rr == wr + 2 ? "JS_UNDEFINED" : rr == wr + 3 ? "JS_TRUE" : old[r]);
   }
   fprintf(f, "        goto it_%d;\n      } }\n", in->pc);
   return 1;
