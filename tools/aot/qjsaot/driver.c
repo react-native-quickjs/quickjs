@@ -9792,7 +9792,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{\n"
         "  JSValue a;\n"
         "  if (Q2_ISF64(v) || (JS_VALUE_GET_TAG(v) == JS_TAG_INT && JS_VALUE_GET_INT(v) < 0)) return JS_UNDEFINED;\n"
-        "  a = JS_NewArray(ctx);\n"
+        "  a = !QJS_AOT_PACKED_ARRAYS && JS_VALUE_GET_TAG(v) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(v) - 1 < 16 ? qjs_aot_new_array_inline(ctx, (uint32_t)JS_VALUE_GET_INT(v)) : JS_NewArray(ctx);\n"
         "  if (JS_IsException(a)) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_UNDEFINED; }\n"
         "  if (JS_VALUE_GET_TAG(v) == JS_TAG_INT) {\n"
         "    *(JSValue *)(*(unsigned char *const *)((unsigned char *)JS_VALUE_GET_PTR(a) + QJS_AOT_OFF_JSOBJECT_PROP) + QJS_AOT_OFF_JSPROPERTY_U_VALUE) = v;   /* the length: an array's first property */\n"
