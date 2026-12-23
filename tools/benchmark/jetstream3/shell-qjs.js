@@ -15,8 +15,9 @@
  * path the submodule does not have (an inflated .z resource) is read from the
  * --js3-assets directory. With --js3-bc=<manifest.json> (written by bench.mjs:
  * each workload script's load() name -> its qjsc bytecode), load() runs the
- * listed scripts from their bytecode, as an app runs precompiled code; the
- * driver, the preamble and anything else stay source. Every realm runString
+ * listed scripts from their bytecode, as an app runs precompiled code. A script
+ * the driver passes as text (the seeded Math.random) is listed under its text;
+ * the driver and anything else stay source. Every realm runString
  * makes gets the same functions, bound to that realm. */
 (function () {
   const g = globalThis;
@@ -51,6 +52,12 @@
       const bc = bytecode && bytecode[String(path)];
       return bc ? loadBytecode(bc) : loadString(readFile(path), String(path));
     };
+    if (bytecode) {
+      realm.loadString = (src, name) => {
+        const bc = bytecode[src];
+        return bc ? loadBytecode(bc) : loadString(src, name);
+      };
+    }
     realm.runString = (src) => equip(rawRunString(src));
     return realm;
   }

@@ -86,6 +86,7 @@ export function plan() {
          iterations: x.iterations,
          worstCaseCount: x.worstCaseCount ?? null,
          files: x.files,
+         random: !!x._deterministicRandom,
          preload: Object.fromEntries(x.preloadEntries),
        });
        const o = one(b);
@@ -140,6 +141,23 @@ export function scriptFiles(name) {
     }
   }
   return out;
+}
+
+/* The scripts the driver passes to a workload's realm as text and that hold code the workload calls (the seeded Math.random), each with a
+ * file of the same text for qjsc. */
+export function textScripts(name) {
+  const b = plan().find((x) => x.name === name);
+  if (!(b.subs || [b]).some((x) => x.random)) return [];
+  const text = vm.runInContext(
+    "(() => { let text; Scripts.prototype.addDeterministicRandom.call({ add(t) { text = t; } }); return text; })()",
+    driverContext(),
+  );
+  const path = join(ASSETS, "deterministic-random.js");
+  if (!existsSync(path) || readFileSync(path, "utf8") !== text) {
+    mkdirSync(ASSETS, { recursive: true });
+    writeFileSync(path, text);
+  }
+  return [{ text, path }];
 }
 
 /* Inflates the .z resources the included workloads name into build/assets,

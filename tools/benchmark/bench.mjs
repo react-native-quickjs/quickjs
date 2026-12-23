@@ -576,6 +576,13 @@ function runJetStream3(suite, row, engine, args) {
           { cwd: js3.JS3, encoding: "utf8" },
         ).trim();
       }
+      for (const t of js3.textScripts(row)) {
+        manifest[t.text] = execFileSync(
+          BCCACHE,
+          ["--qjsc", qjscFor(engine), t.path],
+          { cwd: js3.JS3, encoding: "utf8" },
+        ).trim();
+      }
     } catch (e) {
       return { error: `qjsc: ${String(e.message || e).slice(0, 200)}` };
     }
