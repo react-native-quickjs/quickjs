@@ -8627,6 +8627,15 @@ int qjsaot_driver_main(int argc, char **argv) {
         "#define Q2_LZ 1\n"
         "#define q2_elem_hit(a, k, o) q2_elem_hit_lz(a, k, o, Q2_LZ)\n"
         "#define q2_own_read_hit(...) q2_own_read_hit_lz(__VA_ARGS__, Q2_LZ)\n"
+        /* the first read of a site no read has filled: the engine fills the cell for this receiver (a data property only, nothing runs) */
+        "static __attribute__((noinline, cold)) int q2_own_first(JSContext *ctx, struct JSFunctionBytecode *b, const void *pic, void *const *holders,\n"
+        "                                                        JSValue recv, int site, int nsites, uint32_t aoff, JSValue *out)\n"
+        "{\n"
+        "  uint16_t s = (uint16_t)site;\n"
+        "  if (JS_VALUE_GET_TAG(recv) != JS_TAG_OBJECT) return 0;\n"
+        "  qjs_aot_group_fill(ctx, NULL, b, recv, &s, &aoff, 1);\n"
+        "  return q2_own_read_hit(pic, holders, recv, site, nsites, out);\n"
+        "}\n"
         /* some cache entry has changed since this body's entry validated its cache cells in a way that can make what it read false (the
            invalidation epoch, at the cache epoch's offset + 4: a fill of an empty entry does not move it). QJS_AOT_NOEPOCHSPLIT=1 tests the
            cache epoch itself, which every fill moves. */

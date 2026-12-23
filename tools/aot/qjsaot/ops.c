@@ -18054,7 +18054,12 @@ static int emit_typed_field_read(
     if (lmt_pme || pmj >= 0) snprintf(pmset, sizeof(pmset), ", &pme%u", (unsigned)dv);
     else snprintf(pmset, sizeof(pmset), ", &(const void *){NULL}");
     e_note_stub(g_e_vx, g_e_vx_cur, g_e_vx_blk, &g_e_vx_n, in->pc, cur, NULL);
-    if (lmt_first) {
+    if (lmt_first && in->own == 0 && !g_e_inl && getenv("QJS_AOT_NOOWNFILL") == NULL) {
+      /* an own data property (Math.floor) in a cell no read has filled yet: the read fills it, so the first call of a function stays in its body */
+      fprintf(f, "        if (!q2_own_first(ctx, (struct JSFunctionBytecode *)cb, pic, holders, v%u, %d, (int)q2_ns, %du, &_f)) E_GOTO(vx, %d);\n",
+              (unsigned)rv, site, (unsigned)in->arg[2].off, in->pc);
+      if (!emit_hit_result(f, fn, in, t, dv, dreg, "_f")) return 0;
+    } else if (lmt_first) {
       fprintf(f, "        E_GOTO(vx, %d);\n", in->pc);
     } else {
       fprintf(
