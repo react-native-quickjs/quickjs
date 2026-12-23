@@ -44,7 +44,7 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || ex
 "$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --min-calls 100 --min-loop-iters 100 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
 # The receiver's shape is tested at the entry, from the argument read there; the loop has no flag test of a shape.
-if ! grep -q 'JSValue rgarg_1 = 1 < f_argc' "$W/u.c" || grep -q 'if (__builtin_expect(!rgmv_[0-9]*, 0)) { if (__builtin_expect(JS_VALUE_GET_TAG(r0_v[0-9]*) != JS_TAG_OBJECT || !(\*(const void \*const \*)' "$W/u.c"; then
+if ! grep -q 'JSValue rgarg_1 = E_SEL(1 < f_argc' "$W/u.c" || grep -q 'if (__builtin_expect(!rgmv_[0-9]*, 0)) { if (__builtin_expect(JS_VALUE_GET_TAG(r0_v[0-9]*) != JS_TAG_OBJECT || !(\*(const void \*const \*)' "$W/u.c"; then
   echo "FAIL argument receiver check: not made at the entry"; exit 1
 fi
 clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2

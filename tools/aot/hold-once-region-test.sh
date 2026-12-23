@@ -56,10 +56,11 @@ one() {
   "$B/qjsc" --aot-input "$p-train.js" "$p-train.bc" > /dev/null || return 2
   QJS_AOT_PROFILE_OUT="$p.qjsprof" "$B/run-prof" "$p-train.bc" > /dev/null || return 2
   mkdir -p "$p"
-  "$gen" --out "$p/u.c" --layout-header "$p/u-l.h" --profile "$p.qjsprof" --min-calls 100 --min-loop-iters 100 "$p.bc" > "$p/gen.log" 2>&1 || { echo "FAIL $1: generator"; return 1; }
+  # the callees stay out of line: a region that expands them has no call to hold a value across
+  QJS_AOT_REGION_OOLLOOP=1 "$gen" --out "$p/u.c" --layout-header "$p/u-l.h" --profile "$p.qjsprof" --min-calls 100 --min-loop-iters 100 "$p.bc" > "$p/gen.log" 2>&1 || { echo "FAIL $1: generator"; return 1; }
   grep -q "rg_own_dup(ctx, &rgo_" "$p/u.c" || { echo "FAIL $1: no value is held across a call"; return 1; }
   # a value held at one call is not held again at the calls that always follow it
-  QJS_AOT_REGION_NOHOLDONCE=1 "$gen" --out "$p/all.c" --layout-header "$p/all-l.h" --profile "$p.qjsprof" --min-calls 100 --min-loop-iters 100 "$p.bc" > /dev/null 2>&1
+  QJS_AOT_REGION_OOLLOOP=1 QJS_AOT_REGION_NOHOLDONCE=1 "$gen" --out "$p/all.c" --layout-header "$p/all-l.h" --profile "$p.qjsprof" --min-calls 100 --min-loop-iters 100 "$p.bc" > /dev/null 2>&1
   [ "$(grep -c "rg_own_dup(ctx, &rgo_" "$p/u.c")" -lt "$(grep -c "rg_own_dup(ctx, &rgo_" "$p/all.c")" ] || { echo "FAIL $1: every hold is repeated"; return 1; }
   clang $CF -I"$p" -DQJS_AOT=1 -ffp-contract=off -c "$p/u.c" -o "$p/u.o" && clang $CF -DQJS_AOT=1 "$W/run.c" "$B/eng.o" "$p/u.o" $L -o "$p/run-aot" || return 2
   "$W/run-plain" "$p.bc" > "$p/plain.txt" 2>&1 && [ "$(wc -l < "$p/plain.txt")" -gt 5 ] || { echo "FAIL $1: the plain run"; return 1; }

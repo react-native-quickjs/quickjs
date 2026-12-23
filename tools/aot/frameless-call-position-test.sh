@@ -30,6 +30,9 @@ QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/p.bc" > /dev/null || exit 2
 rm -rf "$W/split"; mkdir -p "$W/split"
 "$gen" --split "$W/split" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --hot-cover 0.99 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
+# the unit that runs is the same one in a single file
+"$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
+  --hot-cover 0.99 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
 # The call through the engine in a frameless body is preceded by the store of the call's position.
 nb=$(cat "$W"/split/f_*.c | grep -c 'JSValue _o = JS_Call(ctx, ')
 np=$(cat "$W"/split/f_*.c | grep -B3 'JSValue _o = JS_Call(ctx, ' | grep -c 'rec_->pc = ')
