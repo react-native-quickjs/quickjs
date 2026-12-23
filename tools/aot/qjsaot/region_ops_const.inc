@@ -109,7 +109,7 @@
                 break;
               case REG_UN_LNOT:
                 /* every tag at or below undefined is its payload's zero test (an int, a bool, null, undefined); a double is zero or NaN; an object, a string, a symbol take the engine's */
-                fprintf(o, "          if ((uint32_t)tg_ <= (uint32_t)JS_TAG_UNDEFINED) %sv%d = JS_VALUE_GET_INT(x_) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
+                fprintf(o, "          if (JS_TAG_IS_INT_LIKE(tg_)) %sv%d = JS_VALUE_GET_INT(x_) == 0 ? JS_TRUE : JS_FALSE;\n", P, dv);
                 fprintf(o, "          else if (tg_ == JS_TAG_FLOAT64) { double d_ = JS_VALUE_GET_FLOAT64(x_); %sv%d = d_ == 0 || d_ != d_ ? JS_TRUE : JS_FALSE; }\n", P, dv);
                 /* an object is truthy (no code runs) unless it is an HTMLDDA object, which leaves */
                 /* a flat string is false when empty */

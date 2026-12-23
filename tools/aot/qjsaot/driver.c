@@ -5436,7 +5436,7 @@ int qjsaot_driver_main(int argc, char **argv) {
       /* The operand tests of a builtin called straight (qjs_aot_call_lean_bind): a primitive ToString converts without JS (a
          number, a boolean, null, undefined, a flat string), a hole-free fast array, an object of one class, a plain object
          with no exotic handlers. */
-      fputs("#define E_LEAN_ARG(v_) ({ int t_ = JS_VALUE_GET_NORM_TAG(v_); (unsigned)t_ <= JS_TAG_UNDEFINED || t_ == JS_TAG_FLOAT64 || t_ == JS_TAG_STRING; })\n"
+      fputs("#define E_LEAN_ARG(v_) ({ int t_ = JS_VALUE_GET_NORM_TAG(v_); JS_TAG_IS_INT_LIKE(t_) || t_ == JS_TAG_FLOAT64 || t_ == JS_TAG_STRING; })\n"
             "#define E_LEAN_OBJ(v_) ((const unsigned char *)JS_VALUE_GET_PTR(v_))\n"
             "#define E_LEAN_CLASS(v_, c_) (JS_VALUE_GET_TAG(v_) == JS_TAG_OBJECT && *(const uint16_t *)(E_LEAN_OBJ(v_) + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == (c_))\n"
             "#define E_LEAN_FASTARR(v_) (E_LEAN_CLASS(v_, QJS_AOT_CLASS_ARRAY) && (E_LEAN_OBJ(v_)[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_HOLES(E_LEAN_OBJ(v_)))\n"
@@ -6147,7 +6147,11 @@ int qjsaot_driver_main(int argc, char **argv) {
            word. JS_MKVAL's own 4-byte payload store, and two 8-byte stores, are both
            followed in a frame slot by a copy that loads all 16 bytes at once, and such a
            load cannot be forwarded from the smaller stores. */
-        "#if !defined(JS_NAN_BOXING) && defined(__SSE2__)\n"
+        "#if QJS_NAN_BOXING64\n"
+        /* the tag of a double is any from JS_TAG_FLOAT64 up: every test of a tag in the unit sees them as one, and still compiles to one compare */
+        "#undef JS_VALUE_GET_TAG\n"
+        "#define JS_VALUE_GET_TAG(v) JS_VALUE_GET_NORM_TAG(v)\n"
+        "#elif !defined(JS_NAN_BOXING) && defined(__SSE2__)\n"
         "#include <emmintrin.h>\n"
         "static inline JSValue q2_mkval(int32_t tag, int32_t val)\n"
         "{\n"
@@ -6307,8 +6311,12 @@ int qjsaot_driver_main(int argc, char **argv) {
         "((out_) = JS_VALUE_GET_INT(v_), 1) : q2_to_i32_whole((v_), &(out_)))\n"
         /* The `undefined` word a native entry fills its frame with, as one
            static constant so the fill is a copy of a known word. */
+        "#if QJS_NAN_BOXING64\n"
+        "static const JSValue e_undefined_value = JS_UNDEFINED;\n"
+        "#else\n"
         "static const JSValue e_undefined_value = { { .uint64 = 0 }, "
         "JS_TAG_UNDEFINED };\n"
+        "#endif\n"
         "static inline int q2_spec_fns_out(int fi);\n"
         "static inline int q2_spec_set_out(int fi);\n"
         "static void __attribute__((constructor)) q2_no_spec_init(void)\n"
@@ -7492,7 +7500,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  JSValue *slot;\n"
         "  uint32_t i;\n"
         "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT) return 0;\n"
-        "  if (JS_VALUE_GET_TAG(v) < 0) return 0;\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v)) return 0;\n"
         "  i = (uint32_t)JS_VALUE_GET_INT(k);\n"
         "  if (i >= r->count) return 0;\n"
         "#if QJS_AOT_PACKED_ARRAYS\n"
@@ -7512,7 +7520,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  }\n"
         "#endif\n"
         "  slot = (JSValue *)(r->vals + (size_t)i * sizeof(JSValue));\n"
-        "  if (JS_VALUE_GET_TAG(*slot) < 0 ||\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(*slot) ||\n"
         "      JS_VALUE_GET_TAG(*slot) == JS_TAG_UNINITIALIZED)\n"
         "    return 0;\n"
         "  *slot = v;\n"
@@ -7544,7 +7552,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  uint32_t i;\n"
         "  JSValue *slot;\n"
         "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT) return 0;\n"
-        "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT || JS_VALUE_GET_TAG(v) < 0) "
+        "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT || JS_VALUE_HAS_REF_COUNT(v)) "
         "return 0;\n"
         "  p = (unsigned char *)JS_VALUE_GET_PTR(arr);\n"
         "  i = (uint32_t)JS_VALUE_GET_INT(k);\n"
@@ -7580,7 +7588,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  if (i >= *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT)) "
         "return 0;\n"
         "  slot = &(*(JSValue **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[i];\n"
-        "  if (JS_VALUE_GET_TAG(*slot) < 0 ||\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(*slot) ||\n"
         "      JS_VALUE_GET_TAG(*slot) == JS_TAG_UNINITIALIZED)\n"
         "    return 0;\n"
         "  *slot = v;\n"
@@ -7600,7 +7608,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  uint32_t i, count;\n"
         "  JSValue *lenp;\n"
         "  if (JS_VALUE_GET_TAG(arr) != JS_TAG_OBJECT) return 0;\n"
-        "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT || JS_VALUE_GET_TAG(v) < 0) return 0;\n"
+        "  if (JS_VALUE_GET_TAG(k) != JS_TAG_INT || JS_VALUE_HAS_REF_COUNT(v)) return 0;\n"
         "  p = (unsigned char *)JS_VALUE_GET_PTR(arr);\n"
         "  i = (uint32_t)JS_VALUE_GET_INT(k);\n"
         "  count = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n"
@@ -8485,7 +8493,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  slot_off = *(const uint32_t *)(e + QJS_AOT_OFF_JSREGPIC_SLOT_OFF);\n"
         "  v = *(const JSValue *)(prop + slot_off);\n"
         "#if !QJS_DRC\n"
-        "  if (JS_VALUE_GET_TAG(v) < 0) {\n"
+        "  if (JS_VALUE_HAS_REF_COUNT(v)) {\n"
         "    return 0; /* registers own: the slow path takes the reference */\n"
         "  }\n"
         "#endif\n"
@@ -8507,7 +8515,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "                                     *(const uint32_t *)(e + QJS_AOT_OFF_JSREGPIC_SLOT_OFF));\n"
         "      if (1\n"
         "#if !QJS_DRC\n"
-        "          && JS_VALUE_GET_TAG(v) >= 0\n"
+        "          && !JS_VALUE_HAS_REF_COUNT(v)\n"
         "#endif\n"
         "          ) {\n"
         "        *proto = 0; *out = v; return 1;\n"
@@ -9438,7 +9446,7 @@ int qjsaot_driver_main(int argc, char **argv) {
        form renames the helpers to these around itself (e_emit_spec_body_pass). */
     fprintf(
         f,
-        "#define Q2_HRCN(v_) ((unsigned)JS_VALUE_GET_TAG(v_) >= (unsigned)JS_TAG_FIRST)\n"
+        "#define Q2_HRCN(v_) JS_VALUE_HAS_REF_COUNT(v_)\n"
         "#define Q2_HRC(v_) (Q2_LZ ? JS_VALUE_HAS_REF_COUNT(v_) : Q2_HRCN(v_))\n"
         "static inline __attribute__((always_inline)) void q2_dup_nl(JSValue v)\n"
         "{\n"
@@ -9976,7 +9984,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "{\n"
         "  uint32_t i;\n"
         "  for (i = 0; i < n; i++)\n"
-        "    if (JS_VALUE_GET_TAG(v[i]) < 0 || JS_VALUE_GET_TAG(v[i]) == JS_TAG_UNINITIALIZED) return 0;\n"
+        "    if (JS_VALUE_HAS_REF_COUNT(v[i]) || JS_VALUE_GET_TAG(v[i]) == JS_TAG_UNINITIALIZED) return 0;\n"
         "  return 1;\n"
         "}\n"
         "/* a new array with `n` elements to be written by the caller, and room for more */\n"
@@ -10694,7 +10702,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "  prop = *(const unsigned char *const *)(obj + QJS_AOT_OFF_JSOBJECT_PROP);\n"
           "  v = *(const JSValue *)(prop + (size_t)slot * QJS_AOT_SIZEOF_JSPROPERTY);\n"
           "#if !QJS_DRC\n"
-          "  if (JS_VALUE_GET_TAG(v) < 0) return 0;\n"
+          "  if (JS_VALUE_HAS_REF_COUNT(v)) return 0;\n"
           "#endif\n"
           "  *out = v;\n"
           "  return 1;\n"

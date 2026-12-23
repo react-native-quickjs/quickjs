@@ -1535,8 +1535,8 @@ static int emit_native_branch_bool(
   fprintf(f, "    JSValue _v = AOT_REG(fr, %d);\n", a);
   fprintf(
       f,
-      "    if (__builtin_expect((uint32_t)JS_VALUE_GET_TAG(_v) <= "
-      "JS_TAG_UNDEFINED, 1)) {\n");
+      "    if (__builtin_expect(JS_TAG_IS_INT_LIKE(JS_VALUE_GET_TAG(_v))"
+      ", 1)) {\n");
   fprintf(f, "        int _t = JS_VALUE_GET_INT(_v) != 0;\n");
   emit_site_hit(f, in);
   fprintf(f, "        if (_t%s) goto g_%d;\n", neg ? " == 0" : "", tgt);
@@ -16416,7 +16416,7 @@ static int emit_elem_region_write(
   }
   fprintf(f, "      { JSValue _nv = %s;\n", vb);
   if (t->lb[vv] == E_LB_TAG)
-    fprintf(f, "        if (__builtin_expect(JS_VALUE_GET_TAG(_nv) < 0, 0)) E_GOTO(vx, %d);\n", in->pc);
+    fprintf(f, "        if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(_nv), 0)) E_GOTO(vx, %d);\n", in->pc);
   /* the value the element held is released after the store: a count that reaches zero is parked, no code runs. An array in the nursery counts nothing it holds. */
   char rel_[160] = "";
   if (old_) snprintf(rel_, sizeof(rel_), " if (__builtin_expect(JS_VALUE_HAS_REF_COUNT(_ov), 0)) { Q2YD_R(v%u); Q2Y_REL(q2_free(ctx, _ov)); }", (unsigned)av);
@@ -19288,8 +19288,8 @@ static int emit_tag_branch_truthy(
     case E_LB_TAG:
       fprintf(
           f,
-          "    if (__builtin_expect((uint32_t)JS_VALUE_GET_TAG(v%u) <= "
-          "JS_TAG_UNDEFINED, 1))\n"
+          "    if (__builtin_expect(JS_TAG_IS_INT_LIKE(JS_VALUE_GET_TAG(v%u))"
+          ", 1))\n"
           "        c_ = JS_VALUE_GET_INT(v%u) != 0;\n"
           "    else if (JS_VALUE_GET_TAG(v%u) == JS_TAG_FLOAT64)\n"
           "        c_ = JS_VALUE_GET_FLOAT64(v%u) != 0 && "
@@ -20321,7 +20321,7 @@ static int emit_typed_lnot(
   } else if (t->lb[a] == E_LB_TAG) {
     fprintf(f,
             "    { int t_ = JS_VALUE_GET_TAG(%s), z_;\n"
-            "      if ((uint32_t)t_ <= JS_TAG_UNDEFINED) z_ = JS_VALUE_GET_INT(%s) == 0;\n"
+            "      if (JS_TAG_IS_INT_LIKE(t_)) z_ = JS_VALUE_GET_INT(%s) == 0;\n"
             "      else if (t_ == JS_TAG_FLOAT64) { double x_ = JS_VALUE_GET_FLOAT64(%s); z_ = x_ == 0.0 || x_ != x_; }\n"
             "      else if (t_ == JS_TAG_OBJECT || t_ == JS_TAG_SYMBOL) z_ = 0;\n"
             "      else if (t_ == JS_TAG_STRING && !(((const uint32_t *)JS_VALUE_GET_PTR(%s))[1] & QJS_AOT_STRING_KIND_MASK))\n"

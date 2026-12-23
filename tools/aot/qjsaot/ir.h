@@ -25,6 +25,11 @@
 #include "prof.h"
 #include "quickjs-aot-gen.h"
 #include "quickjs.h"
+#if QJS_NAN_BOXING64
+/* the tag of a double is any from JS_TAG_FLOAT64 up */
+#undef JS_VALUE_GET_TAG
+#define JS_VALUE_GET_TAG(v) JS_VALUE_GET_NORM_TAG(v)
+#endif
 
 /* A register operand is the register's offset in the frame: its index times the size of a value, which is that of the engine the
    generator is linked with (16 bytes, or 8 with QJS_NAN_BOXING64). */
