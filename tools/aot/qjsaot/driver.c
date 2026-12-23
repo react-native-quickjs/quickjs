@@ -11479,7 +11479,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "    v = JS_GetPropertyStr(ctx, gh, q2_kd[k].name);\n"
           "    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || !JS_IsFunction(ctx, v) || (q2_kd[k].entry != NULL && !q2_call_entry(v, q2_kd[k].entry))) {\n"
           "      ok = 0; if (getenv(\"QJS_AOT_KTRACE\")) fprintf(stderr, \"kres: fn %%d global %%s: not a function with the expected entry (tag %%d fn %%d)\\n\", fi, q2_kd[k].name, (int)JS_VALUE_GET_TAG(v), JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_IsFunction(ctx, v) : -1);\n"
-          "    } else if (JS_VALUE_GET_TAG(q2_kv[k]) == JS_TAG_OBJECT) {\n"
+          "    } else if (JS_VALUE_GET_TAG(q2_kv[k]) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(q2_kv[k]) != NULL) {\n"
           "      ok = JS_VALUE_GET_PTR(q2_kv[k]) == JS_VALUE_GET_PTR(v);\n"
           "    } else {\n"
           "      q2_k_rt = rt;\n"
@@ -11542,7 +11542,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           "  int k;\n"
           "  if (q2_k_rt != rt) return;\n"
           "  for (k = 0; k < %d; k++)\n"
-          "    if (JS_VALUE_GET_TAG(q2_kv[k]) == JS_TAG_OBJECT) { JS_FreeValueRT(rt, q2_kv[k]); q2_kv[k] = JS_UNDEFINED; }\n"
+          "    if (JS_VALUE_GET_TAG(q2_kv[k]) == JS_TAG_OBJECT && JS_VALUE_GET_PTR(q2_kv[k]) != NULL) { JS_FreeValueRT(rt, q2_kv[k]); q2_kv[k] = JS_UNDEFINED; }\n"
           "  q2_k_rt = NULL;\n"
           "}\n",
           nk);
