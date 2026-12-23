@@ -24584,6 +24584,7 @@ static int e_inl_text_ok(const char *txt, size_t n, char *why, size_t whyn) {
   return 1;
 }
 
+int qjsaot_region_mode(void);
 static int e_emit_inline_body_v(
     FILE *f, const Q2Func *fn, char hex[33], char *why, size_t whyn) {
   qjs_aot_cs_cur(hex);
@@ -24661,6 +24662,12 @@ static int e_emit_inline_body_v(
        construct the caller could lower itself (the engine helper, the constructor's
        entry, the result rule) is a call this body can make, not a refusal. Anything
        the allowance declines keeps the refusal the call-family test would give it. */
+    /* A function that constructs and has a direct entry gets a region of its own, which makes the object in place; an inline copy would run
+       the constructor as a call. */
+    if (in->rop == ROP_construct && g->light_ok && g->light_need <= E_NATIVE_FRAME_MAX && qjsaot_region_mode() != 0 && getenv("QJS_AOT_INL_CONS") == NULL) {
+      snprintf(why, whyn, "constructs at pc %d, which its own region makes in place", in->pc);
+      return 0;
+    }
     if (in->rop == ROP_construct && e_inl_construct_allowed(fn, in)) {
       ncalls++; /* it runs the constructor's compiled entry, so it is a call */
       continue;
