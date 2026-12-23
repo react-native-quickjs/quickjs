@@ -15056,29 +15056,49 @@ static int e_site_polyread(const Q2Func *fn, int site) {
   return dg != NULL && !qjs_aot_layout_site(dg, osite, &lay, &slot) && qjs_aot_prof_site_proto(dg, osite);
 }
 /* `ent` names the local that takes the entry the method is bound to, where the caller wants it. */
-static void e_fprint_hit(FILE *f, const Q2Func *fn, const char *ind, const char *recv,
-                         int site, const char *out, const char *ent) {
+int qjs_aot_prof_site_absent(const uint8_t dg[16], int site, int pc);
+int qjs_aot_bundle_getter_atom(uint32_t atom);
+/* `alt`: a second way to serve the read, tried after the cache (NULL: none). */
+static void e_fprint_hit_or(FILE *f, const Q2Func *fn, const char *ind, const char *recv,
+                            int site, const char *out, const char *ent, const char *alt) {
+  const char *ao = alt != NULL ? "(" : "", *am = alt != NULL ? " || " : "", *ac = alt != NULL ? ")" : "";
+  if (alt == NULL) alt = "";
   int osite = 0, lay = 0, slot = 0;
   const uint8_t *dg = e_site_dg(fn, site, &osite);
   if (dg != NULL && qjs_aot_layout_site(dg, osite, &lay, &slot))
     fprintf(f,
-            "%sif (__builtin_expect(!Q2_FORCE_MISS && q2_cslot_hit_lz(%s, %du, %du, "
-            "%s, Q2_LZ), 1)) {\n",
-            ind, recv, lay, slot, out);
+            "%sif (__builtin_expect(!Q2_FORCE_MISS && %sq2_cslot_hit_lz(%s, %du, %du, "
+            "%s, Q2_LZ)%s%s%s, 1)) {\n",
+            ind, ao, recv, lay, slot, out, am, alt, ac);
   else if (dg != NULL && qjs_aot_prof_site_proto(dg, osite)) {
     const int ee = g_e_inl && g_e_sm_stat;
     fprintf(f,
-            "%sif (__builtin_expect(!Q2_FORCE_MISS && q2_poly_read_lz%s(pic, holders, "
+            "%sif (__builtin_expect(!Q2_FORCE_MISS && %sq2_poly_read_lz%s(pic, holders, "
             "%s, %d, (int)q2_ns, %s, Q2_LZ, ({ static Q2PolyC c_; &c_; }), "
             "(const uint32_t *)(*(const uint8_t *const *)((const uint8_t *)ctx + "
-            "QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PIC_EPOCH)%s%s), 1)) {\n",
-            ind, ee ? "e" : "", recv, site, out, ee ? ", q2_ep, " : "",
-            ee ? (ent != NULL ? ent : "&(const void *){NULL}") : "");
+            "QJS_AOT_OFF_CTX_RT) + QJS_AOT_OFF_RT_PIC_EPOCH)%s%s)%s%s%s, 1)) {\n",
+            ind, ao, ee ? "e" : "", recv, site, out, ee ? ", q2_ep, " : "",
+            ee ? (ent != NULL ? ent : "&(const void *){NULL}") : "", am, alt, ac);
   } else
     fprintf(f,
-            "%sif (__builtin_expect(!Q2_FORCE_MISS && q2_own_read_hit(pic, holders, "
-            "%s, %d, (int)q2_ns, %s), 1)) {\n",
-            ind, recv, site, out);
+            "%sif (__builtin_expect(!Q2_FORCE_MISS && %sq2_own_read_hit(pic, holders, "
+            "%s, %d, (int)q2_ns, %s)%s%s%s, 1)) {\n",
+            ind, ao, recv, site, out, am, alt, ac);
+}
+static void e_fprint_hit(FILE *f, const Q2Func *fn, const char *ind, const char *recv,
+                         int site, const char *out, const char *ent) {
+  e_fprint_hit_or(f, fn, ind, recv, site, out, ent, NULL);
+}
+/* The getter read of one link of a chained read, as an expression in `buf`: for a link the profile ran without its cache ever holding a
+   shape, whose name some function of the unit defines as a getter. Returns buf, or NULL when the link is not one. */
+static const char *e_chain_getter(const Q2Func *fn, const Q2Insn *in, int site, int argi, const char *recv, const char *out, char *buf, size_t cap) {
+  int osite;
+  const uint8_t *dg;
+  if (in->own != 0 || in->arg[argi].kind != 'a' || in->arg[argi].off < 0 || getenv("QJS_AOT_NOGETTERFAST") != NULL) return NULL;
+  dg = e_site_dg(fn, site, &osite);
+  if (dg == NULL || !qjs_aot_prof_site_absent(dg, osite, in->pc) || !qjs_aot_bundle_getter_atom((uint32_t)in->arg[argi].val)) return NULL;
+  snprintf(buf, cap, "q2_getter_read(ctx, %s, qjs_aot_ld_u32(ecb + %d), ({ static Q2GetterC g_; &g_; }), %s)", recv, in->arg[argi].off, out);
+  return buf;
 }
 
 static int e_fl_trivial_getter(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, int site, const char *recv, Q2ValueId dv,
@@ -15401,13 +15421,14 @@ static int emit_typed_field_chain(
   fprintf(f, "      JSValue _rcv = v%u;\n", (unsigned)rv);
   {
     int slot1 = 0, slot2 = 0;
+    char gb1[200], gb2[200];
     if (e_fl_atom_slot_arg(fn, in, s1, 2, &slot1))
       fprintf(f,
               "      if (__builtin_expect(!Q2_FORCE_MISS && (q2_slot_atom_hit(_rcv, %du, (JSAtom)qjs_aot_ld_u32(ecb + %d), &_c0) ||\n"
               "          q2_own_read_hit(pic, holders, _rcv, %d, (int)q2_ns, &_c0)), 1)) {\n",
               slot1, in->arg[2].off, s1);
     else
-      e_fprint_hit(f, fn, "      ", "_rcv", s1, "&_c0", NULL);
+      e_fprint_hit_or(f, fn, "      ", "_rcv", s1, "&_c0", NULL, e_chain_getter(fn, in, s1, 2, "_rcv", "&_c0", gb1, sizeof(gb1)));
     /* Link 1's result goes to its local; the frame slot is written too, because a
        link-2 miss hands the WHOLE instruction to the wrapper. */
     fprintf(f, "        v%u = _c0;\n", (unsigned)d0v);
@@ -15418,7 +15439,7 @@ static int emit_typed_field_chain(
               "            q2_own_read_hit(pic, holders, _c0, %d, (int)q2_ns, &_c1)), 1)) {\n",
               slot2, in->arg[6].off, s2);
     else
-      e_fprint_hit(f, fn, "        ", "_c0", s2, "&_c1", pent_p);
+      e_fprint_hit_or(f, fn, "        ", "_c0", s2, "&_c1", pent_p, e_chain_getter(fn, in, s2, 6, "_c0", "&_c1", gb2, sizeof(gb2)));
   }
   if (t->lb[d1v] == E_LB_TAG) fprintf(f, "          v%u = _c1;\n", (unsigned)d1v);
   else {
