@@ -341,6 +341,12 @@ static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call,
     if (cf_ != NULL && call->win_n == 1 && rg_tyof(I, (int)call->def[0]) == RT_F64 && (at_ == RT_F64 || at_ == RT_I32) && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
       if (at_ == RT_F64) fprintf(o, "    %s = __JS_NewFloat64(%s(%sd%d));   /* Math.%s() at pc %d on a typed double */\n", resvar, cf_, I->pfx, av_, method, call->pc);
       else fprintf(o, "    %s = __JS_NewFloat64(%s((double)%si%d));   /* Math.%s() at pc %d on a typed int */\n", resvar, cf_, I->pfx, av_, method, call->pc);
+    } else if ((id == QJS_AOT_INTR_MIN || id == QJS_AOT_INTR_MAX) && call->win_n == 2 && rg_tyof(I, (int)call->def[0]) == RT_F64 && (at_ == RT_F64 || at_ == RT_I32) && (rg_tyof(I, (int)call->win_val[1]) == RT_F64 || rg_tyof(I, (int)call->win_val[1]) == RT_I32) && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
+      char as_[48], bs_[48];
+      int bv_ = (int)call->win_val[1];
+      snprintf(as_, sizeof(as_), at_ == RT_I32 ? "(double)%si%d" : "%sd%d", I->pfx, av_);
+      snprintf(bs_, sizeof(bs_), rg_tyof(I, bv_) == RT_I32 ? "(double)%si%d" : "%sd%d", I->pfx, bv_);
+      fprintf(o, "    %s = __JS_NewFloat64(%s(%s, %s));   /* Math.%s() at pc %d on typed numbers */\n", resvar, id == QJS_AOT_INTR_MAX ? "q2_dmax" : "q2_dmin", as_, bs_, method, call->pc);
     } else if (id == QJS_AOT_INTR_FLOOR && call->win_n == 1 && at_ == RT_F64 && rg_tyof(I, (int)call->def[0]) == RT_I32 && getenv("QJS_AOT_REGION_NOMATHTY") == NULL) {
       /* a typed double whose floor the profile saw to be an int: truncated and stepped down; -0 and what is no int32 leave */
       fprintf(o, "    { double x_ = %sd%d; int32_t t_;   /* Math.floor() at pc %d on a typed double, an int */\n", I->pfx, av_, call->pc);
