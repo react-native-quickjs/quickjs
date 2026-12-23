@@ -77,6 +77,38 @@ static int rx_run_of(const uint8_t *code, int pc, int *atom, int *exitpc)
   return 0;
 }
 
+/* the length of a one-character atom, the wide characters and classes of unicode mode included; 0 for anything else */
+static int rx_atom_len(const uint8_t *code, int pc)
+{
+  switch (code[pc]) {
+  case REOP_char32: case REOP_char32_i: case REOP_range32: case REOP_range32_i: return rx_insn_len(code, pc);
+  default: return lre_simple_atom_len(code + pc);
+  }
+}
+
+/* A counted loop over a one-character atom, `x{max}` or the greedy `x{min,max}`, at the instruction that sets its counter: nothing inside can
+   choose, so no resume point ever needs the counter's value and it is kept in a C local. The pc after the loop, or 0. */
+static int rx_counted(const uint8_t *code, int len, int pc, uint32_t *min, uint32_t *max)
+{
+  int a = pc + 6, alen, l;
+  uint32_t limit;
+  if (code[pc] != REOP_set_i32 || a >= len || getenv("QJS_AOT_NORXCOUNT") != NULL) return 0;
+  *max = get_u32(code + pc + 2);
+  alen = rx_atom_len(code, a);
+  l = a + alen;
+  if (alen == 0 || l >= len || *max < 1 || *max > (1u << 20) || code[l + 1] != code[pc + 1]) return 0;
+  if (code[l] == REOP_loop) {
+    if (l + 6 + (int32_t)get_u32(code + l + 2) != a) return 0;
+    *min = *max;
+    return l + 6;
+  }
+  if (code[l] != REOP_loop_split_goto_first || l + 10 + (int32_t)get_u32(code + l + 6) != a) return 0;
+  limit = get_u32(code + l + 2);
+  if (limit >= *max) return 0;
+  *min = *max - limit;
+  return l + 10;
+}
+
 static int rx_mark(RX *x, int pc)
 {
   if (pc < 0 || pc >= x->len) return 0;
@@ -88,7 +120,8 @@ static int rx_mark(RX *x, int pc)
 static int rx_prepass(RX *x)
 {
   const uint8_t *code = x->code;
-  int pc = 0, ent = 11;
+  int pc = 0, ent = 11, end;
+  uint32_t mn, mx;
   x->tgt = calloc((size_t)x->len + 1, 1);
   x->skip = calloc((size_t)x->len + 1, 1);
   if (!x->tgt || !x->skip) return 0;
@@ -96,6 +129,13 @@ static int rx_prepass(RX *x)
     int op = code[pc], n = rx_insn_len(code, pc), a, e;
     if (pc + n > x->len) return 0;
     if (x->skip[pc]) { pc += n; continue; }
+    if ((end = rx_counted(code, x->len, pc, &mn, &mx)) != 0) {
+      int k;
+      if (!rx_mark(x, end)) return 0;
+      for (k = pc + n; k < end; k++) x->skip[k] = 1;
+      pc = end;
+      continue;
+    }
     switch (op) {
     case REOP_char: case REOP_char_i: case REOP_char32: case REOP_char32_i: case REOP_dot: case REOP_any: case REOP_space: case REOP_not_space:
     case REOP_line_start: case REOP_line_start_m: case REOP_line_end: case REOP_line_end_m: case REOP_match:
@@ -137,6 +177,7 @@ static int rx_prepass(RX *x)
   }
   if (x->len > ent + 1 && code[ent] == REOP_save_start && code[ent + 1] == 0) x->tgt[ent] = 1;
   x->tgt[0] = 1;
+  for (pc = 0; pc < x->len; pc++) if (x->skip[pc] && x->tgt[pc]) return 0;   /* a jump into code that a loop replaces */
   return 1;
 }
 
@@ -327,6 +368,25 @@ static int rx_first_test(RX *x, int pc, int next, int other)
   return 1;
 }
 
+/* whether the code from q on reaches the match without anything that can fail */
+static int rx_infallible(RX *x, int q)
+{
+  int steps = 0, k;
+  for (; steps < 64 && q >= 0 && q < x->len; steps++) {
+    switch (x->code[q]) {
+    case REOP_match: return 1;
+    case REOP_save_start: case REOP_save_end: case REOP_save_reset: q += rx_insn_len(x->code, q); break;
+    case REOP_goto:
+      k = q + 5 + (int32_t)get_u32(x->code + q + 1);
+      if (k <= q) return 0;
+      q = k;
+      break;
+    default: return 0;
+    }
+  }
+  return 0;
+}
+
 static void rx_poll(RX *x) { fprintf(x->o, "    if (lre_poll_timeout(s)) return LRE_RET_TIMEOUT;\n"); }
 
 /* the statement that folds the unit c before the class test of a 16-bit case-insensitive class, else empty */
@@ -354,6 +414,26 @@ static void rx_run(RX *x, int apc, int alen, int exitpc)
   fprintf(o, "    if (p > cptr) { RX_PUSH_RUN(&&L%d, p); cptr = p; }\n", exitpc);
   rx_poll(x);
   fprintf(o, "    goto L%d;\n    }\n", exitpc);
+}
+
+/* the counted loop of the atom at apc: as many as match up to max, given back one at a time down to min when what follows fails */
+static void rx_count(RX *x, int apc, uint32_t min, uint32_t max, int exitpc)
+{
+  FILE *o = x->o;
+  char cond[400];
+  int resume = min < max && !rx_infallible(x, exitpc);
+  rx_atom_cond(x, apc, "c", cond, sizeof(cond));
+  fprintf(o, "    {\n    const uint8_t *p = cptr%s;\n    uint32_t n_ = 0;\n", resume ? ", *m_ = cptr" : "");
+  fprintf(o, "    while (n_ < %uu && p < cbuf_end) { const uint8_t *q = p; GET_CHAR(c, q, cbuf_end, cbuf_type); %sif (!(%s)) break; p = q; n_++; }\n", max,
+          rx_pre(x, apc), cond);
+  if (resume) fprintf(o, "    if (n_ < %uu) goto no_match;\n    { uint32_t k_; for (k_ = 0; k_ < %uu; k_++) GET_CHAR(c, m_, cbuf_end, cbuf_type); }\n", min, min);
+  else fprintf(o, "    if (n_ < %uu) goto no_match;\n", min);
+  if (resume) {
+    x->nlabels++;
+    fprintf(o, "    cptr = m_;\n    if (p > cptr) { RX_PUSH_RUN(&&L%d, p); cptr = p; }\n", exitpc);
+  } else fprintf(o, "    cptr = p;\n");
+  if (max > 64) rx_poll(x);
+  fprintf(o, "    }\n");
 }
 
 static void rx_char_test(RX *x, int apc)
@@ -392,6 +472,7 @@ static void rx_func(RX *x)
     uint32_t idx;
     if (x->skip[pc]) { pc += n; continue; }
     if (x->tgt[pc]) fprintf(o, " L%d:;\n", pc);
+    { uint32_t mn, mx; int end = rx_counted(code, x->len, pc, &mn, &mx); if (end) { rx_count(x, pc + n, mn, mx, end); pc = end; continue; } }
     switch (op) {
     case REOP_match: fprintf(o, "    return 1;\n"); break;
     case REOP_char: case REOP_char_i: case REOP_char32: case REOP_char32_i: case REOP_dot: case REOP_any: case REOP_space: case REOP_not_space:
