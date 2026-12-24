@@ -252,6 +252,13 @@ int e_never_exits(const Q2Insn *in);
 extern int e_inline_allow_construct;
 extern int e_inline_allow_ext;
 int e_ta_class(const Q2Func *fn, const Q2Insn *in);
+
+/* The element type of a typed-array class (1 + index among the typed arrays; see e_ta_class). */
+typedef struct ETaInfo {
+  const char *cname, *ctype;
+  int is_float, is_u32, clamped;
+} ETaInfo;
+int e_ta_info(int cls, ETaInfo *o);
 /* The packed storage kind of an element site (1 int32, 2 float64) and the group code a packed
    region uses for it, or 0 when the site is not a packed one. */
 #define E_GRP_PK_I32 (-121)

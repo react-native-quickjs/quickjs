@@ -3447,6 +3447,7 @@ static uint8_t *g_e_bnd_skip;
 static EBnd *g_e_bnd;
 static int g_e_bnd_n;
 
+static int e_nopoll(void);
 static int e_bnd_on(void) {
   static int c = -1;
   if (c < 0) c = getenv("QJS_AOT_NOBNDHOIST") == NULL;
@@ -3472,11 +3473,43 @@ static int e_bnd_step(const Q2Func *fn, Q2ValueId p, Q2ValueId a) {
   if (a >= (Q2ValueId)fn->nvalues || fn->values[a].insn < 0) return 0;
   in = &fn->insns[fn->values[a].insn];
   if (in->nuse < 1 || in->use[0] != p) return 0;
-  if (in->rop == ROP_inc && in->def[0] == a) return 1;
+  if ((in->rop == ROP_inc || in->rop == ROP_inc_branch_lt || in->rop == ROP_inc_branch_lt_s) && in->def[0] == a) return 1;
   if (in->rop == ROP_dec && in->def[0] == a) return -1;
   if (in->rop == ROP_post_inc && in->ndef == 2 && in->def[1] == a) return 1;
   if (in->rop == ROP_post_dec && in->ndef == 2 && in->def[1] == a) return -1;
   return 0;
+}
+
+/* A loop whose test is behind its body: a chain of blocks from the header `h` to `*lb`, which adds one to the counter `*xp`, a parameter of the header, and goes back while it is below
+   the bound `*b` (`*bn` 1: the constant `*bconst`, 2: a value set before the loop). `*arm` is the successor of `*lb` that is the header. */
+static int e_bnd_rotated(const Q2Func *fn, const ETypes *t, const uint8_t *mem, int h, int *lb, int *arm, Q2ValueId *xp, Q2ValueId *b, int *bn, int *bconst) {
+  const Q2Insn *l;
+  const Q2Block *B;
+  int bi, n, back = -1;
+  for (bi = 0; bi < fn->nblocks; bi++) {
+    if (!mem[bi]) continue;
+    B = &fn->blocks[bi];
+    if (B->nsucc == 1 && B->succ_block[0] >= 0 && mem[B->succ_block[0]] && B->succ_block[0] != h) continue;
+    if (back >= 0 || B->nsucc != 2 || B->ninsns < 1 || B->succ_block[0] < 0 || B->succ_block[1] < 0) return 0;
+    back = bi;
+  }
+  if (back < 0) return 0;
+  B = &fn->blocks[back];
+  *arm = B->succ_block[0] == h ? 0 : 1;
+  if (B->succ_block[*arm] != h || mem[B->succ_block[1 - *arm]] || B->nedge_args[*arm] != fn->blocks[h].nparams) return 0;
+  l = &fn->insns[B->first_insn + B->ninsns - 1];
+  if ((l->rop != ROP_inc_branch_lt && l->rop != ROP_inc_branch_lt_s) || l->ndef < 1 || l->nuse < 2 || ((l->sub & REG_CMP_INVERT) != 0) != *arm) return 0;
+  *xp = l->use[0];
+  *b = l->use[1];
+  if (*xp >= (Q2ValueId)t->nvalues || *b >= (Q2ValueId)t->nvalues || t->lb[*xp] != E_LB_I32 || t->lb[*b] != E_LB_I32) return 0;
+  for (n = 0; n < fn->blocks[h].nparams && fn->blocks[h].param_val[n] != *xp; n++) ;
+  if (n == fn->blocks[h].nparams || B->edge_arg[*arm][n] != l->def[0]) return 0;
+  *bconst = 0;
+  if (fn->values[*b].is_const && fn->values[*b].con_kind == Q2_CON_INT) { *bn = 1; *bconst = (int32_t)fn->values[*b].con; }
+  else if (fn->values[*b].block >= 0 && !mem[fn->values[*b].block]) *bn = 2;
+  else return 0;
+  *lb = back;
+  return 1;
 }
 
 static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
@@ -3494,11 +3527,15 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
     const Q2Insn *br;
     int sub, inv, base, cont_lt, cont_eq, step_x, xc = 0;
     Q2ValueId a, b, xp = Q2_NO_VALUE;
-    int bn, bconst = 0;
+    int bn, bconst = 0, rot, arm;
     EBnd cand;
     uint8_t *skipv;
     if (fa->loop_calls[li]) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 1\n", fn->g->name, li); continue; }
     hb = &fn->blocks[h];
+    xp = Q2_NO_VALUE;
+    arm = 0;
+    rot = e_bnd_rotated(fn, t, mem, h, &lb, &arm, &xp, &b, &bn, &bconst);
+    if (rot) { lbk = &fn->blocks[lb]; step_x = 1; cont_lt = 1; cont_eq = 0; } else {
     if (hb->nsucc != 2 || hb->ninsns < 1) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 2\n", fn->g->name, li); continue; }
     br = &fn->insns[hb->first_insn + hb->ninsns - 1];
     if (br->rop != ROP_branch_cmp_reg_reg && br->rop != ROP_branch_cmp_reg_reg_s) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 3\n", fn->g->name, li); continue; }
@@ -3568,11 +3605,12 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
         }
       }
       if (xp == p) {
-        step_x = e_bnd_step(fn, p, lbk->edge_arg[0][n]);
+        step_x = e_bnd_step(fn, p, lbk->edge_arg[arm][n]);
         break;
       }
     }
     if (xp == Q2_NO_VALUE || step_x == 0) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 14\n", fn->g->name, li); continue; }
+    }
     /* trips: X_k = x0 + step * k, with x0 = p0 + xc. Counting up needs continue iff X < b (or <=); counting down iff X > b (or >=). */
     memset(&cand, 0, sizeof cand);
     cand.hdr = h;
@@ -3582,7 +3620,8 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
       snprintf(x0, sizeof x0, "((int64_t)i%u + (%d))", (unsigned)xp, xc);
       if (bn == 1) snprintf(bb, sizeof bb, "((int64_t)%d)", bconst);
       else snprintf(bb, sizeof bb, "((int64_t)i%u)", (unsigned)b);
-      if (step_x > 0 && cont_lt) snprintf(cand.trips, sizeof cand.trips, "(%s - %s + %d)", bb, x0, cont_eq ? 1 : 0);
+      if (rot) snprintf(cand.trips, sizeof cand.trips, "(%s - %s > 1 ? %s - %s : 1)", bb, x0, bb, x0);   /* the test is behind the body, which has run once by then */
+      else if (step_x > 0 && cont_lt) snprintf(cand.trips, sizeof cand.trips, "(%s - %s + %d)", bb, x0, cont_eq ? 1 : 0);
       else if (step_x < 0 && !cont_lt) snprintf(cand.trips, sizeof cand.trips, "(%s - %s + %d)", x0, bb, cont_eq ? 1 : 0);
       else { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 15\n", fn->g->name, li); continue; }
     }
@@ -3591,13 +3630,13 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
     if (skipv == NULL) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 16\n", fn->g->name, li); continue; }
     hn = 0;
     for (bi = 0; bi < fn->nblocks; bi++) {
-      if (!mem[bi] || bi == h) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 17\n", fn->g->name, li); continue; }
+      if (!mem[bi] || (bi == h && !rot)) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 17\n", fn->g->name, li); continue; }
       for (k = 0; k < fn->blocks[bi].ninsns; k++) {
         int idx = fn->blocks[bi].first_insn + k, q, found = 0, hoisted = 0, pk = 0;
         const Q2Insn *in = &fn->insns[idx];
         Q2ValueId y, root, yp = Q2_NO_VALUE;
         if (!fa->elemreg[idx] || in->nuse < 2) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 18\n", fn->g->name, li); continue; }
-        if (e_ta_class(fn, in) || e_ta_mix(fn, in)) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 19\n", fn->g->name, li); continue; }
+        if (e_ta_mix(fn, in)) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 19\n", fn->g->name, li); continue; }
         pk = e_pk_grp(fn, in, NULL) != 0;
         y = in->use[1];
         root = in->use[0];
@@ -3607,7 +3646,7 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
         for (n = 0; n < hb->nparams; n++) {
           Q2ValueId p = hb->param_val[n];
           if (p >= (Q2ValueId)t->nvalues || t->lb[p] != E_LB_I32) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 22\n", fn->g->name, li); continue; }
-          if (e_bnd_step(fn, p, lbk->edge_arg[0][n]) != 1) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 23\n", fn->g->name, li); continue; }
+          if (e_bnd_step(fn, p, lbk->edge_arg[arm][n]) != 1) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 23\n", fn->g->name, li); continue; }
           if (y == p) { yp = p; break; }
           if (fn->values[y].insn >= 0) {
             const Q2Insn *yi = &fn->insns[fn->values[y].insn];
@@ -3617,7 +3656,7 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
         if (yp == Q2_NO_VALUE) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 24\n", fn->g->name, li); continue; }
         for (q = 0; q < fa->nhoist; q++)
           if (fa->hoist_hdr[q] == h && fa->hoist_val[q] == (int)root &&
-              (fa->hoist_grp[q] == -2 || fa->hoist_grp[q] == E_GRP_PK_I32 || fa->hoist_grp[q] == E_GRP_PK_F64))
+              (fa->hoist_grp[q] == (e_ta_class(fn, in) ? -100 - e_ta_class(fn, in) : -2) || fa->hoist_grp[q] == E_GRP_PK_I32 || fa->hoist_grp[q] == E_GRP_PK_F64))
             hoisted = 1;
         if (!hoisted) { if (getenv("QJS_AOT_DEBUG_BND")) fprintf(stderr, "bnd %s loop %d: no 25\n", fn->g->name, li); continue; }
         {
@@ -3655,6 +3694,15 @@ static void e_bnd_plan(const Q2Func *fn, const ETypes *t, const EFacts *fa) {
   }
 }
 
+/* Whether the loop headed by block `h` has such an entry check: it then ends within the length of an array, so its back edge does not poll for an interrupt. The entry charges the
+   counter with all of the loop's passes instead, and the next poll behind the loop fires when they used it up. */
+static int e_bnd_counted(const Q2Func *fn, int h) {
+  int q;
+  if (g_e_bnd_fn != fn || getenv("QJS_AOT_BNDPOLL") != NULL) return 0;
+  for (q = 0; q < g_e_bnd_n; q++) if (g_e_bnd[q].hdr == h && g_e_bnd[q].nchk > 0) return 1;
+  return 0;
+}
+
 /* The entry check of the loop headed by block `h`, emitted on its entry edge: `fail` is the statement that leaves. */
 static void e_bnd_entry(FILE *f, int h, const char *fail) {
   int q, c;
@@ -3665,7 +3713,10 @@ static void e_bnd_entry(FILE *f, int h, const char *fail) {
     for (c = 0; c < e->nchk; c++)
       fprintf(f, " || i%u < 0 || (int64_t)i%u + _tr > (int64_t)%s%u", (unsigned)e->chk[c].y, (unsigned)e->chk[c].y,
               e->chk[c].pk ? "pkn" : "an", (unsigned)e->chk[c].root);
-    fprintf(f, "), 0)) %s; }\n", fail);
+    fprintf(f, "), 0)) %s;\n", fail);
+    if (e_bnd_counted(g_e_bnd_fn, h) && !e_nopoll())
+      fprintf(f, "        if (_tr > 0) { int *_pc = (int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); *_pc = *_pc > _tr ? (int)(*_pc - _tr) : 1; }\n");
+    fprintf(f, "      }\n");
   }
 }
 
@@ -6422,7 +6473,7 @@ static void e_emit_arm(
      its own). It exists so `m1.sh gates` can build a variant and prove that the
      poll is what stops a spec-body loop; it is a GENERATION switch, so it is part
      of the unit cache key. */
-  if (q2_is_back_edge(fn, b, sb) && !e_nopoll()) {
+  if (q2_is_back_edge(fn, b, sb) && !e_nopoll() && !e_bnd_counted(fn, sb)) {
     const Q2Block *t = &fn->blocks[sb];
     int q;
     /* a loop with no call and no safepoint is the one whose body the counter's store slows down; a loop that calls keeps the
@@ -15968,23 +16019,18 @@ static void e_arr_region_start(FILE *f, Q2ValueId av, Q2ValueId root, const char
       (unsigned)av, fail, (unsigned)av, g_e_region_ro ? "QJS_AOT_ARR_KIND_ODD" : "QJS_AOT_ARR_ODD", fail, (unsigned)root, (unsigned)root);
 }
 
-/* The element type of a typed-array class (1 + index among the typed arrays; see e_ta_class). */
-typedef struct ETaInfo {
-  const char *cname, *ctype;
-  int is_float, is_u32, clamped;
-} ETaInfo;
-static int e_ta_info(int cls, ETaInfo *o) {
+int e_ta_info(int cls, ETaInfo *o) {
   memset(o, 0, sizeof(*o));
   switch (cls) {
     case 1: o->cname = "QJS_AOT_CLASS_UINT8C_ARRAY"; o->ctype = "uint8_t"; o->clamped = 1; return 1;
     case 2: o->cname = "QJS_AOT_CLASS_INT8_ARRAY"; o->ctype = "int8_t"; return 1;
     case 3: o->cname = "QJS_AOT_CLASS_UINT8_ARRAY"; o->ctype = "uint8_t"; return 1;
-    case 4: o->cname = "QJS_AOT_CLASS_INT16_ARRAY"; o->ctype = "int16_t"; return 1;
-    case 5: o->cname = "QJS_AOT_CLASS_UINT16_ARRAY"; o->ctype = "uint16_t"; return 1;
-    case 6: o->cname = "QJS_AOT_CLASS_INT32_ARRAY"; o->ctype = "int32_t"; return 1;
-    case 7: o->cname = "QJS_AOT_CLASS_UINT32_ARRAY"; o->ctype = "uint32_t"; o->is_u32 = 1; return 1;
-    case 11: o->cname = "QJS_AOT_CLASS_FLOAT32_ARRAY"; o->ctype = "float"; o->is_float = 1; return 1;
-    case 12: o->cname = "QJS_AOT_CLASS_FLOAT64_ARRAY"; o->ctype = "double"; o->is_float = 1; return 1;
+    case 4: o->cname = "QJS_AOT_CLASS_INT16_ARRAY"; o->ctype = "q2_i16"; return 1;
+    case 5: o->cname = "QJS_AOT_CLASS_UINT16_ARRAY"; o->ctype = "q2_u16"; return 1;
+    case 6: o->cname = "QJS_AOT_CLASS_INT32_ARRAY"; o->ctype = "q2_i32"; return 1;
+    case 7: o->cname = "QJS_AOT_CLASS_UINT32_ARRAY"; o->ctype = "q2_u32"; o->is_u32 = 1; return 1;
+    case 11: o->cname = "QJS_AOT_CLASS_FLOAT32_ARRAY"; o->ctype = "q2_f32"; o->is_float = 1; return 1;
+    case 12: o->cname = "QJS_AOT_CLASS_FLOAT64_ARRAY"; o->ctype = "q2_f64"; o->is_float = 1; return 1;
     default: return 0;
   }
 }
@@ -15995,15 +16041,23 @@ static int e_ta_info(int cls, ETaInfo *o) {
    byte pointer), the length `an<root>`. */
 static void e_arr_region_start_cls(FILE *f, Q2ValueId av, Q2ValueId root, const char *fail, int cls) {
   ETaInfo ti;
+  int stored = 0, i;
+  /* A store through this check relies on it: an array over an immutable buffer leaves here. */
+  for (i = 0; g_e_fn != NULL && i < g_e_fn->ninsns && !stored; i++) {
+    const Q2Insn *in = &g_e_fn->insns[i];
+    stored = (in->rop == ROP_put_element || in->rop == ROP_put_element_xfer) && e_region_root(g_e_fn, in) == root;
+  }
   if (!e_ta_info(cls, &ti)) { e_fatal("typed-array class without info", NULL); memset(&ti, 0, sizeof(ti)); }
   fprintf(
       f,
       "      if (__builtin_expect(Q2_FORCE_MISS || JS_VALUE_GET_TAG(v%u) != JS_TAG_OBJECT, 0)) %s;\n"
       "      { const unsigned char *_ap = (const unsigned char *)JS_VALUE_GET_PTR(v%u);\n"
       "        if (__builtin_expect(*(const uint16_t *)(_ap + QJS_AOT_OFF_JSOBJECT_CLASS_ID) != %s, 0)) %s;\n"
+      "%s%s%s"
       "        ap%u = *(JSValue *const *)(_ap + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES);\n"
       "        an%u = *(const uint32_t *)(_ap + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); }\n",
-      (unsigned)av, fail, (unsigned)av, ti.cname, fail, (unsigned)root, (unsigned)root);
+      (unsigned)av, fail, (unsigned)av, ti.cname, fail, stored ? "        if (__builtin_expect(QJS_AOT_TA_RO(_ap), 0)) " : "", stored ? fail : "",
+      stored ? ";\n" : "", (unsigned)root, (unsigned)root);
 }
 /* The entry of a region over a packed array of kind `kind` (1 int32, 2 float64): the receiver is
    an object of class Array whose holey byte is clear and whose storage kind is exactly this one.
@@ -16153,7 +16207,8 @@ static int emit_ta_region_read(
   fprintf(f, "    {\n");
   if (!g_e_facts->arrskip[idx]) e_arr_region_start_cls(f, av, root, fail, cls);
   e_region_index(f, t, kv, in->pc);
-  if (!g_e_facts->bndskip[idx]) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
+  if (!g_e_facts->bndskip[idx] && !e_bnd_skipped(fn, in)) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
+  else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
   fprintf(f, "      %s _x = ((const %s *)ap%u)[_i];\n", ti.ctype, ti.ctype, (unsigned)root);
   if (t->lb[dv] == E_LB_I32) {
     if (ti.is_float)
@@ -16210,7 +16265,8 @@ static int emit_ta_region_write(
   fprintf(f, "    {\n");
   if (!g_e_facts->arrskip[idx]) e_arr_region_start_cls(f, av, root, fail, cls);
   e_region_index(f, t, kv, in->pc);
-  if (!g_e_facts->bndskip[idx]) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
+  if (!g_e_facts->bndskip[idx] && !e_bnd_skipped(fn, in)) fprintf(f, "      if (__builtin_expect(_i >= an%u, 0)) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
+  else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
   if (t->lb[vv] == E_LB_I32) {
     snprintf(ex, sizeof(ex), "i%u", (unsigned)vv);
     e_ta_store_stmt(f, &ti, (unsigned)root, 0, ex);
@@ -16406,14 +16462,14 @@ static int emit_elem_region_read(
   else if (e_bnd_skipped(fn, in)) fprintf(f, "      __builtin_assume((int32_t)_i >= 0);\n");
   if (mix && t->lb[dv] == E_LB_BOOL) fprintf(f, "      if (am%u) E_GOTO(vx, %d);\n", (unsigned)root, in->pc);
   if (mix && t->lb[dv] == E_LB_I32) {
-    fprintf(f, "      if (am%u) {\n        i%u = ((const int32_t *)ap%u)[_i];\n", (unsigned)root, (unsigned)dv, (unsigned)root);
+    fprintf(f, "      if (am%u) {\n        i%u = ((const q2_i32 *)ap%u)[_i];\n", (unsigned)root, (unsigned)dv, (unsigned)root);
     if (!t->mod32[dv]) fprintf(f, "        if (__builtin_expect(am%u == 2 && i%u < 0, 0)) E_GOTO(vx, %d);\n", (unsigned)root, (unsigned)dv, in->pc);
     fprintf(f, "      } else {\n");
   }
   if (mix && t->lb[dv] != E_LB_I32)
     fprintf(f,
-            "      JSValue _e = am%u == 0 ? ap%u[_i] : am%u == 2 && ((const int32_t *)ap%u)[_i] < 0 ? qjs_aot_box_num((double)((const uint32_t *)ap%u)[_i], 0)\n"
-            "                                                   : JS_MKVAL(JS_TAG_INT, ((const int32_t *)ap%u)[_i]);\n",
+            "      JSValue _e = am%u == 0 ? ap%u[_i] : am%u == 2 && ((const q2_i32 *)ap%u)[_i] < 0 ? qjs_aot_box_num((double)((const q2_u32 *)ap%u)[_i], 0)\n"
+            "                                                   : JS_MKVAL(JS_TAG_INT, ((const q2_i32 *)ap%u)[_i]);\n",
             (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root, (unsigned)root);
   else
     fprintf(f, "      JSValue _e = ap%u[_i];\n", (unsigned)root);

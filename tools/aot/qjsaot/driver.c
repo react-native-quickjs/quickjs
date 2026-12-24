@@ -5452,6 +5452,14 @@ int qjsaot_driver_main(int argc, char **argv) {
          ORing the two loads together costs a third instruction on every element and decides no
          test the two tests do not already decide. */
       fprintf(lf,
+          "/* the elements of typed arrays: two arrays of different types can be views of the same bytes, so an access of one type may read what one of another stored */\n"
+          "typedef double __attribute__((may_alias)) q2_f64; typedef float __attribute__((may_alias)) q2_f32;\n"
+          "typedef int32_t __attribute__((may_alias)) q2_i32; typedef uint32_t __attribute__((may_alias)) q2_u32;\n"
+          "typedef int16_t __attribute__((may_alias)) q2_i16; typedef uint16_t __attribute__((may_alias)) q2_u16;\n"
+          "/* the buffer of the typed array at p_ is immutable: no store */\n"
+          "#define QJS_AOT_TA_RO(p_) (*(*(const unsigned char *const *)(*(const unsigned char *const *)(*(const unsigned char *const *)((p_) + %uu) + %uu) + %uu) + %uu) != 0)\n",
+          lay.off_object_typed_array, lay.off_typed_array_buffer, lay.off_object_array_buffer, lay.off_array_buffer_immutable);
+      fprintf(lf,
           "#define QJS_AOT_PACKED_ARRAYS %uu\n"
           "#define QJS_AOT_OFF_JSOBJECT_ARR_KIND %uu\n"
           "#define QJS_AOT_OFF_RT_SHAPE_FREE_EPOCH %uu\n"
@@ -6898,20 +6906,20 @@ int qjsaot_driver_main(int argc, char **argv) {
         "  case QJS_AOT_CLASS_INT8_ARRAY:\n"
         "    *out = JS_MKVAL(JS_TAG_INT, ((const int8_t *)base)[i]); return 1;\n"
         "  case QJS_AOT_CLASS_INT16_ARRAY:\n"
-        "    *out = JS_MKVAL(JS_TAG_INT, ((const int16_t *)base)[i]); return 1;\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, ((const q2_i16 *)base)[i]); return 1;\n"
         "  case QJS_AOT_CLASS_UINT16_ARRAY:\n"
-        "    *out = JS_MKVAL(JS_TAG_INT, ((const uint16_t *)base)[i]); return 1;\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, ((const q2_u16 *)base)[i]); return 1;\n"
         "  case QJS_AOT_CLASS_INT32_ARRAY:\n"
-        "    *out = JS_MKVAL(JS_TAG_INT, ((const int32_t *)base)[i]); return 1;\n"
+        "    *out = JS_MKVAL(JS_TAG_INT, ((const q2_i32 *)base)[i]); return 1;\n"
         "  case QJS_AOT_CLASS_UINT32_ARRAY: {\n"
-        "    uint32_t x = ((const uint32_t *)base)[i];\n"
+        "    uint32_t x = ((const q2_u32 *)base)[i];\n"
         "    *out = x <= 2147483647u ? JS_MKVAL(JS_TAG_INT, (int32_t)x) : "
         "qjs_aot_box_num((double)x, 0);\n"
         "    return 1; }\n"
         "  case QJS_AOT_CLASS_FLOAT32_ARRAY:\n"
-        "    *out = E_TA_F64((double)((const float *)base)[i]); return 1;\n"
+        "    *out = E_TA_F64((double)((const q2_f32 *)base)[i]); return 1;\n"
         "  case QJS_AOT_CLASS_FLOAT64_ARRAY:\n"
-        "    *out = E_TA_F64(((const double *)base)[i]); return 1;\n"
+        "    *out = E_TA_F64(((const q2_f64 *)base)[i]); return 1;\n"
         "  default: return 0;\n"
         "  }\n"
         "}\n\n"
