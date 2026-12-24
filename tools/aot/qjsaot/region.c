@@ -1344,12 +1344,12 @@ static int rg_xit_x(RCtx *c, int ii, int pc) {
         int vt_ = nv_ && J->vt_slot_ && rj_ > J->wr_put_pc ? J->vt_slot_ : 0;
         int vu_ = nv_ && J->vu_slot_ && rj_ > J->wr_uninit_pc && !(vt_ && vt_ == J->vu_slot_) ? J->vu_slot_ : 0;
         if (e_nogeneric()) {
-          /* the interpreter continues the level: a callee need not be in the unit, its frame size is its program's register count */
-          rs_add(&rs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + %d, %d, %d, %d, %d, %d, %d, %d, of_%d%s },\n", c->hex,
-                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
+          /* the interpreter continues the level: a callee need not be in the unit */
+          rs_add(&rs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + Q2_FR_%s, %d, %d, %d, %d, %d, %d, %d, of_%d%s },\n", c->hex,
+                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, hx, nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
                  nv_, vt_, vu_, j, ctls[j]);
-          if (t3.on) rs_add(&t3.fcs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + %d, %d, %d, %d, %d, %d, %d, %d, of_ + %d%s },\n", c->hex,
-                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, qjs_aot_regs_of_gen(J->g), nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
+          if (t3.on) rs_add(&t3.fcs, "        { rg_cont_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + Q2_FR_%s, %d, %d, %d, %d, %d, %d, %d, of_ + %d%s },\n", c->hex,
+                 rj_, N ? N->par_call_pc : 0, N ? N->par_dst * Q2_RS : 0xffff, nv_, hx, nlv, J->nargs, J->par_kind == 1, J->g->pic_count > 0,
                  nv_, vt_, vu_, foffs_[j], ctls[j]);
         } else
         rs_add(&rs, "        { aot_g_%s, %du, %du, %d, QJS_AOT_LIGHT_PREFIX_SLOTS + %d + Q2_FR_%s, %d, %d, %d, %d, %d, %d, %d, of_%d%s },\n", hx,
@@ -9444,6 +9444,8 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
       if (dup) continue;
       if (!e_nogeneric())
         fprintf(o, "%sJSValue aot_g_%s(JSContext *, JSRegRun *, JSValue *, uint32_t);\n#ifndef Q2_FR_%s\n#error \"region %s: the inlined function %s is not in the unit\"\n#endif\n", e_linkage(), hx, hx, hex, hx);
+      else   /* a function without a body here has its program's registers; one with a body is scanned over that body's, whoever runs the frame */
+        fprintf(o, "#ifndef Q2_FR_%s\n#define Q2_FR_%s %d\n#endif\n", hx, hx, qjs_aot_regs_of_gen(c->in[ia]->g));
     }
     if (e_nogeneric())
       fprintf(o, "static JSValue rg_cont_%s(JSContext *c_, JSRegRun *f_, JSValue *fr_, uint32_t pc_) { return qjs_aot_deopt(c_, f_, fr_, pc_, QJS_AOT_NO_SITE); }\n", hex);
