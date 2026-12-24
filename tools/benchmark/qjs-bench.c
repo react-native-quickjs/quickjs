@@ -200,6 +200,9 @@ static JSValue js_load_string(
   return r;
 }
 
+/* How bytecode is loaded (--bytecode-mode), for the file of the command line and for loadBytecode, which copies because it frees the file. */
+static int bytecode_read_flags = JS_READ_OBJ_BYTECODE;
+
 /* loadBytecode(path): runs a qjsc bytecode file (an NSBCNGS container) as a global script in the realm the
    function belongs to, as loadString does for source. A driver loads its workload files this way when they
    were precompiled, so the benchmark runs the optimised program a real app ships instead of compiling it. */
@@ -221,7 +224,8 @@ static JSValue js_load_bytecode(
     return fn;
   }
   JS_FreeCString(ctx, path);
-  fn = JS_ReadObject(ctx, buf + NSBC_HEADER_SIZE, size - NSBC_HEADER_SIZE, JS_READ_OBJ_BYTECODE);
+  fn = JS_ReadObject(ctx, buf + NSBC_HEADER_SIZE, size - NSBC_HEADER_SIZE,
+      bytecode_read_flags & ~JS_READ_OBJ_BORROW);
   free(buf);
   if (JS_IsException(fn)) return fn;
   return JS_EvalFunction(ctx, fn);
@@ -780,11 +784,10 @@ int main(int argc, char **argv) {
         "[-- args]\n");
     return 2;
   }
-  int read_flags = JS_READ_OBJ_BYTECODE;
   if (!strcmp(bytecode_mode, "lazy-copy"))
-    read_flags |= JS_READ_OBJ_LAZY;
+    bytecode_read_flags |= JS_READ_OBJ_LAZY;
   else if (!strcmp(bytecode_mode, "lazy-borrow"))
-    read_flags |= JS_READ_OBJ_LAZY | JS_READ_OBJ_BORROW;
+    bytecode_read_flags |= JS_READ_OBJ_LAZY | JS_READ_OBJ_BORROW;
   else if (strcmp(bytecode_mode, "eager")) {
     fprintf(stderr, "unknown bytecode mode: %s\n", bytecode_mode);
     return 2;
@@ -907,7 +910,7 @@ int main(int argc, char **argv) {
   JSValue result;
   if (size >= NSBC_HEADER_SIZE && memcmp(buf, NSBC_MAGIC, 7) == 0) {
     JSValue fn = JS_ReadObject(
-        ctx, buf + NSBC_HEADER_SIZE, size - NSBC_HEADER_SIZE, read_flags);
+        ctx, buf + NSBC_HEADER_SIZE, size - NSBC_HEADER_SIZE, bytecode_read_flags);
     result = JS_IsException(fn) ? fn : JS_EvalFunction(ctx, fn);
   } else {
     result = JS_Eval(ctx, (const char *)buf, size, path, JS_EVAL_TYPE_GLOBAL);
