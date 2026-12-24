@@ -2990,7 +2990,8 @@ static int g_e_spill_n, g_e_spill_total, g_e_spill_nv;
    value the trial emission found, which sizes the array of the real one. */
 static int g_e_child_max, g_e_child_decl, g_e_last_inl_rz;
 /* The layout the inline body just emitted tests its `this` for at entry (0: none). A caller
-   that knows its receiver is in that layout passes `this_ok_` and the test is not run. */
+   that knows its receiver is in that layout passes 1 in `this_ok_` and the test is not run; 2 there says that the caller is itself a
+   copy in another body. */
 static int g_e_last_inl_tl;
 int qjs_aot_inline_thislay(const char hex[33]);
 static int e_win_max(const Q2Func *fn) {
@@ -6135,7 +6136,7 @@ static void e_emit_resume_exit(
         for (i = 0; i < fn->ninsns; i++)
           if (fn->insns[i].inlg == chain[m - 1] + 1) cg = &fn->insns[i];
         if (cg == NULL) { e_fatal("a resumable copy has no call of the level below it", hex); free(lb); return; }
-        fprintf(f, "    JSAotFlRec xr%d_ = (JSAotFlRec){ E_FL_PREV(ctx), nco_%d, %d, 0, NULL };\n    E_FL_PUSH(ctx, xr%d_);\n", m, chain[m], fn->inl[chain[m - 1]].call_pc, m);
+        fprintf(f, "    JSAotFlRec xr%d_ = (JSAotFlRec){ E_FL_PREV(ctx), nco_%d, %d, 0, NULL, .outer = f };\n    E_FL_PUSH(ctx, xr%d_);\n", m, chain[m], fn->inl[chain[m - 1]].call_pc, m);
       }
     }
     fprintf(f, "    rr_ = aot_rx_%s(ctx, f, nco_%d, %s, %s, &e_xs);\n", hexc, chain[lvl], thisx, avx);
@@ -10017,7 +10018,7 @@ static int emit_inl_nested_call(
   const int aa = in->rop == ROP_apply_arguments;
   int apad = 0;   /* slots for a filled-up copy of forwarded arguments */
   char nas[16] = "", wina[16] = "", aex[96] = "";
-  const char *popr = g_e_inl ? "        if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
+  const char *popr = g_e_inl ? "        if (rf_) rf_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : "";
 
   if (t == NULL || cur == NULL) return 0;
   th = aa ? (in->win_reg + 2) * Q2_RS : call_this_off(in);
@@ -10350,9 +10351,10 @@ static int emit_inl_nested_call(
       snprintf(
           pushr, sizeof(pushr),
           "        JSAotFlRec ir_;\n"
-          "        if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
-          "        else {\n"
-          "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s };\n"
+          "        if (rf_) { rf_->ifunc = co; rf_->ipc = %d; }\n"
+          "        if (rr_) {%s }\n"
+          "        if (!rf_) {\n"
+          "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s, .outer = caller_f };\n"
           "            E_FL_PUSH(ctx_in, ir_);\n"
           "        }\n",
           in->next - 1, rrset, in->next - 1, nrxe, (g_e_inl_r ) ? "ra_x_ ? NULL : ra_" : "NULL");
@@ -10368,7 +10370,7 @@ static int emit_inl_nested_call(
           "                    %s, %s, &_o, %s, %d, %s)))\n"
           "#endif\n",
           callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
-          !thru && tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx);
+          (!thru && tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay) | (g_e_inl ? 2 : 0), rrx);
     if (getenv("QJS_AOT_INL_CONTROL") != NULL &&
         strcmp(getenv("QJS_AOT_INL_CONTROL"), "noident") == 0)
       fprintf(f, "    if (JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT) {\n"
@@ -10389,7 +10391,7 @@ static int emit_inl_nested_call(
           "                    %s, %s, &_o, %s, %d, %s))) {\n"
           "            if (__builtin_expect(_r != 2 && JS_IsException(_o), 0)) %s\n",
           idt, pad_s, callee[k], callee[k], g_e_nolazy ? "_n" : "", cexp, recv, winp, nA, rax,
-          tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay, rrx, excret);
+          (tlay != 0 && qjs_aot_inline_thislay(callee[k]) == tlay) | (g_e_inl ? 2 : 0), rrx, excret);
       e_emit_nested_result(f, fn, in, t, dv, dreg, dead, g_e_compact && resslot >= 0 ? 0 : resslot, "            ");
       fprintf(f, "            goto cd_%d;\n        }\n#endif\n", in->pc);
       {
@@ -10492,9 +10494,10 @@ static int emit_inl_nested_call(
       snprintf(
           pushg, sizeof(pushg),
           "        JSAotFlRec ir_;\n"
-          "        if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
-          "        else {\n"
-          "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s };\n"
+          "        if (rf_) { rf_->ifunc = co; rf_->ipc = %d; }\n"
+          "        if (rr_) {%s }\n"
+          "        if (!rf_) {\n"
+          "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s, .outer = caller_f };\n"
           "            E_FL_PUSH(ctx_in, ir_);\n"
           "        }\n",
           in->next - 1, rrset, in->next - 1, nrxe, (g_e_inl_r ) ? "ra_x_ ? NULL : ra_" : "NULL");
@@ -10871,8 +10874,8 @@ static int emit_inl_construct(
   Q2ValueId ctor_spv[E_SPILL_MAX + 1];
   int ctor_nsp = 0;
   char ctor_spl[1200], ctor_push[600];
-  static const char ctor_pop[] = "if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_); ";
-  static const char ctor_pop2[] = "if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n            ";
+  static const char ctor_pop[] = "if (rf_) rf_->ifunc = NULL; else E_FL_POP(ctx_in, ir_); ";
+  static const char ctor_pop2[] = "if (rf_) rf_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n            ";
 
   (void)hex;
   ctor_spl[0] = 0;
@@ -10990,9 +10993,10 @@ static int emit_inl_construct(
         snprintf(ne_, sizeof(ne_), "SB_");
       snprintf(ctor_push, sizeof(ctor_push), "%s"
              "        JSAotFlRec ir_;\n"
-             "        if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
-             "        else {\n"
-             "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, ra_x_ ? 0 : %s, ra_x_ ? NULL : ra_ };\n"
+             "        if (rf_) { rf_->ifunc = co; rf_->ipc = %d; }\n"
+             "        if (rr_) {%s }\n"
+             "        if (!rf_) {\n"
+             "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, ra_x_ ? 0 : %s, ra_x_ ? NULL : ra_, .outer = caller_f };\n"
              "            E_FL_PUSH(ctx_in, ir_);\n"
              "        }\n", ctor_spl, in->next - 1, rs_, in->next - 1, ne_);
     }
@@ -11058,9 +11062,10 @@ static int emit_inl_construct(
               "        if (__builtin_expect(JS_VALUE_GET_TAG(_o) == JS_TAG_UNINITIALIZED, 0)) {\n"
               "%s%s"
               "            JSAotFlRec ir_;\n"
-              "            if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
-              "            else {\n"
-              "                ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, ra_x_ ? 0 : (%s%d), ra_x_ ? NULL : ra_ };\n"
+              "            if (rf_) { rf_->ifunc = co; rf_->ipc = %d; }\n"
+              "            if (rr_) {%s }\n"
+              "            if (!rf_) {\n"
+              "                ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, ra_x_ ? 0 : (%s%d), ra_x_ ? NULL : ra_, .outer = caller_f };\n"
               "                E_FL_PUSH(ctx_in, ir_);\n"
               "            }\n"
               "            _o = qjs_aot_new_fused(ctx, (JSObject *)JS_VALUE_GET_PTR(%s), &ra_[SB_], %d, fm_%d_%d, 0u);\n"
@@ -15199,7 +15204,7 @@ static int emit_group_this_read(
         "      if (__builtin_expect(%s%s, 0)) E_GOTO(vx, %d);\n"
         "      _f = *%s(_t, %s);\n",
         g_e_fl ? "this_obj" : "*(JSValue *)((uint8_t *)f + QJS_AOT_OFF_REGRUN_THIS_OBJ)",
-        okt ? "!this_ok_ && " : "", in->pc, okt ? "!this_ok_ && " : "", test, in->pc,
+        okt ? "!(this_ok_ & 1) && " : "", in->pc, okt ? "!(this_ok_ & 1) && " : "", test, in->pc,
         e_slotfn(site), off);
   }
   fprintf(f, "      v%u = _t;\n", (unsigned)rv);
@@ -17793,16 +17798,17 @@ static int e_fl_sp_begin(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETyp
   if (g_e_inl)
     fprintf(f,
             "        JSAotFlRec ir_;\n"
-            "        if (rr_) { rr_->ifunc = co; rr_->ipc = %d;%s }\n"
-            "        else {\n"
-            "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s };\n"
+            "        if (rf_) { rf_->ifunc = co; rf_->ipc = %d; }\n"
+            "        if (rr_) {%s }\n"
+            "        if (!rf_) {\n"
+            "            ir_ = (JSAotFlRec){ E_FL_PREV(ctx_in), co, %d, %s, %s, .outer = caller_f };\n"
             "            E_FL_PUSH(ctx_in, ir_);\n"
             "        }\n",
             in->next - 1, rrset, in->next - 1, nrxe, g_e_inl_r ? "ra_x_ ? NULL : ra_" : "NULL");
   *resslot_out = resslot;
   return 1;
 }
-static const char *e_fl_sp_pop(void) { return g_e_inl ? "          if (rr_) rr_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : ""; }
+static const char *e_fl_sp_pop(void) { return g_e_inl ? "          if (rf_) rf_->ifunc = NULL; else E_FL_POP(ctx_in, ir_);\n" : ""; }
 
 static int e_fl_getter_arm(
     FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, Q2ValueId *cur, int site, Q2ValueId rv, Q2ValueId dv, int dreg) {
@@ -22505,7 +22511,10 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
       g_e_last_inl_rz = 0;
       fprintf(f, "    (void)ra_x_;\n");
     }
-    if (g_e_inl) fprintf(f, "    (void)this_ok_; (void)rr_;\n    E_INL_NOTE(%d);\n", fi);
+    /* The caller's record has room for one body copied into it (ifunc). A copy inside a copy has its own record, or the copy between
+       them would be missing from a backtrace; its window is still part of the caller's. */
+    if (g_e_inl)
+      fprintf(f, "    JSAotFlRec *const rf_ = (this_ok_ & 2) ? NULL : rr_;\n    (void)this_ok_; (void)rr_; (void)rf_;\n    E_INL_NOTE(%d);\n", fi);
     } else
     fprintf(
         f,
@@ -24157,7 +24166,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         "E_STACK_MARGIN, 0))\n"
         "        return qjs_aot_throw_stack_overflow(ctx_in);\n"
         "%s"
-        "    rec.ifunc = NULL;\n"
+        "    rec.ifunc = NULL; rec.outer = caller_f;\n"
         "%s"
         "    r = aot_nb_%s(ctx_in, caller_f, co, this_obj, argv, argc, &rec);\n"
         "%s"

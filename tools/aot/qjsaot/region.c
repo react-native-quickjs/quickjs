@@ -3330,7 +3330,7 @@ static void rg_emit_cap(RCtx *c, int ii, int pc, FILE *o) {
     if (np > 0) {
       if (np > c->max_ifr) c->max_ifr = np;
       for (j = np - 1; j >= 0; j--)
-        fprintf(o, "        rg_ifr_[%d] = (JSAotFlRec){ E_FL_PREV(ctx), (JSObject *)(%s), %d, 0, NULL, NULL, 0, 0 }; E_FL_PUSH(ctx, rg_ifr_[%d]);\n",
+        fprintf(o, "        rg_ifr_[%d] = (JSAotFlRec){ E_FL_PREV(ctx), (JSObject *)(%s), %d, 0, NULL, NULL, 0, 0, f }; E_FL_PUSH(ctx, rg_ifr_[%d]);\n",
                 np - 1 - j, c->in[pth[j]]->co, j == 0 ? pc : c->in[pth[j - 1]]->par_call_pc, np - 1 - j);
     }
   }
