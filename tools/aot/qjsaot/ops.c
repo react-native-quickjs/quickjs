@@ -6747,6 +6747,28 @@ static int emit_typed_var_ref_check(
 /* Everything an op call must have in the frame before the engine's handler
    runs: the live TAG values (synced to the frame), the typed source operands, the typed values of
    the registers the op may rewrite, and a call-shaped op's argument window. */
+/* An instruction the step runs that reads an object that is not made (the second link of a chained read whose first link is one of
+   its fields: the step runs the whole chain): the object is made in the register the step reads it from. The compiled code goes on
+   with the fields' registers. Returns how many there are; with `f` NULL it only counts them. */
+static int e_emit_virt_uses(FILE *f, const Q2Func *fn, const Q2Insn *in, const Q2ValueId *cur) {
+  const Q2ValueId *sc = g_e_stub_cur;
+  int k, r, n = 0;
+  if (in->vk != 0 || cur == NULL || g_e_virt == NULL || g_e_virt_fn != fn) return 0;
+  for (k = 0; k < in->nuse; k++) {
+    Q2ValueId v = in->use[k];
+    if (v >= (Q2ValueId)fn->nvalues || !g_e_virt[v]) continue;
+    for (r = 0; r < fn->nregs; r++) {
+      if (cur[r] != v) continue;
+      n++;
+      if (f == NULL) continue;
+      g_e_stub_cur = cur;
+      e_exit_store(f, v, r);
+      g_e_stub_cur = sc;
+    }
+  }
+  return n;
+}
+
 static XsCur *g_ps_col;       /* when set, e_emit_presync collects its stores here instead of printing them */
 static int g_ps_over;
 static void e_ps_store(FILE *f, int off, char kind, unsigned vid) {
@@ -7445,7 +7467,7 @@ static int emit_typed_opcall(
   }
   (void)live;
   if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0 &&
-      !(g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) && !g_e_acc_recv[0]) {
+      !(g_e_vrs_on && in == &fn->insns[g_e_vrs_ins]) && !g_e_acc_recv[0] && e_emit_virt_uses(NULL, fn, in, cur) == 0) {
     /* tier 2: the sync, the step and the sentinels are one shared out-of-line function; the body keeps the call, the reload and the rechecks */
     XsCur c;
     int k, q;
@@ -7471,6 +7493,7 @@ static int emit_typed_opcall(
     }
   }
   e_emit_presync(f, fn, in, t, cur);
+  e_emit_virt_uses(f, fn, in, cur);
   if (g_e_ta_used) fprintf(f, "    ta_ok = 0;\n");
 
   /* A call to a bytecode function the unit cannot enter natively is made here, not by the step engine (decode, dispatch, a

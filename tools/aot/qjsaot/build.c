@@ -2406,6 +2406,7 @@ static int q2_apply_rewrites(
         m->arg[2] = in->arg[6];
         m->arg[3] = in->arg[7];
         q2_decode_roles(g, m);
+        m->use[m->nuse++] = (Q2ValueId)recv_reg; /* the exit of this read makes the object, for the whole chain to run again */
       } else if (r->kind == Q2_RW_GET) {
         Q2Insn *m = &out[nout++];
         int recv_reg = (int)(in->arg[1].val / Q2_RS);

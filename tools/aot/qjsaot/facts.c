@@ -3744,7 +3744,8 @@ int e_plan_virtual(const Q2Func *fn, Q2VWeb **webs_out, int *nwebs_out, Q2Rewrit
           const CtorSum *sm = &sums[cc0];
           for (sa = 0; sa < sm->nfields; sa++)
             if (sm->atom[sa] == (int)ui->arg[2].val) found = sa;
-          if (found < 0) ok = 0;
+          /* a miss of the second link runs the chain again from its receiver, which the first link must not have replaced */
+          if (found < 0 || ui->arg[0].val == ui->arg[1].val) ok = 0;
           else if (rw_push(&rw, &nrw, &caprw, Q2_RW_CHAIN, ui->pc, nweb, found) < 0) goto done;
         } else if (ui->rop == ROP_object_fill && u->slot == 0 && sums[cc0].lit == 1 && ui->narg >= 4 &&
                    (int)ui->arg[3].val == sums[cc0].ti && ui->own == sums[cc0].own && (int)ui->arg[2].val == sums[cc0].nfields) {
