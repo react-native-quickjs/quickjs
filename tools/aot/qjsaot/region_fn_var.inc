@@ -1265,6 +1265,17 @@ static int rg_elem_cp(RCtx *c, RInst *I, int u0, int u1, int dv, const char *dst
   return 1;
 }
 
+/* The interrupt poll of a back edge to the block at `pc` (the root's and an inlined function's). A handler may run anything, so a poll that ran one leaves the region; with TRUST it is
+   served here and the loop goes on (a long-running region left at its first poll would run the rest generic), and an interrupt leaves with its exception. */
+static void rg_poll_text(RCtx *c, int ii, int pc, char *out, size_t n) {
+  int xi = rg_xit_x(c, ii, pc);
+  const char *ph = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL && (c->ool || rg_any_construct(c)) ? "Q2_POLL_HITD" : "Q2_POLL_HIT";
+  if (rg_trust_on() && getenv("QJS_AOT_REGION_POLLEXIT") == NULL)
+    snprintf(out, n, "if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); if (__builtin_expect(qjs_aot_poll_fl(ctx) < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; } }", ph);
+  else
+    snprintf(out, n, "if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); goto rp_%d; }", ph, xi);
+}
+
 /* A counted loop: every path back to its header adds one to the counter p and stays while p < n, for a bound n set before the loop; so inside it 0 <= p < n once that holds at the
    entry. An element read or store at p of a typed array whose count is known before the loop then needs one test for the whole loop, n <= count. The loop is written with marks around it
    and RGB_(index, count) for such a test, and rg_two_loops makes two loops of it: one entered when every count is large enough, without the tests (the C compiler can make vector
@@ -1326,7 +1337,7 @@ static void rg_fit_end(RCtx *c, RInst *I) {
   fprintf(c->o, "/*@FE ");
   if (I->fit.nk > 0) fprintf(c->o, "%si%d >= 0 && %si%d < %s", I->pfx, I->fit.p, I->pfx, I->fit.p, I->fit.n);
   for (i = 0; i < I->fit.nk; i++) fprintf(c->o, " && (uint32_t)%s <= rgmc_%d", I->fit.n, I->fit.k[i]);
-  fprintf(c->o, "@*/\n");
+  fprintf(c->o, "@|(int64_t)%s - %si%d@*/\n", I->fit.n, I->pfx, I->fit.p);
 }
 /* The test that index value u1 (its text `ix`) is inside the count of memo k (-1: a count read here, `cn`); 1 when the loop without tests has it as true, which then drops the
    general access, written between G marks. */
@@ -1339,7 +1350,7 @@ static int rg_fit_test(RInst *I, int u1, int k, const char *ix, const char *cn, 
   return 1;
 }
 /* Copies the loop text s[0..n) with `suf` behind every label it defines (only behind `hdr` when that is not NULL, which keeps the rest as it is). The copy without tests has 1 for each
-   RGB_(a, b) and nothing for the text between G marks; when no value is parked in what is left, the test for a full list of parked values on its back edge goes too. */
+   RGB_(a, b) and nothing for the text between G marks (a general access) and P marks (a poll); when no value is parked in what is left, the test for a full list of parked values on its back edge goes too. */
 static void rg_loop_copy(FILE *o, const char *s, size_t n, const char *suf, const char *hdr) {
   char lab[64][32];
   int nl = 0, i;
@@ -1361,6 +1372,7 @@ static void rg_loop_copy(FILE *o, const char *s, size_t n, const char *suf, cons
   }
   for (q = 0; q < n;) {
     if (hdr == NULL && q + 8 < n && memcmp(s + q, "/*@GB@*/", 8) == 0) { while (memcmp(s + q, "/*@GE@*/", 8) != 0) q++; q += 8; fputc(';', o); continue; }
+    if (hdr == NULL && q + 8 < n && memcmp(s + q, "/*@PB@*/", 8) == 0) { while (memcmp(s + q, "/*@PE@*/", 8) != 0) q++; q += 8; continue; }
     if (hdr == NULL && !parks && q + 14 < n && memcmp(s + q, "rgon_ - rgmk_[", 14) == 0) { while (s[q] != ',') q++; fputc('0', o); continue; }
     if (!(isalpha((unsigned char)s[q]) || s[q] == '_') || (q > 0 && (isalnum((unsigned char)s[q - 1]) || s[q - 1] == '_'))) { fputc(s[q++], o); continue; }
     for (z = q; z < n && (isalnum((unsigned char)s[z]) || s[z] == '_'); z++) ;
@@ -1371,7 +1383,7 @@ static void rg_loop_copy(FILE *o, const char *s, size_t n, const char *suf, cons
   }
 }
 static void rg_two_loops(char **buf, size_t *len) {
-  char *s = *buf, *nb = NULL, *b, *e, *x;
+  char *s = *buf, *nb = NULL, *b, *e, *x, *t;
   size_t nn = 0;
   FILE *o;
   if (strstr(s, "/*@FB ") == NULL) return;
@@ -1389,8 +1401,11 @@ static void rg_two_loops(char **buf, size_t *len) {
     x = strstr(b + 6, "@*/"); hn = (size_t)(x - (b + 6));
     if (hn >= sizeof(hdr)) continue;
     memcpy(hdr, b + 6, hn); hdr[hn] = 0;
-    x = strstr(e, "@*/");
-    fprintf(o, "        %s: (void)0;\n        if (__builtin_expect(%.*s, 1)) goto %s_f_; else goto %s_s_;\n", hdr, (int)(x - (e + 6)), e + 6, hdr, hdr);
+    x = strstr(e, "@|"); t = strstr(e, "@*/");
+    /* the loop without tests does not poll either: it ends within the count of an array, and the entry charges the counter with all its passes, so that the next poll behind it fires
+       when they used it up */
+    fprintf(o, "        %s: (void)0;\n        if (__builtin_expect(%.*s, 1)) { int64_t tr_ = %.*s; int *pc_ = (int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); *pc_ = *pc_ > tr_ ? (int)(*pc_ - tr_) : 1; goto %s_f_; } else goto %s_s_;\n",
+            hdr, (int)(x - (e + 6)), e + 6, (int)(t - (x + 2)), x + 2, hdr, hdr);
     snprintf(sf, sizeof(sf), "_s_"); rg_loop_copy(o, s, (size_t)(e - s), sf, hdr);
     snprintf(sf, sizeof(sf), "_f_"); rg_loop_copy(o, s, (size_t)(e - s), sf, NULL);
     s = strchr(e, '\n') + 1;

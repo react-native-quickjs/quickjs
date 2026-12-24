@@ -6626,6 +6626,16 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
         }
       }
       if (!c->emit) continue;
+      /* a loop that jumps back from its test polls there: the text goes with the edge, between marks that let a loop known to end drop it (rg_two_loops) */
+      if (B->nsucc == 2 && fn->rpo_pos != NULL)
+        for (s = 0; s < 2; s++) {
+          char pt_[400];
+          size_t el_ = strlen(edge[s]);
+          if (fn->rpo_pos[B->succ_block[s]] > fn->rpo_pos[b]) continue;
+          rg_poll_text(c, ii, fn->blocks[B->succ_block[s]].start_pc, pt_, sizeof(pt_));
+          if (el_ + strlen(pt_) + 20 >= sizeof(edge[s])) return rg_fail(c, "block %d: a long back edge", b);
+          snprintf(edge[s] + el_, sizeof(edge[s]) - el_, " /*@PB@*/%s/*@PE@*/", pt_);
+        }
       if (last != NULL && last->rop == ROP_catch_enter && B->nsucc == 2) {
         /* the body runs through the fall-through; the handler is entered by the unwinder, which the region never needs (an exception in the try body is not modelled) */
         int sf_ = B->succ_pc[0] == last->next ? 0 : 1;
@@ -6742,16 +6752,10 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                 last->rop == ROP_branch_if ? "!= 0" : "== 0", edge[0], I->pfx, B->succ_block[0], edge[1], I->pfx, B->succ_block[1]);
         }
       } else if (B->nsucc == 1) {
-        /* a back edge polls (the root's and an inlined function's): a handler may run anything, so a poll that ran one leaves the region */
         if (fn->rpo_pos != NULL && fn->rpo_pos[B->succ_block[0]] <= fn->rpo_pos[b]) {
-          int xi = rg_xit_x(c, ii, fn->blocks[B->succ_block[0]].start_pc);
-          const char *ph_ = getenv("QJS_AOT_NOLOOPRECLAIM") == NULL && (c->ool || rg_any_construct(c)) ? "Q2_POLL_HITD" : "Q2_POLL_HIT";
-          if (rg_trust_on() && getenv("QJS_AOT_REGION_POLLEXIT") == NULL)
-            /* TRUST: the poll is served here and the loop goes on (a long-running region left at its first poll would run the rest generic); an
-               interrupt leaves with its exception */
-            fprintf(o, "        %s\n        if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); if (__builtin_expect(qjs_aot_poll_fl(ctx) < 0, 0)) { RG_FREE_OWNED(); return JS_EXCEPTION; } }\n", edge[0], ph_);
-          else
-          fprintf(o, "        %s\n        if (__builtin_expect(%s(ctx), 0)) { ++*(int *)((unsigned char *)ctx + QJS_AOT_OFF_CTX_INTERRUPT_COUNTER); goto rp_%d; }\n", edge[0], ph_, xi);
+          char pt_[400];
+          rg_poll_text(c, ii, fn->blocks[B->succ_block[0]].start_pc, pt_, sizeof(pt_));
+          fprintf(o, "        %s\n        %s\n", edge[0], pt_);
         } else {
           fprintf(o, "        %s\n", edge[0]);
         }
