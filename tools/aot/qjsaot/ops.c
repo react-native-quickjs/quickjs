@@ -7076,6 +7076,89 @@ static int e_emit_iter_ends_fast(
   return 1;
 }
 
+static void e_reg_box(char *buf, size_t n, const Q2Func *fn, const ETypes *t, const Q2ValueId *cur, int reg);
+
+/* The first `next` of the `yield*` whose operand is the method call `in`, or -1. */
+static int e_ystar_next(const Q2Func *fn, const Q2Insn *in) {
+  if (in->rop != ROP_call_method || in->own != 0 || fn->g == NULL || fn->g->code == NULL || dest_off(fn, in) < 0 ||
+      getenv("QJS_AOT_NOYSTAR") != NULL)
+    return -1;
+  return js_aot_gen_yield_star_next(fn->g->code, in->next, dest_off(fn, in));
+}
+
+/* Whether `in` is the iteration's start (or, for an iterator_next, the first `next`) of such a `yield*`. */
+static int e_ystar_part(const Q2Func *fn, const Q2Insn *in) {
+  int i;
+  for (i = 0; i < fn->ninsns; i++) {
+    int nx = fn->insns[i].pc < in->pc ? e_ystar_next(fn, &fn->insns[i]) : -1;
+    if (nx == in->pc || (nx > in->pc && in->rop == ROP_iter_start)) return 1;
+  }
+  return 0;
+}
+
+/* The instructions of a `yield*` that need no step, before the op call: the start and the first `next` when the operand's body has already
+   run (qjs_aot_delegate_call), and the test that a result is an object. The registers the instruction writes take their values in their
+   locals, the others it redefines keep theirs. Returns 1 when the test was written; the caller writes the op call after it and the label
+   `it_<pc>` after that. */
+static int e_emit_ystar_fast(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETypes *t, const Q2ValueId *cur) {
+  char val[32][96];
+  int pass, r, k, n = 0, src[4], dst[4], nd = 0;
+  if ((in->rop != ROP_iter_start && in->rop != ROP_iterator_next && in->rop != ROP_check_object) || cur == NULL || in->own != 0 ||
+      in->ndef + in->nredef > 32)
+    return 0;
+  if (in->rop == ROP_check_object) {
+    if (in->narg < 1) return 0;
+    src[0] = E_ROFF(in->arg[0]);
+  } else {
+    if (!e_ystar_part(fn, in)) return 0;
+    if (in->rop == ROP_iter_start) {
+      if (in->narg < 1) return 0;
+      src[0] = dst[0] = E_ROFF(in->arg[0]);
+      dst[1] = dst[0] + Q2_RS;
+      src[1] = -1;
+      nd = 2;
+    } else {
+      /* d0, d1, d2 take the iterator, its next and the offset; d3 the result, which is what stands for the iterator */
+      if (in->narg < 8) return 0;
+      for (k = 0; k < 4; k++) dst[k] = E_ROFF(in->arg[k]);
+      for (k = 0; k < 3; k++) src[k] = E_ROFF(in->arg[4 + k]);
+      src[3] = src[0];
+      nd = 4;
+    }
+  }
+  for (pass = 0; pass < 2; pass++)
+    for (r = 0; r < (pass ? in->nredef : in->ndef); r++, n++) {
+      Q2ValueId nv = pass ? in->redef_val[r] : in->def[r], cv;
+      int off;
+      if (nv == Q2_NO_VALUE || nv >= (Q2ValueId)t->nvalues || t->lb[nv] != E_LB_TAG) return 0;
+      off = (pass ? in->redef_reg[r] : fn->values[nv].reg) * Q2_RS;
+      for (k = nd - 1; k >= 0; k--)
+        if (dst[k] == off) { off = src[k]; break; }
+      if (off < 0) { snprintf(val[n], sizeof(val[n]), "JS_UNDEFINED"); continue; }
+      if (off / Q2_RS >= fn->nregs) return 0;
+      cv = cur[off / Q2_RS];
+      if (cv == Q2_NO_VALUE || (cv != E_INFRAME && cv != E_UNDEF && cv >= (Q2ValueId)t->nvalues)) return 0;
+      if (cv != E_INFRAME && cv != E_UNDEF && t->lb[cv] != E_LB_I32 && t->lb[cv] != E_LB_F64 && t->lb[cv] != E_LB_BOOL && t->lb[cv] != E_LB_TAG) return 0;
+      if (cv == E_UNDEF) snprintf(val[n], sizeof(val[n]), "JS_UNDEFINED");
+      else e_reg_box(val[n], sizeof(val[n]), fn, t, cur, off / Q2_RS);
+    }
+  {
+    Q2ValueId cv = cur[src[0] / Q2_RS];
+    char s0[48];
+    if (cv == E_INFRAME) snprintf(s0, sizeof(s0), "AOT_REG(fr, %d)", src[0]);
+    else if (cv != Q2_NO_VALUE && cv != E_UNDEF && cv < (Q2ValueId)t->nvalues && t->lb[cv] == E_LB_TAG) snprintf(s0, sizeof(s0), "v%u", (unsigned)cv);
+    else return 0;
+    if (in->rop == ROP_check_object) fprintf(f, "    if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT, 1)) {\n", s0);
+    else if (in->rop == ROP_iter_start) fprintf(f, "    if (qjs_aot_delegate_start(ctx, f, %s)) {\n", s0);
+    else fprintf(f, "    if (qjs_aot_delegate_next(ctx)) {\n");
+  }
+  for (n = 0, pass = 0; pass < 2; pass++)
+    for (r = 0; r < (pass ? in->nredef : in->ndef); r++, n++)
+      fprintf(f, "      v%u = %s;\n", (unsigned)(pass ? in->redef_val[r] : in->def[r]), val[n]);
+  fprintf(f, "      goto it_%d;\n    }\n", in->pc);
+  return 1;
+}
+
 /* The step of a for-in, before the instruction's op call: qjs_aot_for_in_hit gives the next key and
    `done` when the step needs no lookup (a pinned walk over an object that keeps its shape, a dense
    array's small index), and the registers the step writes take their new values in their locals
@@ -7303,10 +7386,10 @@ static int emit_typed_opcall(
     }
   }
   {
-    int ds = e_emit_dsrun(f, fn, in, t, cur);
+    int ds = e_emit_dsrun(f, fn, in, t, cur), ys = !g_e_inl && e_emit_ystar_fast(f, fn, in, t, cur);
     iter_fast = e_emit_iter_fast(f, fn, in, t, cur) || e_emit_iter_ends_fast(f, fn, in, t, cur) || e_emit_forin_fast(f, fn, in, t, cur) ||
                 e_emit_forin_start_fast(f, fn, in, t, cur);
-    iter_fast |= ds;
+    iter_fast |= ds | ys;
   }
   (void)live;
   if (e_t2_enabled() && g_xs_reg != NULL && !g_e_fl && !g_e_inl && in->own == 0 && spread_n < 0 &&
@@ -7347,6 +7430,15 @@ static int emit_typed_opcall(
     if (th_ < 0) snprintf(recv_, sizeof(recv_), "JS_UNDEFINED");
     else snprintf(recv_, sizeof(recv_), "AOT_REG(fr, %d)", th_);
     gencall_pc = in->pc;
+    if (e_ystar_next(fn, in) >= 0)
+      fprintf(f,
+              "    { JSValue _g = qjs_aot_delegate_call(ctx, f, AOT_REG(fr, %d), %s, &AOT_REG(fr, %d), %d, %d, %d);\n"
+              "      if (JS_VALUE_GET_TAG(_g) != JS_TAG_UNINITIALIZED) {\n"
+              "        if (__builtin_expect(JS_IsException(_g), 0)) return qjs_aot_throw_here(ctx, f, UINT32_MAX);\n"
+              "        qjs_aot_set_reg_p(ctx, fr, %d, _g);\n"
+              "        goto gc_%d;\n"
+              "      } }\n",
+              call_callee_off(in), recv_, in->win_reg * Q2_RS, (int)in->win_n, in->next - 1, e_ystar_next(fn, in), dest_off(fn, in), in->pc);
     fprintf(f,
             "    { JSValue _g = qjs_aot_call_generic(ctx, f, AOT_REG(fr, %d), %s, &AOT_REG(fr, %d), %d, %d);\n"
             "      if (JS_VALUE_GET_TAG(_g) != JS_TAG_UNINITIALIZED) {\n"

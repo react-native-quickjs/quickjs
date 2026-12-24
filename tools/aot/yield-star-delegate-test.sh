@@ -59,7 +59,17 @@ if (!TRAIN) {
   Machine.prototype.let = function () { return [5, 6]; };
   out.push(loop(m, 10));
   Machine.prototype.branch = function* () { throw new RangeError('in the body'); };
-  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).length); }
+  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).join('|')); }
+  // a parameter whose default throws, a callee that is no function, and an operand that cannot be iterated
+  Machine.prototype.branch = function* (v, w = null.x) { return w; };
+  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).join('|')); }
+  Machine.prototype.branch = 5;
+  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).join('|')); }
+  Machine.prototype.branch = function () { return 7; };
+  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).join('|')); }
+  // an iterator of the program's own, whose result is no object
+  Machine.prototype.branch = function () { return { [Symbol.iterator]() { return this; }, next() { return 3; } }; };
+  try { loop(m, 1); } catch (e) { out.push(e.name + e.message + ' ' + e.stack.split(NL).join('|')); }
 }
 globalThis.result = out.join(' / ');
 chain(3000).then(function (s) { globalThis.result += ' / async ' + s; });
@@ -70,6 +80,7 @@ sed 's/^var TRAIN = false;$/var TRAIN = true; /' "$W/p.js" > "$W/train.js"
 QJS_AOT_PROFILE_OUT="$W/p.qjsprof" "$B/run-prof" "$W/train.bc" > /dev/null || exit 2
 "$gen" --out "$W/u.c" --layout-header "$W/u-l.h" --profile "$W/p.qjsprof" \
   --min-calls 100 --min-loop-iters 100 "$W/p.bc" > "$W/gen.log" 2>&1 || { echo "FAIL generator"; exit 1; }
+for x in call start next; do grep -q "qjs_aot_delegate_$x(ctx" "$W/u.c" || { echo "FAIL yield* delegation: the unit has no direct $x"; exit 1; }; done
 # the driver, running the promise jobs before it prints the result
 sed 's/^    { JSValue r = JS_GetPropertyStr(ctx, g, "result")/    { JSContext *jc; while (JS_ExecutePendingJob(JS_GetRuntime(ctx), \&jc) > 0) ; }\n&/' "$B/run.c" > "$W/run.c"
 clang $CF "$W/run.c" $B/plain.o $L -o "$W/run-plain" || exit 2
