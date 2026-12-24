@@ -11696,6 +11696,35 @@ int qjsaot_driver_main(int argc, char **argv) {
       int nc = cand != NULL ? qjs_aot_layout_export(cand, E_LAYOUT_MAX) : 0;
       int li;
       g_nlayouts = nc;
+      {
+        /* The heads (js_aot_head) of the functions that the unit compiled, that the profiled run entered (compiled code recognizes them as
+           callees) and whose instances the unit lays out, sorted. The engine reads the body of such a function when its object is made, not at
+           its first call as it does for the rest of a bundle. */
+        uint32_t *hd = malloc(sizeof(*hd) * (size_t)(nfuncs > 0 ? nfuncs : 1));
+        int nh = 0, k;
+        for (i = 0; hd && i < nfuncs; i++) {
+          char hex[33];
+          int in = sel[i] || qjs_aot_prof_entries(funcs[i].digest) > 0;
+          if (funcs[i].eligible != AOT_GEN_ELIGIBLE) continue;
+          hex16(funcs[i].digest, hex);
+          for (li = 0; !in && li < nc; li++) in = cand[li].proto == 1 && strncmp(cand[li].digest, hex, 32) == 0;
+          if (!in) continue;
+          for (k = nh; k > 0 && hd[k - 1] > funcs[i].head; k--) hd[k] = hd[k - 1];
+          hd[k] = funcs[i].head;
+          nh++;
+        }
+        fprintf(f, "static const uint32_t q2_unit_head[] = {");
+        for (i = 0; i < nh; i++)
+          if (i == 0 || hd[i] != hd[i - 1]) fprintf(f, "%s0x%08xu", i ? ", " : " ", hd[i]);
+        if (nh == 0) fprintf(f, " 0u");
+        fprintf(f, " };\n"
+                   "int qjs_aot_unit_head(uint32_t head)\n{\n"
+                   "  uint32_t lo = 0, hi = sizeof(q2_unit_head) / sizeof(q2_unit_head[0]);\n"
+                   "  while (lo < hi) {\n    uint32_t mid = (lo + hi) / 2;\n"
+                   "    if (q2_unit_head[mid] < head) lo = mid + 1; else hi = mid;\n  }\n"
+                   "  return lo < sizeof(q2_unit_head) / sizeof(q2_unit_head[0]) && q2_unit_head[lo] == head;\n}\n");
+        free(hd);
+      }
       if (nc > 0) {
         fprintf(f, "#define Q2_MAXF %d\n", PROF_MAX_FIELDS);
         fprintf(f,
