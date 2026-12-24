@@ -12560,13 +12560,20 @@ static int emit_alloc_op(
       if (cp)
         snprintf(call, sizeof(call), "qjs_aot_binary_pure(ctx, %d, AOT_REG(fr, %d), AOT_REG(fr, %d), &_o)", (int)in->sub, ao,
                  bo);
-      else
-        snprintf(call, sizeof(call),
-                 "qjs_aot_binary_rr(ctx, f, %d, AOT_REG(fr, %d), AOT_REG(fr, %d), %d, %d, &_o)",
-                 (int)in->sub | ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / Q2_RS && getenv("QJS_AOT_NOVARAPP") == NULL &&
-                                  e_append_varslot(fn, in) >= 0) ? 0x100 : 0) |
-                     ((in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / Q2_RS && getenv("QJS_AOT_NOVARAPP") == NULL && (e_append_noalias(fn, in) || (getenv("QJS_AOT_NOAPPUNIQ") == NULL && e_append_unique(fn, in)))) ? 0x200 : 0),
-                 ao, bo, dreg, ao / Q2_RS);
+      else {
+        /* `s += x`: 0x100, the one count of the string is the variable's own; 0x200, no other register holds it */
+        int app = in->rop == ROP_add && in->sub == REG_BIN_ADD && dreg == ao / Q2_RS, fl = 0;
+        size_t cl = 0;
+        if (app && getenv("QJS_AOT_NOVARAPP") == NULL) {
+          if (e_append_varslot(fn, in) >= 0) fl |= 0x100;
+          if (e_append_noalias(fn, in) || (getenv("QJS_AOT_NOAPPUNIQ") == NULL && e_append_unique(fn, in))) fl |= 0x200;
+        }
+        if (app && getenv("QJS_AOT_NOAPPSHORT") == NULL)
+          cl = (size_t)snprintf(call, sizeof(call), "JS_VALUE_GET_TAG(AOT_REG(fr, %d)) == JS_TAG_STRING && qjs_aot_append_short(ctx, f, %d, AOT_REG(fr, %d), %d) ? 2 : ",
+                                bo, fl, bo, dreg);
+        snprintf(call + cl, sizeof(call) - cl, "qjs_aot_binary_rr(ctx, f, %d, AOT_REG(fr, %d), AOT_REG(fr, %d), %d, %d, &_o)",
+                 (int)in->sub | fl, ao, bo, dreg, ao / Q2_RS);
+      }
       break;
     }
     case ROP_load_const:

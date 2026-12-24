@@ -11081,8 +11081,9 @@ int qjsaot_driver_main(int argc, char **argv) {
         "static inline __attribute__((always_inline)) int q2_arith(int sub, "
         "JSValue a, JSValue b, JSValue *out)\n"
         "{\n"
-        "  return q2_num_fast(sub, a, b, out) || q2_undef_nan(sub, a, b, out) || qjs_aot_num_fast(sub, a, b, "
-        "out);\n"
+        "  if (q2_num_fast(sub, a, b, out)) return 1;\n"
+        "  if (sub == QJS_AOT_REG_BIN_ADD && JS_VALUE_GET_TAG(a) == JS_TAG_STRING) return 0;\n"
+        "  return q2_undef_nan(sub, a, b, out) || qjs_aot_num_fast(sub, a, b, out);\n"
         "}\n\n"
         /* ToInt32 for a double: JS's exact conversion, and total (no exit).
            Strictly inside (-2147483649.0, 2147483648.0) C's truncation toward
