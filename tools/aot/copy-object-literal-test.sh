@@ -14,7 +14,7 @@ W=${3:-$ROOT/.local/scratch/copy-object-literal-test}
 mkdir -p "$W"
 L="$B/libregexp.o $B/libunicode.o $B/dtoa.o -lm -lpthread"
 CF="-O2 -std=gnu11 -D_GNU_SOURCE -DJS_ENABLE_DEBUGGER=0 -DQJS_REGVM=1 -I$S -w"
-[ -x "$W/run-plain" ] || clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
+[ "$W/run-plain" -nt "$B/plain.o" ] || clang $CF $B/run.c $B/plain.o $L -o "$W/run-plain" || exit 2
 fail=0
 # one(name, expected, marker): generate, compile and compare the program in $W/name.js
 one() {
