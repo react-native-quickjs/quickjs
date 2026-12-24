@@ -192,11 +192,19 @@ run_kernels() { # [extra flags...]
 
 # The IR build and verifier over whole inputs: cheap (box2d is 0.1 s) and the
 # gate the graph build has to pass before anything is emitted from it.
+# An IR dump as the golden files hold it: without what moves with the bytecode format (digests, opcode numbers), and with the
+# functions in the order of their text, since the dump lists them by digest.
+ir_norm() {
+  awk '/^  digest=/ { next }
+    /^F / { if (f != "") print f; f = "" }
+    { sub(/rop=[0-9]+ */, ""); f = f (f == "" ? "" : "\001") $0 }
+    END { if (f != "") print f }' | LC_ALL=C sort | tr '\001' '\n'
+}
+
 run_ir_verify() {
   local res
-  [ -n "${GEN_IRBIN:-}" ] || return 0
   local bcs; mapfile -t bcs < <(bcof "$@") || return 1
-  if ! "${GEN_IRBIN:-$BIN}" --verify-ir "${bcs[@]}" > "$WORK/out/verify-ir.log" 2>&1; then
+  if ! "$BIN" --verify-ir "${bcs[@]}" > "$WORK/out/verify-ir.log" 2>&1; then
     fail=$((fail + 1)); log "FAIL --verify-ir $*"
     grep -v '^qjsaot: [0-9/]* functions' "$WORK/out/verify-ir.log" | head -5
     return 1
@@ -222,31 +230,27 @@ t0() {
   build_gen || die "cannot build $GEN"
   build_rt  || die "cannot build the runtime engine"
   layout_hash_probe
-  GEN_IRBIN=""
-  if "$BIN" --verify-ir /dev/null > /dev/null 2>&1; then
-    GEN_IRBIN="$BIN"
-  fi
 
   # Golden register-program dumps: the generator's reading of the lowering is
   # part of what a review has to see, so it is diffed, not eyeballed.
-  if "$BIN" --dump-ir /dev/null > /dev/null 2>&1; then
-    mkdir -p "$GOLDEN"
-    local k base
-    for k in "$K2"/*.js; do
-      base=$(basename "$k" .js)
-      "$BIN" --dump-ir "$(bcof "$k")" 2>/dev/null > "$WORK/out/$base.ir"
-      if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then
-        cp "$WORK/out/$base.ir" "$GOLDEN/$base.ir"
-      elif [ -f "$GOLDEN/$base.ir" ]; then
-        if diff -q "$GOLDEN/$base.ir" "$WORK/out/$base.ir" > /dev/null; then
-          log "ok   $base.ir"
-        else
-          fail=$((fail + 1)); log "FAIL $base.ir (golden IR drift)"
-          diff "$GOLDEN/$base.ir" "$WORK/out/$base.ir" | head -6
-        fi
-      fi
-    done
-  fi
+  mkdir -p "$GOLDEN"
+  local k base
+  for k in "$K2"/*.js; do
+    base=$(basename "$k" .js)
+    "$BIN" --dump-ir "$(bcof "$k")" 2>/dev/null | ir_norm > "$WORK/out/$base.ir"
+    if [ ! -s "$WORK/out/$base.ir" ]; then
+      fail=$((fail + 1)); log "FAIL $base.ir (no dump)"
+    elif [ "${UPDATE_GOLDEN:-0}" = 1 ]; then
+      cp "$WORK/out/$base.ir" "$GOLDEN/$base.ir"
+    elif [ ! -f "$GOLDEN/$base.ir" ]; then
+      fail=$((fail + 1)); log "FAIL $base.ir (no golden file)"
+    elif diff -q "$GOLDEN/$base.ir" "$WORK/out/$base.ir" > /dev/null; then
+      log "ok   $base.ir"
+    else
+      fail=$((fail + 1)); log "FAIL $base.ir (golden IR drift)"
+      diff "$GOLDEN/$base.ir" "$WORK/out/$base.ir" | head -6
+    fi
+  done
 
   run_kernels
   run_ir_verify "$K2"/*.js

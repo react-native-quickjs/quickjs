@@ -1,115 +1,113 @@
 F <eval> blocks=6 insns=10 values=11 regs=5 ctl_max=0
-  digest=482d41f59ed31a2c69fac372e2f4a863
 B0 pc=0..6 ctl=0 params=- succ=6()
-      0 fallback         rop=27   def=- use=-
+      0 fallback         def=- use=-
 B1 pc=6..13 ctl=0 params=- succ=13()
-      6 fallback         rop=31   def=4(tagged) use=-
+      6 fallback         def=4(tagged) use=-
 B2 pc=13..21 ctl=0 params=- succ=21()
-     13 fallback         rop=29   def=- use=v4(r1:tagged,sync)
+     13 fallback         def=- use=v4(r1:tagged,sync)
 B3 pc=21..56 ctl=0 params=- succ=56()
-     21 get_global       rop=20   def=5(tagged) use=-
-     31 get_global       rop=20   def=6(tagged) use=-
-     41 const            rop=4    def=7(i32) use=-
-     48 call             rop=72   def=8(tagged) use=v6(r2:tagged,sync)
+     21 get_global       def=5(tagged) use=-
+     31 get_global       def=6(tagged) use=-
+     41 const            def=7(i32) use=-
+     48 call             def=8(tagged) use=v6(r2:tagged,sync)
 B4 pc=56..69 ctl=0 params=- succ=69()
-     56 move             rop=141  def=9(tagged) use=v8(r2:tagged,sync)
-     61 call             rop=72   def=10(tagged) use=v5(r1:tagged,sync)
+     56 move             def=9(tagged) use=v8(r2:tagged,sync)
+     61 call             def=10(tagged) use=v5(r1:tagged,sync)
 B5 pc=69..72 ctl=0 params=- succ=-
-     69 return           rop=67   def=- use=v10(r0:tagged,sync)
+     69 return           def=- use=v10(r0:tagged,sync)
 F k blocks=30 insns=65 values=218 regs=23 ctl_max=0
-  digest=a71426c6d24ec85c9231027deb730879
 B0 pc=0..12 ctl=0 params=- succ=12()
-      0 get_arg          rop=16   def=157(tagged) use=-
-      5 fallback         rop=239  def=158(tagged) use=-
+      0 get_arg          def=157(tagged) use=-
+      5 fallback         def=158(tagged) use=-
 B1 pc=12..22 ctl=0 params=- succ=82(v159),22(v159,v160)
-     12 const            rop=216  def=159(i32) use=-
-     15 const            rop=216  def=160(i32) use=-
-     18 branch_cmp       rop=170  def=sub=76 - use=v160(r2:i32,sync),v157(r8:tagged,sync)
+     12 const            def=159(i32) use=-
+     15 const            def=160(i32) use=-
+     18 branch_cmp       def=sub=76 - use=v160(r2:i32,sync),v157(r8:tagged,sync)
 B2 pc=22..66 ctl=0 params=v3=r1,v4=r2 succ=66()
-     22 binary           rop=171  def=161(i32) use=v4(r2:i32)
-     27 ?                rop=45   def=162(tagged) use=v158(r0:tagged,sync),v161(r10:i32)
-     34 binary           rop=190  def=163(tagged) use=v3(r1:tagged,sync),v162(r10:tagged,sync)
-     41 binary           rop=171  def=164(tagged) use=v163(r9:tagged,sync)
-     46 binary           rop=171  def=165(i32) use=v4(r2:i32)
-     51 binary           rop=171  def=166(i32) use=v4(r2:i32)
-     56 ?                rop=45   def=167(tagged) use=v158(r0:tagged,sync),v166(r11:i32)
-     63 unary            rop=185  def=168(tagged) use=v167(r9:tagged,sync)
+     22 binary           def=161(i32) use=v4(r2:i32)
+     27 ?                def=162(tagged) use=v158(r0:tagged,sync),v161(r10:i32)
+     34 binary           def=163(tagged) use=v3(r1:tagged,sync),v162(r10:tagged,sync)
+     41 binary           def=164(tagged) use=v163(r9:tagged,sync)
+     46 binary           def=165(i32) use=v4(r2:i32)
+     51 binary           def=166(i32) use=v4(r2:i32)
+     56 ?                def=167(tagged) use=v158(r0:tagged,sync),v166(r11:i32)
+     63 unary            def=168(tagged) use=v167(r9:tagged,sync)
 B3 pc=66..78 ctl=0 params=- succ=78()
-     66 binary           rop=171  def=169(tagged) use=v168(r9:tagged,sync)
-     71 fallback         rop=167  def=- use=v158(r0:tagged,sync),v165(r10:i32),v169(r9:tagged,sync)
+     66 binary           def=169(tagged) use=v168(r9:tagged,sync)
+     71 fallback         def=- use=v158(r0:tagged,sync),v165(r10:i32),v169(r9:tagged,sync)
 B4 pc=78..82 ctl=0 params=- succ=22(v164,v170),82(v164)
-     78 branch_cmp       rop=228  def=170(i32) use=v4(r2:i32),v157(r8:tagged,sync)
+     78 branch_cmp       def=170(i32) use=v4(r2:i32),v157(r8:tagged,sync)
 B5 pc=82..88 ctl=0 params=v17=r1 succ=88()
-     82 fallback         rop=77   def=171(tagged) use=-
+     82 fallback         def=171(tagged) use=-
 B6 pc=88..91 ctl=0 params=- succ=91(v172)
-     88 const            rop=216  def=172(i32) use=-
+     88 const            def=172(i32) use=-
 B7 pc=91..98 ctl=0 params=v23=r2 succ=133(),98()
-     91 const            rop=216  def=173(i32) use=-
-     94 branch_cmp       rop=170  def=sub=76 - use=v23(r2:i32),v173(r9:i32,sync)
+     91 const            def=173(i32) use=-
+     94 branch_cmp       def=sub=76 - use=v23(r2:i32),v173(r9:i32,sync)
 B8 pc=98..126 ctl=0 params=- succ=126()
-     98 get_field        rop=39   def=174(tagged) use=v171(r3:tagged,sync)
-    109 binary           rop=189  def=175(f64) use=v23(r2:i32),v23(r2:i32)
-    116 call             rop=73   def=176(tagged) use=v174(r10:tagged,sync),v171(r3:tagged,sync)
+     98 get_field        def=174(tagged) use=v171(r3:tagged,sync)
+    109 binary           def=175(f64) use=v23(r2:i32),v23(r2:i32)
+    116 call             def=176(tagged) use=v174(r10:tagged,sync),v171(r3:tagged,sync)
 B9 pc=126..133 ctl=0 params=- succ=91(v177)
-    126 unary            rop=212  def=177(i32) use=v23(r2:i32)
-    131 branch           rop=172  def=- use=-
+    126 unary            def=177(i32) use=v23(r2:i32)
+    131 branch           def=- use=-
 B10 pc=133..154 ctl=0 params=- succ=154()
-    133 get_field        rop=39   def=178(tagged) use=v171(r3:tagged,sync)
-    144 call             rop=73   def=179(tagged) use=v178(r9:tagged,sync),v171(r3:tagged,sync)
+    133 get_field        def=178(tagged) use=v171(r3:tagged,sync)
+    144 call             def=179(tagged) use=v178(r9:tagged,sync),v171(r3:tagged,sync)
 B11 pc=154..177 ctl=0 params=- succ=177()
-    154 get_global       rop=20   def=180(tagged) use=-
-    164 const            rop=216  def=181(i32) use=-
-    167 fallback         rop=74   def=182(tagged) use=v180(r9:tagged,sync),v180(r9:tagged,sync)
+    154 get_global       def=180(tagged) use=-
+    164 const            def=181(i32) use=-
+    167 fallback         def=182(tagged) use=v180(r9:tagged,sync),v180(r9:tagged,sync)
 B12 pc=177..180 ctl=0 params=- succ=180(v183)
-    177 const            rop=216  def=183(i32) use=-
+    177 const            def=183(i32) use=-
 B13 pc=180..187 ctl=0 params=v47=r2 succ=206(),187()
-    180 const            rop=216  def=184(i32) use=-
-    183 branch_cmp       rop=170  def=sub=76 - use=v47(r2:i32),v184(r9:i32,sync)
+    180 const            def=184(i32) use=-
+    183 branch_cmp       def=sub=76 - use=v47(r2:i32),v184(r9:i32,sync)
 B14 pc=187..199 ctl=0 params=- succ=199()
-    187 binary           rop=171  def=185(f64) use=v47(r2:i32)
-    192 fallback         rop=167  def=- use=v182(r5:tagged,sync),v47(r2:i32),v185(r11:f64)
+    187 binary           def=185(f64) use=v47(r2:i32)
+    192 fallback         def=- use=v182(r5:tagged,sync),v47(r2:i32),v185(r11:f64)
 B15 pc=199..206 ctl=0 params=- succ=180(v186)
-    199 unary            rop=212  def=186(i32) use=v47(r2:i32)
-    204 branch           rop=172  def=- use=-
+    199 unary            def=186(i32) use=v47(r2:i32)
+    204 branch           def=- use=-
 B16 pc=206..212 ctl=0 params=- succ=212(v188,v187)
-    206 const            rop=216  def=187(i32) use=-
-    209 const            rop=216  def=188(i32) use=-
+    206 const            def=187(i32) use=-
+    209 const            def=188(i32) use=-
 B17 pc=212..219 ctl=0 params=v70=r2,v74=r6 succ=219()
-    212 ?                rop=48   def=189(tagged) use=v182(r5:tagged,sync)
+    212 ?                def=189(tagged) use=v182(r5:tagged,sync)
 B18 pc=219..223 ctl=0 params=- succ=249(),223()
-    219 branch_cmp       rop=170  def=sub=76 - use=v70(r2:i32),v189(r9:tagged,sync)
+    219 branch_cmp       def=sub=76 - use=v70(r2:i32),v189(r9:tagged,sync)
 B19 pc=223..249 ctl=0 params=- succ=212(v193,v192)
-    223 ?                rop=45   def=190(tagged) use=v182(r5:tagged,sync),v70(r2:i32)
-    230 binary           rop=190  def=191(tagged) use=v74(r6:tagged,sync),v190(r9:tagged,sync)
-    237 binary           rop=171  def=192(tagged) use=v191(r10:tagged,sync)
-    242 unary            rop=212  def=193(i32) use=v70(r2:i32)
-    247 branch           rop=172  def=- use=-
+    223 ?                def=190(tagged) use=v182(r5:tagged,sync),v70(r2:i32)
+    230 binary           def=191(tagged) use=v74(r6:tagged,sync),v190(r9:tagged,sync)
+    237 binary           def=192(tagged) use=v191(r10:tagged,sync)
+    242 unary            def=193(i32) use=v70(r2:i32)
+    247 branch           def=- use=-
 B20 pc=249..258 ctl=0 params=- succ=258()
-    249 const            rop=216  def=194(i32) use=-
-    252 fallback         rop=77   def=195(tagged) use=-
+    249 const            def=194(i32) use=-
+    252 fallback         def=195(tagged) use=-
 B21 pc=258..270 ctl=0 params=- succ=270()
-    258 const            rop=216  def=196(i32) use=-
-    261 fallback         rop=41   def=- use=v195(r9:tagged,sync),v196(r10:i32,sync)
+    258 const            def=196(i32) use=-
+    261 fallback         def=- use=v195(r9:tagged,sync),v196(r10:i32,sync)
 B22 pc=270..292 ctl=0 params=- succ=292()
-    270 move             rop=217  def=204(tagged) use=v203(r9:tagged,sync)
-    273 get_field        rop=39   def=205(tagged) use=v197(r0:tagged,sync)
-    284 fallback         rop=1    def=206(tagged) use=-
+    270 move             def=204(tagged) use=v203(r9:tagged,sync)
+    273 get_field        def=205(tagged) use=v197(r0:tagged,sync)
+    284 fallback         def=206(tagged) use=-
 B23 pc=292..302 ctl=0 params=- succ=302()
-    292 call             rop=73   def=207(tagged) use=v205(r9:tagged,sync),v197(r0:tagged,sync)
+    292 call             def=207(tagged) use=v205(r9:tagged,sync),v197(r0:tagged,sync)
 B24 pc=302..309 ctl=0 params=- succ=309()
-    302 ?                rop=48   def=208(tagged) use=v199(r3:tagged,sync)
+    302 ?                def=208(tagged) use=v199(r3:tagged,sync)
 B25 pc=309..316 ctl=0 params=- succ=316()
-    309 ?                rop=48   def=209(tagged) use=v201(r5:tagged,sync)
+    309 ?                def=209(tagged) use=v201(r5:tagged,sync)
 B26 pc=316..326 ctl=0 params=- succ=326()
-    316 const            rop=216  def=210(i32) use=-
-    319 fallback         rop=210  def=211(tagged) use=v210(r12:i32,sync),v204(r7:tagged,sync)
+    316 const            def=210(i32) use=-
+    319 fallback         def=211(tagged) use=v210(r12:i32,sync),v204(r7:tagged,sync)
 B27 pc=326..333 ctl=0 params=- succ=333()
-    326 ?                rop=48   def=212(tagged) use=v204(r7:tagged,sync)
+    326 ?                def=212(tagged) use=v204(r7:tagged,sync)
 B28 pc=333..357 ctl=0 params=- succ=357()
-    333 move             rop=217  def=213(tagged) use=v198(r1:tagged,sync)
-    336 move             rop=141  def=214(tagged) use=v207(r11:tagged,sync)
-    341 move             rop=141  def=215(tagged) use=v200(r4:tagged,sync)
-    346 move             rop=141  def=216(tagged) use=v202(r6:tagged,sync)
-    351 fallback         rop=77   def=217(tagged) use=-
+    333 move             def=213(tagged) use=v198(r1:tagged,sync)
+    336 move             def=214(tagged) use=v207(r11:tagged,sync)
+    341 move             def=215(tagged) use=v200(r4:tagged,sync)
+    346 move             def=216(tagged) use=v202(r6:tagged,sync)
+    351 fallback         def=217(tagged) use=-
 B29 pc=357..360 ctl=0 params=- succ=-
-    357 return           rop=67   def=- use=v217(r14:tagged,sync)
+    357 return           def=- use=v217(r14:tagged,sync)
