@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 
 #include "emit.h"
+#include "analysis.h"
 #include "fast.h"
 #include "ir.h"
 #include "quickjs-aot-gen.h"
@@ -100,6 +101,7 @@ typedef struct RInst {
   int fresh;              /* `this` is an object made by a construct of this region that nothing else can see yet: stores to it are not effects */
   int cons;               /* 1 + the construct (RCons) whose object is this instance's `this` (fresh instances), 0 otherwise */
   int hver;               /* the receiver's shape was checked at the region's entry (a hoisted check): reads of its fixed slots may be hoisted too */
+  struct { int on, hdr, end, p, nk, k[8]; char n[48]; } fit;   /* a counted loop being emitted: its header and last block, the counter, its bound, and the counts the counter was tested against */
   int ploop, curloop;     /* the instance was expanded in a loop of its parent; the block being walked is in a loop of this function */
   int pend_end, pend_pc;  /* a method read whose call is the instruction pend_end-1: what is evaluated in between (the arguments) resumes at the read (pend_pc) */
   /* the method-read pairs whose call is still ahead (nested: `a.f(b.g(x))` has two): an exit inside the arguments writes the callee (and the receiver register, when the read
@@ -245,6 +247,7 @@ typedef struct RCtx {
      failing check there leaves for the generic body before anything ran), so the loop body has no flag test; one memo per (origin, kind, slot) */
   struct { char nm[24]; char ex[24]; } *orig; int norig, origcap;
   RStr hoist;
+  struct { int inst, v, cls, store, k; } tab[32]; int ntab;   /* typed arrays set once in an instance and used in a loop of it: their storage and count are read where the value is set, into memo k */
   struct { int inst, v; } skal[64]; int nskal;   /* the values that are a stack array (instance, value id) */
   int nstack;                                   /* stack objects (pairs) in this region */
   int nss, skstride;                            /* the stack slots (objects and their Arrays), and the bytes of one slot's block */
@@ -3919,6 +3922,15 @@ enum { RT_BOT = 0, RT_I32 = 1, RT_F64 = 2, RT_ANY = 3 };   /* a region value's t
 static int rg_tyof(const RInst *I, int v);   /* region_fn_var.inc */
 static int rg_math_call(RCtx *c, int ii, const char *method, const Q2Insn *call, const char *resvar, int exit_pc, int id, int magic);   /* region_fn_native.inc */
 static int rg_math_early(RCtx *c, RInst *I, int at, int rd, const char *method);
+static int rg_elem_typed(RCtx *c, RInst *I, const Q2Insn *in, int u0, int u1, int dv, const char *xl);   /* region_fn_var.inc */
+static int rg_put_typed(RCtx *c, RInst *I, const Q2Insn *in, int u0, int u1, int u2);
+static void rg_ta_note(RCtx *c, const RInst *I, const Q2Insn *in, int u0, int store);
+static void rg_ta_def(RCtx *c, RInst *I, const Q2Insn *in);
+static int rg_arr_once(RCtx *c, const RInst *I, int v, char *ok, size_t n);
+static void rg_fit_begin(RCtx *c, RInst *I, int b);
+static void rg_fit_end(RCtx *c, RInst *I);
+static void rg_two_loops(char **buf, size_t *len);
+static int rg_put_arr(RCtx *c, RInst *I, int u0, int u1, int u2, const char *val);
 /* QJS_AOT_REGION_NOINL=a-b,c-d (generator, a measurement knob): a callee whose source line lies in a listed range is not expanded; its call is made out of line like any call
    the bundle resolves to nothing. */
 static int rg_noinl(const JSAotGenFunc *g) {
@@ -4807,6 +4819,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
     if (I->ctlb == NULL) return rg_fail(c, "the control records of this function are not a plain try/catch/finally");
   }
   I->gsel = 0;
+  I->fit.on = 0;
   I->pend_end = 0;
   I->npend = 0; I->lastcall = I->nextcall = -1;
   I->eff = 0; I->ieff = 0; I->snap = -1; I->prev_eff = 0;
@@ -4828,7 +4841,9 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
   for (b = 0; b < fn->nblocks; b++) {
     const Q2Block *B = &fn->blocks[b];
     int skip_call = -1;
+    if (c->emit && I->fit.on && b > I->fit.end) rg_fit_end(c, I);
     if (fn->rpo_pos != NULL && fn->rpo_pos[b] < 0) continue;
+    if (c->emit && !I->fit.on) rg_fit_begin(c, I, b);
     /* a loop inside an inlined function is a loop of the region like the root's: the blocks are labelled per instance, the values are locals of the function, and
        its back edges poll (below) with the instance's frame state, the chain of frames materialised at the poll exit */
     if (c->emit) fprintf(o, "        %sB%d: (void)0;\n", I->pfx, b);
@@ -5725,7 +5740,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           break;
         }
         case ROP_put_element: case ROP_put_element_xfer: {
-          if (!c->emit && !rg_cold(I, in)) { c->arr_mut = 1; rg_amut_note(c, I, u0); }
+          if (!c->emit && !rg_cold(I, in)) { c->arr_mut = 1; rg_amut_note(c, I, u0); rg_ta_note(c, I, in, u0, 1); }
           /* `a[i] = v` on a fast array with an int index: an in-bounds store into an existing element, or an append at index == count (the engine's growth helper when
              there is no room); everything else (hole, not a plain fast array, index out of range, a non-int index) leaves before any effect. The value stored is duplicated;
              the replaced value is parked in the site's slot (rn_K) until the site runs again or the region ends, so a borrow of it stays good for the rest of the iteration. */
@@ -5737,10 +5752,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
           if (!c->emit && rg_borrow_live(c, ii, in)) rg_note_park(c, ii);
           if (c->emit) {
             char vs_[96];
-            int sw_, at_ = (int)(in - fn->insns), sw2_ = c->swpa == at_ + 1 && c->swpi == ii;
+            int sw_, at_ = (int)(in - fn->insns), sw2_ = c->swpa == at_ + 1 && c->swpi == ii, ty_ = sw2_ ? 0 : rg_put_typed(c, I, in, u0, u1, u2);
             rg_store_val(I, u2, vs_, sizeof(vs_));   /* a typed element is boxed as the interpreter would store it */
+            if (!sw2_ && !ty_) ty_ = rg_put_arr(c, I, u0, u1, u2, vs_);
             c->swpa = 0;
-            sw_ = sw2_ ? -1 : rg_swap_pair(I, at_);
+            sw_ = sw2_ || ty_ ? -1 : rg_swap_pair(I, at_);
             if (sw_ >= 0) {
               const Q2Insn *n_ = &fn->insns[sw_];
               c->swpa = sw_ + 1; c->swpi = ii;
@@ -5751,7 +5767,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                     I->pfx, u0, I->pfx, u1, vs_, xl);
             if (rg_borrow_live(c, ii, in)) rg_store_release(c, ii, in);
             else fprintf(o, "          if (JS_VALUE_HAS_REF_COUNT(old_)) { JS_FreeValue(ctx, rn_%d); rn_%d = old_; }\n", ki, ki);
-            fprintf(o, "        }\n");
+            fprintf(o, ty_ == 2 ? "        }/*@GE@*/ }\n" : ty_ ? "        } }\n" : "        }\n");
           }
           break;
         }
@@ -5806,6 +5822,11 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                     I->pfx, u0, I->pfx, u0, I->pfx, u0, xl, I->pfx, dv, I->pfx, dv, I->pfx, u0, I->pfx, dv, xl);
             break;
           }
+          {
+            char ok_[48];
+            int k_ = rg_arr_once(c, I, u0, ok_, sizeof(ok_));
+            if (k_ >= 0) fprintf(o, "        if (__builtin_expect(rgmv_%d%s, 1)) %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)rgmc_%d); else\n", k_, ok_, I->pfx, dv, k_);
+          }
           if (c->emit) fprintf(o, "        { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"
                                   "          if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_), 1))\n"
                                   "            %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)*(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT));\n"
@@ -5815,12 +5836,15 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                                rg_trust_on() ? (snprintf(tmp_, sizeof(tmp_), "goto %s;", xl), tmp_) : (snprintf(tmp_, sizeof(tmp_), "{ double len_; if (__builtin_expect(!q2_array_length(ctx, %sv%d, &len_, NULL, NULL), 0)) goto %s; %sv%d = JS_MKVAL(JS_TAG_INT, (int32_t)len_); }", I->pfx, u0, xl, I->pfx, dv), tmp_));
           break;
         case ROP_get_element: {
-          char ab1_[160], ab2_[160];
+          char ab1_[160], ab2_[160], ab3_[48], once_[640];
+          int ko_;
           if (dv < 0 || u0 < 0 || u1 < 0) return rg_fail(c, "pc %d: get_element", in->pc);
           {
             char dn_[32];
             snprintf(dn_, sizeof(dn_), "%sv%d", I->pfx, dv);
             if (rg_elem_cp(c, I, u0, u1, dv, dn_, xl)) break;   /* a constant-path array in a loop: checked once at the entry (region_fn_var.inc) */
+            if (!c->emit) rg_ta_note(c, I, in, u0, 0);
+            if (rg_elem_typed(c, I, in, u0, u1, dv, xl)) break;
           }
           {
             char b_[24], hb_[160];
@@ -5874,8 +5898,12 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
               snprintf(ab2_, sizeof(ab2_), "if (q2_elem_absent(ctx, %sv%d, %sv%d)) e_ = JS_UNDEFINED; else ", I->pfx, u0, I->pfx, u1);
             } else snprintf(ab1_, sizeof(ab1_), "goto %s; ", xl);
           }
+          once_[0] = 0;
+          if ((ko_ = rg_arr_once(c, I, u0, ab3_, sizeof(ab3_))) >= 0)
+            snprintf(once_, sizeof(once_), "if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(%sv%d) < rgmc_%d%s, 1)) { e_ = rgma_%d[(uint32_t)JS_VALUE_GET_INT(%sv%d)]; if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) { %se_ = JS_UNDEFINED; } }\n          else ",
+                     I->pfx, u1, I->pfx, u1, ko_, ab3_, ko_, I->pfx, u1, ab1_);
           if (c->emit) fprintf(o, "        { JSValue e_; const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"
-                                  "          if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_) && (uint32_t)JS_VALUE_GET_INT(%sv%d) < *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT), 1)) {\n"
+                                  "          %sif (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT && JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_) && (uint32_t)JS_VALUE_GET_INT(%sv%d) < *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT), 1)) {\n"
                                   "            e_ = (*(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES))[(uint32_t)JS_VALUE_GET_INT(%sv%d)];\n"
                                   "            if (__builtin_expect(JS_VALUE_GET_TAG(e_) == JS_TAG_UNINITIALIZED, 0)) { %se_ = JS_UNDEFINED; }\n"
                                   "          } else if (__builtin_expect(!q2_elem_hit_lz(%sv%d, %sv%d, &e_, 1), 0)) {\n"
@@ -5885,7 +5913,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
                                   "            %sif (__builtin_expect(!q2_kc_read(ctx, %sv%d, %sv%d, kc_, &e_), 0) && !q2_priv_read(ctx, %sv%d, %sv%d, &sk_, &e_) && !q2_key_plain(ctx, %sv%d, %sv%d, &e_)) goto %s;\n"
                                   "          }\n"
                                   "          %sv%d = e_; }\n",
-                               I->pfx, u0, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, ab1_, I->pfx, u0, I->pfx, u1, ab2_, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
+                               I->pfx, u0, once_, I->pfx, u0, I->pfx, u1, I->pfx, u1, I->pfx, u1, ab1_, I->pfx, u0, I->pfx, u1, ab2_, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, I->pfx, u0, I->pfx, u1, xl, I->pfx, dv);
           break;
         }
 #include "region_ops_arith.inc"
@@ -6499,6 +6527,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       }
       if (ldmask_) rg_ty_wrap_end(c, I, in, o, ldmask_, xl);
     rg_op_done:
+      if (c->emit && c->ntab > 0) rg_ta_def(c, I, in);
       if (c->ck_pend && !c->ck_conf) c->ck_epoch++;
       c->ck_pend = 0;
       if (ov_active) { memcpy(I->cur, ovsave, 256 * 40); free(ovsave); }
@@ -6732,6 +6761,7 @@ static int rg_walk_inst_(RCtx *c, int ii, char (*rootcur)[40], const Q2Func *roo
       }
     }
   }
+  if (c->emit && I->fit.on) rg_fit_end(c, I);
   if (c->emit && !is_root) fprintf(o, "        %sdone: (void)0;\n", I->pfx);
   return 1;
 }
@@ -9538,12 +9568,12 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
   fprintf(o, "    if (cl_ == QJS_AOT_CLASS_ARRAY) goto ra_;\n");
   fprintf(o, "    if (cl_ == QJS_AOT_CLASS_INT8_ARRAY || cl_ == QJS_AOT_CLASS_UINT8_ARRAY || cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY || cl_ == QJS_AOT_CLASS_INT32_ARRAY || cl_ == QJS_AOT_CLASS_UINT32_ARRAY || cl_ == QJS_AOT_CLASS_FLOAT32_ARRAY || cl_ == QJS_AOT_CLASS_FLOAT64_ARRAY) {\n");
   fprintf(o, "      double d_; int32_t n_; void *base_ = *(void **)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); uint32_t len_ = *(const uint32_t *)(p + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT);\n");
-  fprintf(o, "      if ((uint32_t)JS_VALUE_GET_INT(k) >= len_) return 0;\n      i = (uint32_t)JS_VALUE_GET_INT(k);\n");
+  fprintf(o, "      if ((uint32_t)JS_VALUE_GET_INT(k) >= len_ || QJS_AOT_TA_RO(p)) return 0;\n      i = (uint32_t)JS_VALUE_GET_INT(k);\n");
   fprintf(o, "      if (JS_VALUE_GET_TAG(v) == JS_TAG_INT) { n_ = JS_VALUE_GET_INT(v); d_ = (double)n_; }\n");
   fprintf(o, "      else if (Q2_ISF64(v)) { d_ = JS_VALUE_GET_FLOAT64(v); n_ = q2_toi32(d_); }\n      else return 0;\n");
-  fprintf(o, "      if (cl_ == QJS_AOT_CLASS_FLOAT32_ARRAY) ((float *)base_)[i] = (float)d_;\n      else if (cl_ == QJS_AOT_CLASS_FLOAT64_ARRAY) ((double *)base_)[i] = d_;\n");
-  fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT32_ARRAY || cl_ == QJS_AOT_CLASS_UINT32_ARRAY) ((int32_t *)base_)[i] = n_;\n");
-  fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY) ((int16_t *)base_)[i] = (int16_t)n_;\n");
+  fprintf(o, "      if (cl_ == QJS_AOT_CLASS_FLOAT32_ARRAY) ((q2_f32 *)base_)[i] = (float)d_;\n      else if (cl_ == QJS_AOT_CLASS_FLOAT64_ARRAY) ((q2_f64 *)base_)[i] = d_;\n");
+  fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT32_ARRAY || cl_ == QJS_AOT_CLASS_UINT32_ARRAY) ((q2_i32 *)base_)[i] = n_;\n");
+  fprintf(o, "      else if (cl_ == QJS_AOT_CLASS_INT16_ARRAY || cl_ == QJS_AOT_CLASS_UINT16_ARRAY) ((q2_i16 *)base_)[i] = (int16_t)n_;\n");
   fprintf(o, "      else ((int8_t *)base_)[i] = (int8_t)n_;\n");
   fprintf(o, "      *old = JS_UNDEFINED; return 1;\n    } }\n");
   /* an Array is tested first, so the typed-array kinds are not compared on every store to one */
@@ -9980,6 +10010,7 @@ static int region_emit1(FILE *f, const Q2Func *root, const char hex[33], int fi,
     for (i = 0; i < c->nin_total; i++) free(mk[i]);
     free(mk);
   }
+  rg_two_loops(&buf, &blen);
   if (getenv("QJS_AOT_REGION_NODEADCELL") == NULL) rg_dead_cells(buf);
   {
     /* the owned list's stack buffer: one entry per site that can hold a reference when the root has no loop (a recursion's every level pays for it),

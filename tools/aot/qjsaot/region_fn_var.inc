@@ -1265,6 +1265,281 @@ static int rg_elem_cp(RCtx *c, RInst *I, int u0, int u1, int dv, const char *dst
   return 1;
 }
 
+/* A counted loop: every path back to its header adds one to the counter p and stays while p < n, for a bound n set before the loop; so inside it 0 <= p < n once that holds at the
+   entry. An element read or store at p of a typed array whose count is known before the loop then needs one test for the whole loop, n <= count. The loop is written with marks around it
+   and RGB_(index, count) for such a test, and rg_two_loops makes two loops of it: one entered when every count is large enough, without the tests (the C compiler can make vector
+   code of it), and one with them. */
+static void rg_fit_begin(RCtx *c, RInst *I, int b) {
+  static int off = -1;
+  const Q2Func *fn = &I->q;
+  uint8_t from[128], to[128];
+  int i, s, ch, end = b, p = -1, n = -1, nback = 0;
+  ROpd no_;
+  if (off < 0) off = getenv("QJS_AOT_REGION_ONELOOP") != NULL;
+  if (off || c->ntab == 0 || !rg_inv_on(c) || fn->nblocks > 128) return;
+  memset(from, 0, sizeof(from)); memset(to, 0, sizeof(to));
+  to[b] = 1;
+  for (i = 0; i < fn->blocks[b].nsucc; i++) { s = fn->blocks[b].succ_block[i]; if (s >= 0) from[s] = 1; }
+  do {
+    ch = 0;
+    for (i = 0; i < fn->nblocks; i++) {
+      int j;
+      if (fn->rpo_pos != NULL && fn->rpo_pos[i] < 0) continue;
+      for (j = 0; j < fn->blocks[i].nsucc; j++) {
+        s = fn->blocks[i].succ_block[j];
+        if (s < 0) continue;
+        if (from[i] && i != b && !from[s]) { from[s] = 1; ch = 1; }
+        if (to[s] && !to[i]) { to[i] = 1; ch = 1; }
+      }
+    }
+  } while (ch);
+  if (!from[b]) return;
+  for (i = 0; i < fn->nblocks; i++) if (from[i] && to[i]) { if (i < b) return; if (i > end) end = i; }
+  for (i = b; i <= end; i++) if (!(from[i] && to[i]) && (fn->rpo_pos == NULL || fn->rpo_pos[i] >= 0)) return;
+  for (i = b; i <= end; i++) {
+    const Q2Block *B = &fn->blocks[i];
+    int j;
+    for (j = 0; j < B->nsucc; j++) {
+      const Q2Insn *l;
+      int q, d, u, bound;
+      if (B->succ_block[j] != b) continue;
+      if (B->ninsns <= 0 || B->nsucc != 2 || B->succ_block[0] == B->succ_block[1]) return;
+      l = &fn->insns[B->first_insn + B->ninsns - 1];
+      if ((l->rop != ROP_inc_branch_lt && l->rop != ROP_inc_branch_lt_s) || l->ndef < 1 || l->nuse < 2 || (l->sub & 0x40 ? 1 : 0) != j) return;
+      d = (int)l->def[0]; u = rg_base(fn, l->use[0]); bound = rg_base(fn, l->use[1]);
+      for (q = 0; q < fn->blocks[b].nparams && q < B->nedge_args[j]; q++) if (rg_base(fn, B->edge_arg[j][q]) == d && (int)fn->blocks[b].param_val[q] == u) break;
+      if (q >= fn->blocks[b].nparams || q >= B->nedge_args[j]) return;
+      if (nback++ > 0 && (p != u || n != bound)) return;
+      p = u; n = bound;
+    }
+  }
+  if (nback == 0 || n < 0 || n >= fn->nvalues || rg_tyof(I, p) != RT_I32 || rg_tyof(I, n) != RT_I32) return;
+  if (fn->values[n].block >= b && fn->values[n].block <= end) return;
+  rg_opnd(I, n, &no_);
+  snprintf(I->fit.n, sizeof(I->fit.n), "%s", no_.s);
+  I->fit.on = 1; I->fit.hdr = b; I->fit.end = end; I->fit.p = p; I->fit.nk = 0;
+  fprintf(c->o, "/*@FB %sB%d@*/\n", I->pfx, b);
+}
+static void rg_fit_end(RCtx *c, RInst *I) {
+  int i;
+  I->fit.on = 0;
+  fprintf(c->o, "/*@FE ");
+  if (I->fit.nk > 0) fprintf(c->o, "%si%d >= 0 && %si%d < %s", I->pfx, I->fit.p, I->pfx, I->fit.p, I->fit.n);
+  for (i = 0; i < I->fit.nk; i++) fprintf(c->o, " && (uint32_t)%s <= rgmc_%d", I->fit.n, I->fit.k[i]);
+  fprintf(c->o, "@*/\n");
+}
+/* The test that index value u1 (its text `ix`) is inside the count of memo k (-1: a count read here, `cn`); 1 when the loop without tests has it as true, which then drops the
+   general access, written between G marks. */
+static int rg_fit_test(RInst *I, int u1, int k, const char *ix, const char *cn, char *out, size_t n) {
+  int i;
+  if (k < 0 || !I->fit.on || rg_base(&I->q, (Q2ValueId)u1) != I->fit.p) { snprintf(out, n, "%s < %s", ix, cn); return 0; }
+  for (i = 0; i < I->fit.nk && I->fit.k[i] != k; i++) ;
+  if (i == I->fit.nk) { if (i >= 8) { snprintf(out, n, "%s < %s", ix, cn); return 0; } I->fit.k[I->fit.nk++] = k; }
+  snprintf(out, n, "RGB_(%s, %s)", ix, cn);
+  return 1;
+}
+/* Copies the loop text s[0..n) with `suf` behind every label it defines (only behind `hdr` when that is not NULL, which keeps the rest as it is). The copy without tests has 1 for each
+   RGB_(a, b) and nothing for the text between G marks; when no value is parked in what is left, the test for a full list of parked values on its back edge goes too. */
+static void rg_loop_copy(FILE *o, const char *s, size_t n, const char *suf, const char *hdr) {
+  char lab[64][32];
+  int nl = 0, i;
+  size_t q, z;
+  int parks = 0, dead = 0;
+  if (hdr != NULL) snprintf(lab[nl++], 32, "%s", hdr);
+  else {
+    for (q = 0; q + 8 < n; q++) {
+      if (memcmp(s + q, "/*@GB@*/", 8) == 0) dead = 1;
+      else if (memcmp(s + q, "/*@GE@*/", 8) == 0) dead = 0;
+      else if (!dead && (memcmp(s + q, "&rgon_", 6) == 0 || memcmp(s + q, "rgon_++", 7) == 0) && !(q >= 26 && memcmp(s + q - 26, "rg_own_compact(", 15) == 0)) parks = 1;
+    }
+    for (q = 0; q < n; q++) {
+      if (q > 0 && s[q - 1] != '\n') continue;
+      while (q < n && s[q] == ' ') q++;
+      for (z = q; z < n && (isalnum((unsigned char)s[z]) || s[z] == '_'); z++) ;
+      if (z > q && z + 1 < n && s[z] == ':' && s[z + 1] != ':' && z - q < 32 && nl < 64) { snprintf(lab[nl++], 32, "%.*s", (int)(z - q), s + q); }
+    }
+  }
+  for (q = 0; q < n;) {
+    if (hdr == NULL && q + 8 < n && memcmp(s + q, "/*@GB@*/", 8) == 0) { while (memcmp(s + q, "/*@GE@*/", 8) != 0) q++; q += 8; fputc(';', o); continue; }
+    if (hdr == NULL && !parks && q + 14 < n && memcmp(s + q, "rgon_ - rgmk_[", 14) == 0) { while (s[q] != ',') q++; fputc('0', o); continue; }
+    if (!(isalpha((unsigned char)s[q]) || s[q] == '_') || (q > 0 && (isalnum((unsigned char)s[q - 1]) || s[q - 1] == '_'))) { fputc(s[q++], o); continue; }
+    for (z = q; z < n && (isalnum((unsigned char)s[z]) || s[z] == '_'); z++) ;
+    if (hdr == NULL && z - q == 4 && memcmp(s + q, "RGB_", 4) == 0) { while (s[z] != ')' || s[z + 1] != ',') { if (s[z] == ',') break; z++; } while (s[z] != ')') z++; fputc('1', o); q = z + 1; continue; }
+    fwrite(s + q, 1, z - q, o);
+    for (i = 0; i < nl; i++) if (strlen(lab[i]) == z - q && memcmp(lab[i], s + q, z - q) == 0) { fputs(suf, o); break; }
+    q = z;
+  }
+}
+static void rg_two_loops(char **buf, size_t *len) {
+  char *s = *buf, *nb = NULL, *b, *e, *x;
+  size_t nn = 0;
+  FILE *o;
+  if (strstr(s, "/*@FB ") == NULL) return;
+  o = open_memstream(&nb, &nn);
+  if (o == NULL) abort();
+  fprintf(o, "#undef RGB_\n#define RGB_(i_, n_) ((i_) < (n_))\n");
+  while ((b = strstr(s, "/*@F")) != NULL) {
+    char hdr[32], sf[40];
+    size_t hn;
+    fwrite(s, 1, (size_t)(b - s), o);
+    s = strchr(b, '\n') + 1;
+    if (b[4] != 'B') continue;   /* the end of a loop around one that was made two */
+    e = strstr(s, "/*@F");
+    if (e == NULL || e[4] != 'E' || e[6] == '@' || e - s > 24000) continue;
+    x = strstr(b + 6, "@*/"); hn = (size_t)(x - (b + 6));
+    if (hn >= sizeof(hdr)) continue;
+    memcpy(hdr, b + 6, hn); hdr[hn] = 0;
+    x = strstr(e, "@*/");
+    fprintf(o, "        %s: (void)0;\n        if (__builtin_expect(%.*s, 1)) goto %s_f_; else goto %s_s_;\n", hdr, (int)(x - (e + 6)), e + 6, hdr, hdr);
+    snprintf(sf, sizeof(sf), "_s_"); rg_loop_copy(o, s, (size_t)(e - s), sf, hdr);
+    snprintf(sf, sizeof(sf), "_f_"); rg_loop_copy(o, s, (size_t)(e - s), sf, NULL);
+    s = strchr(e, '\n') + 1;
+  }
+  fputs(s, o);
+  fclose(o);
+  free(*buf);
+  *buf = nb; *len = nn;
+}
+
+/* Pass 1: an array read or stored to in a loop of the function that sets it before that loop: one of a typed class, or (class -1) an Array. */
+static void rg_ta_note(RCtx *c, const RInst *I, const Q2Insn *in, int u0, int store) {
+  static int off = -1;
+  int cls = e_ta_class(&I->q, in), i;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NOARRONCE") != NULL;
+  if (cls == 0) { cls = -1; store = 0; if (off || rg_cold(I, in)) return; }
+  if (!I->curloop || u0 < 0 || u0 >= I->q.nvalues || I->q.values[u0].insn < 0 || rg_val_in_loop(&I->q, u0) || c->ntab >= 32) return;
+  for (i = 0; i < c->ntab; i++) if (c->tab[i].inst == I->id && c->tab[i].v == u0 && c->tab[i].cls == cls && c->tab[i].store == store) return;
+  c->tab[c->ntab].inst = I->id; c->tab[c->ntab].v = u0; c->tab[c->ntab].cls = cls; c->tab[c->ntab].store = store; c->tab[c->ntab++].k = -1;
+}
+/* Behind the instruction that sets such an array: its storage and count, zero elements when it is no array of the class (or no store may reach it). They hold for the whole run of
+   the instance: the value is set once in it, and nothing in the region can detach or resize a buffer (rg_inv_on). An Array's hold until a store of the region appends to one (rgag_);
+   a region that pushes, pops or writes a length has none. */
+static void rg_ta_def(RCtx *c, RInst *I, const Q2Insn *in) {
+  int i, d;
+  if (!rg_inv_on(c)) return;
+  for (i = 0; i < c->ntab; i++)
+    for (d = 0; d < in->ndef; d++) {
+      ETaInfo ti;
+      int k;
+      if (c->tab[i].inst != I->id || (int)in->def[d] != c->tab[i].v || rg_ty_num(I, c->tab[i].v)) continue;
+      if (c->tab[i].cls == -1) {
+        if (c->arr_grow || rg_mut(c, "length")) continue;
+        k = c->tab[i].k = c->nmemo++;
+        fprintf(c->o, "        rgma_%d = NULL; rgmc_%d = 0; rgmv_%d = 0; rgmg_%d = rgag_;\n"
+                      "        if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT) { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"
+                      "          if (*(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == QJS_AOT_CLASS_ARRAY && (ap_[QJS_AOT_OFF_JSOBJECT_FAST_ARRAY_BYTE] & QJS_AOT_JSOBJECT_FAST_ARRAY_MASK) && !QJS_AOT_ARR_ODD(ap_)) { rgma_%d = *(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); rgmc_%d = *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); rgmv_%d = 1; } }\n",
+                k, k, k, k, I->pfx, c->tab[i].v, I->pfx, c->tab[i].v, k, k, k);
+        continue;
+      }
+      if (!e_ta_info(c->tab[i].cls, &ti)) continue;
+      k = c->tab[i].k = c->nmemo++;
+      fprintf(c->o, "        rgma_%d = NULL; rgmc_%d = 0;\n"
+                    "        if (JS_VALUE_GET_TAG(%sv%d) == JS_TAG_OBJECT) { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%sv%d);\n"
+                    "          if (*(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == %s%s) { rgma_%d = *(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); rgmc_%d = *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); } }\n",
+              k, k, I->pfx, c->tab[i].v, I->pfx, c->tab[i].v, ti.cname, c->tab[i].store ? " && !QJS_AOT_TA_RO(ap_)" : "", k, k);
+    }
+}
+
+/* The memo of the Array in value v of the instance, -1 when it has none; `ok` gets the test that it still holds. */
+static int rg_arr_once(RCtx *c, const RInst *I, int v, char *ok, size_t n) {
+  int i;
+  ok[0] = 0;
+  if (!c->emit) return -1;
+  for (i = 0; i < c->ntab; i++)
+    if (c->tab[i].cls == -1 && c->tab[i].k >= 0 && c->tab[i].inst == I->id && c->tab[i].v == v) {
+      snprintf(ok, n, " && rgmg_%d == rgag_", c->tab[i].k);
+      return c->tab[i].k;
+    }
+  return -1;
+}
+/* `base[idx] = v` on an Array whose storage is known: a number put over an element that holds no reference. Opens `if (hit) store; else` for the general store, as rg_put_typed. */
+static int rg_put_arr(RCtx *c, RInst *I, int u0, int u1, int u2, const char *val) {
+  char ok_[48], ix_[80];
+  int k = rg_arr_once(c, I, u0, ok_, sizeof(ok_)), t = rg_tyof(I, u2);
+  if (k < 0 || (t != RT_I32 && t != RT_F64)) return 0;
+  if (rg_tyof(I, u1) == RT_I32) snprintf(ix_, sizeof(ix_), "(uint32_t)%si%d", I->pfx, u1);
+  else snprintf(ix_, sizeof(ix_), "(uint32_t)JS_VALUE_GET_INT(%sv%d)", I->pfx, u1);
+  fprintf(c->o, "        {\n          if (__builtin_expect(JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT && %s < rgmc_%d%s && !JS_VALUE_HAS_REF_COUNT(rgma_%d[%s]) && JS_VALUE_GET_TAG(rgma_%d[%s]) != JS_TAG_UNINITIALIZED, 1)) rgma_%d[%s] = %s;\n          else\n",
+          I->pfx, u1, ix_, k, ok_, k, ix_, k, ix_, k, ix_, val);
+  return 1;
+}
+
+/* Opens a block in which `st` names the storage and `cn` the count of the array in the local `b`: zero elements for anything but an array of the class `ti`, and, for a store, for one
+   over an immutable buffer. The two are read once when it is the same array on every pass (nothing in the region can detach or resize a buffer: rg_inv_on), else here. */
+static int rg_ta_base(RCtx *c, RInst *I, const ETaInfo *ti, int cls, int v, const char *b, char *st, char *cn, size_t n, int store) {
+  FILE *o = c->o;
+  int i;
+  const char *ro_ = store ? " && !QJS_AOT_TA_RO(ap_)" : "";
+  for (i = 0; i < c->ntab && rg_inv_on(c); i++)
+    if (c->tab[i].k >= 0 && c->tab[i].inst == I->id && c->tab[i].v == v && c->tab[i].cls == cls && c->tab[i].store == store) {
+      snprintf(st, n, "rgma_%d", c->tab[i].k); snprintf(cn, n, "rgmc_%d", c->tab[i].k);
+      fprintf(o, "        {\n");
+      return c->tab[i].k;
+    }
+  if (rg_inv_on(c) && (I->curloop || I->ploop) && rg_inv_has(c, b)) {
+    int k_ = c->nmemo++;
+    fprintf(o, "        if (__builtin_expect(!rgmv_%d, 0)) { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%s); rgma_%d = NULL; rgmc_%d = 0; rgmv_%d = 1;\n"
+               "          if (JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == %s%s) { rgma_%d = *(JSValue *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); rgmc_%d = *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); } }\n        {\n",
+            k_, b, k_, k_, k_, b, ti->cname, ro_, k_, k_);
+    snprintf(st, n, "rgma_%d", k_); snprintf(cn, n, "rgmc_%d", k_);
+  } else {
+    fprintf(o, "        { const unsigned char *ap_ = (const unsigned char *)JS_VALUE_GET_PTR(%s); const void *tb_ = NULL; uint32_t tn_ = 0;\n"
+               "          if (__builtin_expect(JS_VALUE_GET_TAG(%s) == JS_TAG_OBJECT && *(const uint16_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_CLASS_ID) == %s%s, 1)) { tb_ = *(const void *const *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_VALUES); tn_ = *(const uint32_t *)(ap_ + QJS_AOT_OFF_JSOBJECT_ARRAY_COUNT); }\n",
+            b, b, ti->cname, ro_);
+    snprintf(st, n, "tb_"); snprintf(cn, n, "tn_");
+  }
+  return -1;
+}
+
+/* `dst = base[idx]` where the profile saw arrays of one typed class and the result is kept as a number: the element is loaded as it is, with no JSValue made of it. An array of another
+   class, an index out of range and a uint32 past the int range take the general read. */
+static int rg_elem_typed(RCtx *c, RInst *I, const Q2Insn *in, int u0, int u1, int dv, const char *xl) {
+  static int off = -1;
+  int cls = e_ta_class(&I->q, in), t = rg_tyof(I, dv), fit_;
+  char b_[24], ix_[80], ok_[80], st_[32], cn_[32], d_[32], in_[140];
+  ETaInfo ti;
+  FILE *o = c->o;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NOELEMTA") != NULL;
+  if (off || !c->emit || cls == 0 || !e_ta_info(cls, &ti) || !rg_ty_num(I, dv) || (t == RT_I32 ? ti.is_float : t != RT_F64)) return 0;
+  snprintf(b_, sizeof(b_), "%sv%d", I->pfx, u0);
+  if (rg_tyof(I, u1) == RT_I32) { snprintf(ix_, sizeof(ix_), "(uint32_t)%si%d", I->pfx, u1); snprintf(ok_, sizeof(ok_), "1"); }
+  else { snprintf(ix_, sizeof(ix_), "(uint32_t)JS_VALUE_GET_INT(%sv%d)", I->pfx, u1); snprintf(ok_, sizeof(ok_), "JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT", I->pfx, u1); }
+  snprintf(d_, sizeof(d_), t == RT_I32 ? "%si%d" : "%sd%d", I->pfx, dv);
+  fit_ = rg_fit_test(I, u1, rg_ta_base(c, I, &ti, cls, u0, b_, st_, cn_, sizeof(st_), 0), ix_, cn_, in_, sizeof(in_));
+  fprintf(o, "          if (__builtin_expect(%s && %s, 1)) { %s = (%s)((const %s *)%s)[%s];", ok_, in_, d_, t == RT_I32 ? "int32_t" : "double", ti.ctype, st_, ix_);
+  if (ti.is_u32 && t == RT_I32) fprintf(o, " if (__builtin_expect(%s < 0, 0)) goto %s;", d_, xl);
+  fprintf(o, " }\n");
+  fprintf(o, "          else %s{ JSValue e_ = JS_UNDEFINED; if (__builtin_expect(!q2_elem_hit_lz(%s, %sv%d, &e_, 1), 0)) goto %s;\n", fit_ ? "/*@GB@*/" : "", b_, I->pfx, u1, xl);
+  rg_emit_load_conv(o, I, dv, "e_", xl);
+  fprintf(o, fit_ ? "          }/*@GE@*/ }\n" : "          } }\n");
+  g_vty_dv = dv;
+  return 1;
+}
+
+/* `base[idx] = v` where the profile saw arrays of one typed class and v is held as a number: a store into the element, converted as the class converts. Opens `if (hit) store; else` for the
+   general store, inside a block the caller closes; 0 when it does not apply. */
+static int rg_put_typed(RCtx *c, RInst *I, const Q2Insn *in, int u0, int u1, int u2) {
+  static int off = -1;
+  int cls = e_ta_class(&I->q, in), t = rg_tyof(I, u2), fit_;
+  char b_[24], ix_[80], ok_[80], st_[32], cn_[32], x_[32], in_[140];
+  ETaInfo ti;
+  FILE *o = c->o;
+  if (off < 0) off = getenv("QJS_AOT_REGION_NOPUTTA") != NULL;
+  if (off || !c->emit || cls == 0 || !e_ta_info(cls, &ti) || (t != RT_I32 && t != RT_F64)) return 0;
+  snprintf(b_, sizeof(b_), "%sv%d", I->pfx, u0);
+  if (rg_tyof(I, u1) == RT_I32) { snprintf(ix_, sizeof(ix_), "(uint32_t)%si%d", I->pfx, u1); snprintf(ok_, sizeof(ok_), "1"); }
+  else { snprintf(ix_, sizeof(ix_), "(uint32_t)JS_VALUE_GET_INT(%sv%d)", I->pfx, u1); snprintf(ok_, sizeof(ok_), "JS_VALUE_GET_TAG(%sv%d) == JS_TAG_INT", I->pfx, u1); }
+  snprintf(x_, sizeof(x_), t == RT_I32 ? "%si%d" : "%sd%d", I->pfx, u2);
+  fit_ = rg_fit_test(I, u1, rg_ta_base(c, I, &ti, cls, u0, b_, st_, cn_, sizeof(st_), 1), ix_, cn_, in_, sizeof(in_));
+  fprintf(o, "          if (__builtin_expect(%s && %s, 1)) ((%s *)%s)[%s] = ", ok_, in_, ti.ctype, st_, ix_);
+  if (ti.clamped && t == RT_I32) fprintf(o, "%s < 0 ? 0 : %s > 255 ? 255 : (uint8_t)%s;\n", x_, x_, x_);
+  else if (ti.clamped) fprintf(o, "%s != %s || %s <= 0 ? 0 : %s >= 255 ? 255 : (uint8_t)__builtin_rint(%s);\n", x_, x_, x_, x_, x_);
+  else if (ti.is_float || t == RT_I32) fprintf(o, "(%s)%s;\n", ti.ctype, x_);
+  else fprintf(o, "(%s)q2_toi32(%s);\n", ti.ctype, x_);
+  fprintf(o, fit_ ? "          else /*@GB@*/\n" : "          else\n");
+  return 1 + fit_;
+}
+
 /* A global the bundle writes at most once (a declaration) whose every read in the region the profile saw hold one int: its constant path is a literal in the code, as the old backend's
    global fold (e_gfold_val); the init checks the bound value is it (rg_emit_init, cpk) and a write to the binding breaks the facts word. Sets c->cpk / c->cpv. */
 static void rg_gfold(RCtx *c) {
