@@ -8753,7 +8753,7 @@ int qjsaot_driver_main(int argc, char **argv) {
           " }\n"
           "static inline __attribute__((always_inline)) void q2_dupn(JSValue v) { if (JS_VALUE_HAS_REF_COUNT(v)) q2_inc_(v); }\n"
           "#define Q2_INC(v_) q2_inc_(v_)\n"
-          "typedef struct { unsigned char *bump, *end; unsigned long long hdrw; unsigned stride, ready; unsigned char pad_[32]; } QjsYCls; extern QjsYCls qjs_ycls[24]; "
+          "typedef struct { unsigned char *bump, *end; unsigned long long hdrw; unsigned stride, ready; unsigned char pad_[32]; } QjsYCls; extern QjsYCls qjs_ycls[]; "
           "extern void *qjs_y_rt; int qjs_y_claim(JSContext *); "
           "int qjs_y_refill(JSContext *, unsigned, unsigned, unsigned long long); void qjs_y_trip(JSContext *); void qjs_y_adopt(JSContext *, JSValue); void qjs_y_mut(void); void qjs_y_promote_v(JSContext *, JSValue);\n"
           "typedef struct { unsigned char pre, tick; unsigned short pad_; unsigned made, surv, am_, as_, sp_[3]; } QjsYSite; extern QjsYSite qjs_ysite[4096]; unsigned qjs_y_site_assign(void *);\n"
