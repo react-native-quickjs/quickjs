@@ -8054,13 +8054,32 @@ static int sr_obj(RSR *s, int n, int v, int kind) {
       if (pos != 0 || !rg_atom(in, nm, sizeof(nm))) return sr_no(__LINE__, 0);
       {
         /* an accessor read expanded as a call of the getter: the object is the getter's `this` */
-        int kk, qq;
+        int kk, qq = 0;
         for (kk = 1; kk < c->nin_total; kk++)
           if (c->in[kk] != NULL && c->in[kk]->par == n && c->in[kk]->par_call_pc == in->pc && c->in[kk]->par_kind != 1) {
             qq = kk;
             if (c->in[qq]->ool) return sr_no(__LINE__, 0);
             if (!sr_recv(s, qq, kind)) return sr_no(__LINE__, 0);
           }
+        /* a name no class position exists for, and no compare with the shapes seen at the read finds, is read by the engine (rg_native_get), which
+           looks through the object's class and slots, and an accessor it finds gets the object as its `this`: only a heap object may go there */
+        if (qq == 0 && kind == 0 && s->K != NULL) {
+          int q, x0_ = 0, x2_ = 0;
+          unsigned x1_ = 0;
+          char tmp_[96];
+          for (q = 0; q < s->K->nn && strcmp(s->K->names[q], nm) != 0; q++) {}
+          if (q == s->K->nn && !rg_trust_field(A, in, 0, tmp_, sizeof(tmp_)) && !qjs_aot_bundle_field_named(A->g, in->pc, 0, nm, &x0_, &x1_, &x2_)) {
+            RDisp dd_;
+            const int emit_ = c->emit, quiet_ = g_disp_quiet;
+            int cmp_;
+            c->emit = 0;
+            g_disp_quiet = 1;
+            cmp_ = rg_poly_field(c, A, in, nm, "", "", "") || rg_disp_plan(c, A, in, nm, 0, 0, &dd_);
+            c->emit = emit_;
+            g_disp_quiet = quiet_;
+            if (!cmp_) return sr_no(__LINE__, 0);
+          }
+        }
       }
       if (kind == 0 && s->arrfound && strcmp(nm, s->arrname) == 0) { if (in->ndef < 1 || !sr_obj(s, n, (int)in->def[0], 1)) return sr_no(__LINE__, 0); }
       break;
