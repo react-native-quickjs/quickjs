@@ -10144,7 +10144,7 @@ static int emit_inl_nested_call(
     free(la);
   }
   nsp = 0;
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
     v = cur[r];
@@ -10950,7 +10950,7 @@ static int emit_inl_construct(
     int r;
     if (lb == NULL) return 0;
     q2_live_before(fn, (int)(in - fn->insns), lb);
-    for (r = 0; r < fn->norig; r++) {
+    for (r = 0; r < fn->nregs; r++) {
       Q2ValueId v;
       if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
       v = cur[r];
@@ -11257,7 +11257,7 @@ static int emit_fl_construct(
       if (!((la[r / 64] >> (r % 64)) & 1)) lb[r / 64] &= ~((uint64_t)1 << (r % 64));
     free(la);
   }
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
     v = cur[r];
@@ -11420,7 +11420,7 @@ static int emit_typed_construct(
     if (!fz_ok) { fprintf(f, "    %s\n", adoptc); pj = -1; }
   }
   fprintf(f, "    /* sync live TAG values to the frame before the construct */\n");
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
@@ -11677,7 +11677,7 @@ static int emit_fl_put_global(
   lb = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
   if (lb == NULL) abort();
   q2_live_before(fn, (int)(in - fn->insns) + 1 < fn->ninsns ? (int)(in - fn->insns) + 1 : (int)(in - fn->insns), lb);
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
     v = cur[r];
@@ -12032,7 +12032,7 @@ static int emit_fl_alloc_op(
   q2_live_before(fn, (int)(in - fn->insns), lb);
   if ((int)(in - fn->insns) + 1 < fn->ninsns)
     q2_live_before(fn, (int)(in - fn->insns) + 1, la);
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     int is_win = r >= in->win_reg && r < in->win_reg + na;
     if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
@@ -12552,7 +12552,7 @@ static int emit_alloc_op(
                 c, c, c, cbx, g_e_vcls[c].cidx);
         for (q = 0; q < g_e_vcls[c].ncap; q++) fprintf(f, "    vcv_%d[%d] = q2_arg_buf(f)[%d];\n", c, q, g_e_vcls[c].capi[q]);
         /* the frame takes the live values as at any allocation site: what follows may count on it */
-        for (q = 0; q < fn->norig; q++) {
+        for (q = 0; q < fn->nregs; q++) {
           Q2ValueId v = cur[q];
           if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues || t->lb[v] != E_LB_TAG) continue;
           fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", q * Q2_RS, (unsigned)v);
@@ -12795,7 +12795,7 @@ static int emit_alloc_op(
     }
     free(la);
   } else
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v = cur[r];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
     if (t->lb[v] != E_LB_TAG) continue;
@@ -12805,8 +12805,8 @@ static int emit_alloc_op(
   }
   /* Typed values the op may read (its window) or that the reload below takes from the
      frame (the registers a fallback-shaped op redefines) are boxed into the frame. */
-  /* a copy's registers are numbered past the root's own (`norig`): its operand is one of those */
-  for (r = 0; r < (cp ? fn->nregs : fn->norig); r++) {
+  /* a copy's registers are numbered past the root's own (`norig`), as are the fields of an object that is not made: its operand is one of those */
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     int need = (r >= in->win_reg && r < in->win_reg + na) || r * Q2_RS == src_off ||
                r * Q2_RS == src_off2;
@@ -14307,8 +14307,10 @@ static int emit_typed_call(
   }
 
   /* ---- output starts here; it must not be abandoned ---- */
+  /* Every register, not only the program's: the fields of an object that is not made and a hoisted load live above them, and the collector
+     finds a value only where the frame holds it. */
   fprintf(f, "    /* sync live TAG values to the frame before the call */\n");
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     if (cur == NULL) break;
     v = cur[r];
@@ -14324,8 +14326,8 @@ static int emit_typed_call(
     if (cur == NULL || wr >= fn->nregs) continue;
     v = cur[wr];
     if (v == Q2_NO_VALUE || v == E_UNDEF || v >= (Q2ValueId)t->nvalues) continue;
-    /* A TAG value in a program register was stored by the loop above. */
-    if (t->lb[v] == E_LB_TAG && wr < fn->norig && getenv("QJS_AOT_NODEDUPE") == NULL) continue;
+    /* A TAG value was stored by the loop above. */
+    if (t->lb[v] == E_LB_TAG && getenv("QJS_AOT_NODEDUPE") == NULL) continue;
     if (t->lb[v] == E_LB_TAG)
       fprintf(f, "    AOT_SET_B(ctx, fr, %d, v%u);\n", wr * Q2_RS, (unsigned)v);
     else if (t->lb[v] == E_LB_I32)
@@ -15859,7 +15861,7 @@ static int emit_typed_field_write(
         getenv("QJS_AOT_NOSETTER") == NULL) {
       int r3;
       setarm = 1;
-      for (r3 = 0; r3 < fn->norig; r3++) {
+      for (r3 = 0; r3 < fn->nregs; r3++) {
         Q2ValueId lv3 = cur != NULL ? cur[r3] : Q2_NO_VALUE;
         if (lv3 == Q2_NO_VALUE || lv3 == E_UNDEF || lv3 >= (Q2ValueId)t->nvalues || t->lb[lv3] != E_LB_TAG) continue;
         fprintf(f, "        AOT_SET_B(ctx, fr, %d, v%u);\n", r3 * Q2_RS, (unsigned)lv3);
@@ -15883,7 +15885,7 @@ static int emit_typed_field_write(
      stepping the handler: the same safepoint, without the step. */
   if (!g_e_fl && in->narg > 1 && in->arg[1].kind == 'a') {
     int r2;
-    for (r2 = 0; r2 < fn->norig; r2++) {
+    for (r2 = 0; r2 < fn->nregs; r2++) {
       Q2ValueId lv2 = cur != NULL ? cur[r2] : Q2_NO_VALUE;
       if (lv2 == Q2_NO_VALUE || lv2 == E_UNDEF || lv2 >= (Q2ValueId)t->nvalues)
         continue;
@@ -17771,7 +17773,7 @@ static int e_fl_sp_begin(FILE *f, const Q2Func *fn, const Q2Insn *in, const ETyp
   lb = calloc((size_t)(fn->lwords > 0 ? fn->lwords : 1), 8);
   if (lb == NULL) return 0;
   q2_live_before(fn, (int)(in - fn->insns), lb);
-  for (r = 0; r < fn->norig; r++) {
+  for (r = 0; r < fn->nregs; r++) {
     Q2ValueId v;
     if (!((lb[r / 64] >> (r % 64)) & 1)) continue;
     v = cur[r];
