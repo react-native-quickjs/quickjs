@@ -9073,7 +9073,7 @@ int qjsaot_driver_main(int argc, char **argv) {
         "      cnt++;\n"
         "      if (cnt > room) room = room * 2 > cnt ? room * 2 : cnt;\n"
         "    }\n"
-        "    if (room > 31u) room = n;\n"
+        "    if (room > 31u) room = size > n ? size : n;   /* never fewer than the shape's array has */\n"
         "  }\n"
         "  return room;\n"
         "}\n"
