@@ -13983,6 +13983,24 @@ static int emit_typed_call(
     }
   }
 
+  /* get and has of a Map, has of a Set: one engine call checks the callee and the receiver and looks the key up. It runs
+     no JavaScript and throws nothing, so nothing reads the unsynced frame. */
+  if (!g_e_quiet && !g_e_inl && !g_e_fl && n == 1 && kind[0] == 2 && na == 1 && th >= 0 && cur != NULL &&
+      getenv("QJS_AOT_NOMAPGET") == NULL) {
+    int get = strcmp(callee[0], "js_map_get:0") == 0;
+    if (get || strcmp(callee[0], "js_map_has:0") == 0 || strcmp(callee[0], "js_map_has:1") == 0) {
+      char ka[96];
+      e_reg_box(ka, sizeof(ka), fn, t, cur, in->win_reg);
+      if (get)
+        fprintf(f, "    { JSValue _o = qjs_aot_map_get(ctx, %s, %s, %s);\n      if (__builtin_expect(!JS_IsException(_o), 1)) {\n", cexp, recv, ka);
+      else
+        fprintf(f, "    { JSValue _o; int _h = qjs_aot_map_has(ctx, %s, %s, %s);\n      if (__builtin_expect(_h >= 0, 1)) {\n"
+                   "        _o = JS_MKVAL(JS_TAG_BOOL, _h);\n", cexp, recv, ka);
+      e_builtin_call_tail(f, fn, in, t, cur, dv, off);
+      fprintf(f, "      }\n    }\n");
+    }
+  }
+
   /* `s.replace(re, K).length`: the length alone, from the engine, when the site is the builtin on a pristine RegExp (e_rxlen_site) */
   if (!g_e_inl && !g_e_fl && cur != NULL && th >= 0 && t->lb[dv] == E_LB_TAG && e_rxlen_site(fn, in) && e_rxlen_len_typed(fn, t, in)) {
     char rxe[96], ke[96];
