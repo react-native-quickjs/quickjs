@@ -69,16 +69,9 @@ if(QJS_REGVM)
   endif()
   target_compile_definitions(quickjs PUBLIC QJS_REGVM=1)
 
-  # The register VM's default executor is the threaded dispatch plus the record
-  # call path; the engine's header defaults turn both on for a Clang register
-  # build (see `engine/quickjs-ng/quickjs.c`). They are exposed here so a
-  # configure can opt back into the single-step interpreter. `QJS_AOT=ON` needs
-  # the threaded dispatch.
-  option(QJS_REGVM_THREAD "Threaded dispatch for the register VM" ON)
+  # The register VM runs on its threaded handlers. The record call path is on by
+  # default in a Clang register build (see `engine/quickjs-ng/quickjs.c`).
   option(QJS_REGVM_RECORD "Record call path for the register VM" ON)
-  if(NOT QJS_REGVM_THREAD)
-    target_compile_definitions(quickjs PUBLIC QJS_REGVM_THREAD=0)
-  endif()
   if(NOT QJS_REGVM_RECORD)
     target_compile_definitions(quickjs PUBLIC QJS_REGVM_RECORD=0)
   endif()
@@ -120,9 +113,6 @@ set(QJS_AOT_UNIT "" CACHE FILEPATH "Generated AOT unit (aot_unit.c) to link into
 if(QJS_AOT)
   if(NOT QJS_REGVM)
     message(FATAL_ERROR "QJS_AOT=ON requires QJS_REGVM=ON")
-  endif()
-  if(DEFINED QJS_REGVM_THREAD AND NOT QJS_REGVM_THREAD)
-    message(FATAL_ERROR "QJS_AOT=ON requires QJS_REGVM_THREAD=ON")
   endif()
   # The debugger option is declared further down this file, so at this point it
   # may not exist yet and `if(QUICKJS_ENABLE_DEBUGGER)` is false even when it is
