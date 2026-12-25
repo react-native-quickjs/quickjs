@@ -135,42 +135,6 @@ function qjscFor(vm) {
   return executable;
 }
 
-// The source map of the release bundle at `input`, for "aot.include" and
-// "aot.exclude". react-native-gpui bundles without one, so the bundle is made
-// again with one, the way react-native-gpui makes it (its default entry file
-// and Metro config); Metro's cache makes this quick. The map is used only if
-// that bundle is the one being compiled.
-function releaseSourceMap(input, appRoot, unitDir) {
-  const entryFile =
-    ['index.js', 'index.ts', 'index.tsx'].find(f => fs.existsSync(path.join(appRoot, f))) ??
-    'index.js';
-  const metroConfig = path.join(appRoot, 'desktop', 'metro.config.js');
-  const bundle = path.join(unitDir, 'sourcemap', 'index.bundle');
-  const map = `${bundle}.map`;
-  fs.mkdirSync(path.dirname(bundle), { recursive: true });
-  const args = [
-    'react-native', 'bundle', '--platform', 'desktop', '--entry-file', entryFile,
-    '--bundle-output', bundle, '--sourcemap-output', map, '--dev', 'false',
-    '--assets-dest', path.join(path.dirname(bundle), 'assets'),
-  ];
-  if (fs.existsSync(metroConfig)) args.push('--config', metroConfig);
-  console.log('[quickjs] bundling again with a source map, for aot.include/aot.exclude');
-  execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', args, {
-    cwd: appRoot,
-    stdio: ['ignore', 'ignore', 'inherit'],
-    shell: process.platform === 'win32',
-  });
-  const strip = text => text.replace(/\n?\/\/# sourceMappingURL=[^\n]*\n?$/u, '');
-  if (strip(fs.readFileSync(bundle, 'utf8')) !== strip(fs.readFileSync(input, 'utf8'))) {
-    throw new Error(
-      'react-native-quickjs: aot.include/aot.exclude need the source map of the release ' +
-        `bundle, and bundling ${entryFile} again did not reproduce ${input} (a custom entry ` +
-        'file or bundle option?). Remove include/exclude, or bundle with the defaults.',
-    );
-  }
-  return map;
-}
-
 module.exports = {
   bundleExtension: '.qbc',
 
@@ -183,13 +147,10 @@ module.exports = {
     const { vm } = config;
     const aot = dev ? 'off' : config.aot.mode;
     // Release bytecode drops the source text it would otherwise carry for
-    // Function.prototype.toString; a dev build keeps it. AOT builds compile the
-    // instructions the generator models (--aot-input), and the profile build
-    // compiles them too, so the profile names the functions the unit binds to.
+    // Function.prototype.toString; a dev build keeps it.
     const args = dev ? [] : ['--strip-source'];
     // The register VM's release bytecode is packed unless the app says otherwise.
     if (!dev && !config.bytecode.packed) args.push('--no-pack');
-    if (aot !== 'off') args.push('--aot-input');
     if (aot === 'profile') {
       // Prints the banner; fails a CI or packaging build.
       execFileSync(process.execPath, [APP_CONFIG, config.appRoot, '--format', 'aot-profile-banner'], {
@@ -198,15 +159,13 @@ module.exports = {
     }
     execFileSync(qjscFor(vm), [...args, input, output], { stdio: 'inherit' });
     if (aot === 'compile') {
-      const { generateUnit } = require('../scripts/aot/build.js');
-      const { moduleRules } = require('../scripts/aot/modules.js');
-      generateUnit({
+      // The native build makes the unit (cmake/quickjs-jit.cmake): it needs the
+      // saved code alone. This step has the bundle to compare that code with.
+      const { reportFit } = require('../scripts/aot/jit.js');
+      reportFit({
         config,
+        targets: [`${process.platform}-${process.arch}`],
         bytecode: output,
-        sourceMap: moduleRules(config.aot)
-          ? releaseSourceMap(input, config.appRoot, config.aot.unitDir)
-          : undefined,
-        projectRoot: config.appRoot,
         log: line => console.log(`[quickjs] ${line}`),
       });
     }

@@ -123,7 +123,7 @@ after changing them.
 
 | Key | Values | Default |
 |---|---|---|
-| `vm` | `"stack"` or `"register"`. `"register"` is desktop only for now, and needs clang. | `"stack"` |
+| `vm` | `"stack"` or `"register"`. `"register"` is desktop only for now, and needs clang. In an Android build it turns heap pointer tagging off in the app's manifest (`android:allowNativeHeapPointerTagging="false"`), which its values need. | `"stack"` |
 | `debugger` | `"auto"` (debug builds only), `true`, `false`: the DevTools backend (Android, iOS) | `"auto"` |
 | `featureFlags` | React Native feature flags by name (desktop), see below | `{}` |
 | `hermesCompat` | The [Hermes compatibility](#hermes-compatibility) shim (Android, iOS) | `true` |
@@ -134,7 +134,10 @@ after changing them.
 | `runtime.gc.maxDeferralMs` | Longest a collection is deferred | `2000` |
 | `runtime.gc.pressureBytes` | Heap size past which a deferred collection stops waiting for idle, `0` to derive it | `0` |
 | `bytecode.packed` | Write the register VM's release bytecode in its packed form, see [Bytecode bundles](#bytecode-bundles) (desktop) | `true` |
-| `aot` | [Ahead-of-time compilation](#ahead-of-time-compilation) of the register VM (desktop) | `{"mode": "off"}` |
+| `aot` | [Ahead-of-time compilation](#ahead-of-time-compilation) of the register VM | `{"mode": "off"}` |
+| `jit` | [Compile hot functions while the app runs](#jit) (register VM; Android, desktop) | `false` |
+| `wasm` | [WebAssembly](#webassembly) (register VM) | `false` |
+| `engine` | [Switches of the engine's sources and compiler flags](#engine-switches) | `{}` |
 
 `featureFlags` sets React Native feature flags on desktop (react-native-gpui),
 by name, over the ones react-native-gpui sets itself:
@@ -263,12 +266,10 @@ an app that also ships with Hermes.
 
 ## Ahead-of-time compilation
 
-With `"vm": "register"`, a release build can compile the app's hot functions
-to C ahead of time and link them into the engine. It is driven by a profile of
-the app running: functions the profile saw run are compiled for what they did,
-everything else runs in the interpreter, and any change to a function since the
-profile makes it run in the interpreter again. Desktop (react-native-gpui) only
-for now.
+With `"vm": "register"`, a release build can link machine code for the app's hot
+functions. The engine's own compiler makes it, inside the app, from what the app
+does while you use it. Nothing is compiled on the user's device. Everything
+without code, and any function that has changed since, runs in the interpreter.
 
 ```json
 "react-native-quickjs": {
@@ -279,36 +280,79 @@ for now.
 
 | Key | Values | Default |
 |---|---|---|
-| `aot.mode` | `"off"`, `"profile"` (record a profile), `"compile"` (link the compiled code). Release builds only. | `"off"` |
-| `aot.profile` | The profile, relative to the app | `"aot/app.qjsprof"` |
-| `aot.include` | Modules that may be compiled: package names (`"react"`) or path globs (`"src/core/**"`). Absent: all. | |
-| `aot.exclude` | Modules never compiled; wins over `include` | `[]` |
-| `aot.minCalls` | A function the profile saw called at least this often is hot; so is the callee of a call site that ran this often | `1000` |
-| `aot.minLoopIterations` | A function with a loop the profile saw run at least this many iterations is hot | `1000` |
-| `aot.budget` | Most bytes of generated C, `0` for no limit. A hot function left out by it is named in the build output. | no limit |
-
-Every hot function is compiled. One the compiler cannot handle yet runs in the
-interpreter, and the build names it.
+| `aot.mode` | `"off"`, `"profile"` (train the compiler), `"compile"` (link the saved code). Release builds only. | `"off"` |
+| `aot.code` | Where the code is saved, relative to the app | `"aot/jit"` |
+| `aot.abis` | The Android ABIs that get code | `["arm64-v8a", "x86_64"]` |
 
 `RNQJS_AOT=off|profile|compile` overrides `aot.mode`.
 
-1. Set `"mode": "profile"` and build and run a release build as usual
-   (`react-native run-desktop --release`). The build prints a large
-   **AOT PROFILE BUILD -- DO NOT SHIP** banner: this build records a profile
-   and runs slower. It refuses to build under CI or for packaging unless
+1. Set `"mode": "profile"` and build and run a release build as usual. The build
+   prints a large **AOT PROFILE BUILD -- DO NOT SHIP** banner: this build runs
+   slower. It refuses to build under CI or for packaging unless
    `RNQJS_AOT_ALLOW_PROFILE=1`.
 2. Use the app: the flows you exercise are what gets compiled.
-3. Run `npx react-native-quickjs aot pull`. It asks the running app for its
-   profile (or takes the one it wrote when it closed) and saves it to
-   `aot/app.qjsprof`, replacing the previous one. Commit that file.
-4. Set `"mode": "compile"` and build the release. The bundle step generates the
-   C code (into `node_modules/.cache/react-native-quickjs/aot`) and the native
-   build links it; it says how much it compiled and warns when the profile no
-   longer matches the bundle.
+3. Run `npx react-native-quickjs aot pull` (`--android` for a device, `--ios` for
+   the simulator) while the app runs. It saves the code in `aot/jit/<target>`.
+   Commit that directory.
+4. Set `"mode": "compile"` and build the release. The build says how much of the
+   code belongs to the bundle, and stops when the code is of another engine
+   version: update the package, then train again.
 
-`include` and `exclude` choose by the original file each function comes from,
-through the bundle's source map, for example to compile only a core library:
-`"include": ["src/core/**", "react"]`.
+Start the app and pull twice more for better code.
+[tools/aot/rn-integration.md](tools/aot/rn-integration.md) has the details, also
+for Android and iOS.
+
+## JIT
+
+```json
+"react-native-quickjs": { "vm": "register", "jit": true }
+```
+
+A release build then has the engine's compiler, and compiles hot functions while
+the app runs, on a thread of its own. It needs no training. It can be combined
+with `"aot"`: the app starts with the saved code. iOS does not let apps make
+machine code, so the option has no effect there; debug builds run in the
+interpreter. The compiler adds about 1.5 MB to the engine for each processor.
+Without the option nothing of it is compiled into the app.
+
+`"jit": {"baseline": false}` leaves out the simple code that functions get before
+they are hot. `RNQJS_JIT=0|1` overrides the option.
+
+## WebAssembly
+
+```json
+"react-native-quickjs": { "vm": "register", "wasm": true }
+```
+
+| Key | Values | Default |
+|---|---|---|
+| `wasm.compile` | Compile modules when they are loaded. `false`, debug builds and iOS interpret them. | `true` |
+| `wasm.modules` | `.wasm` files of the app to compile while it is built, for every platform including iOS | `[]` |
+| `wasm.simd` | 128-bit vectors | `true` |
+| `wasm.guardPages` | Let the processor find accesses outside a memory: faster, takes a signal handler (not on iOS) | `true` |
+
+`"wasm": {"modules": [...]}` switches WebAssembly on as well. `RNQJS_WASM=0|1`
+overrides whether there is any.
+
+## Engine switches
+
+The engine is compiled from source with every app, so everything its sources let
+a build decide can be set:
+
+```json
+"react-native-quickjs": {
+  "engine": {
+    "defines": { "JS_IC_ENTRIES": 2, "QJS_PACKED_ARRAYS": true },
+    "cflags": ["-O3"]
+  }
+}
+```
+
+A name the engine's sources do not ask about stops the build, which lists the ones
+there are; what each does is said where the sources test it
+(`engine/quickjs-ng/quickjs.c`). Switches with an option of their own, such as
+`QJS_JIT`, are set with that option. `"debugger": false` also leaves out the
+debugger interface. Saved AOT code belongs to the switches it was made with.
 
 ## Hermes compatibility
 

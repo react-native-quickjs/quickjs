@@ -15,12 +15,30 @@
 //     "debugger": "auto" | true | false, DevTools backend; "auto" = debug builds
 //     "hermesCompat": true | false,      Hermes compatibility shim (mobile)
 //     "featureFlags": { name: value },   React Native feature flags (desktop)
+//     "jit": true | false | {            compile hot functions while the app runs
+//       "baseline": true | false         (register VM, release builds, not iOS);
+//     },                                 default false. "baseline": simple code
+//                                        for functions that are not hot yet,
+//                                        default true
+//     "wasm": true | false | {           WebAssembly (register VM); default false
+//       "compile": true | false,         compile modules when they are loaded, or
+//                                        interpret them, as debug builds and iOS
+//                                        do; default true
+//       "simd": true | false,            128-bit vectors, default true
+//       "guardPages": true | false,      let the processor find accesses outside
+//                                        a memory; default true, not on iOS
+//       "modules": [path...]             .wasm files of the app to compile while
+//     },                                 building it, for every platform
+//     "engine": {                        how the engine is compiled
+//       "defines": { NAME: value },      any other switch of its sources, true,
+//                                        false, a number or a word
+//       "cflags": [flag...]              flags for its C files, after the build's
+//     },
 //     "aot": {                           ahead-of-time compilation (register VM,
 //       "mode": "off" | "profile" | "compile",   release builds only)
-//       "profile": path,                 default "aot/app.qjsprof"
-//       "include": [module...], "exclude": [module...],
-//       "minCalls": n, "minLoopIterations": n, "budget": bytes
-//     },
+//       "code": path,                    the saved code, default "aot/jit"
+//       "abis": [abi...]                 the Android ABIs that get code; default
+//     },                                 ["arm64-v8a", "x86_64"]
 //     "bytecode": {                      release bytecode (register VM)
 //       "packed": true | false           packed: smallest file; default true
 //     },
@@ -33,7 +51,8 @@
 //
 // Absent keys keep each platform's existing default; an explicit Gradle
 // property or environment variable still overrides the file. RNQJS_AOT
-// overrides "aot.mode", RNQJS_BYTECODE_PACKED=0|1 "bytecode.packed".
+// overrides "aot.mode", RNQJS_JIT=0|1 "jit", RNQJS_WASM=0|1 whether there is
+// WebAssembly, RNQJS_BYTECODE_PACKED=0|1 "bytecode.packed".
 'use strict';
 
 const fs = require('node:fs');
@@ -84,7 +103,7 @@ function resolve(options, where) {
   // that still set it keep building.
   checkKeys(
     options,
-    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson', 'aot', 'bytecode'],
+    ['vm', 'debugger', 'hermesCompat', 'runtime', 'featureFlags', 'lazyJson', 'jit', 'wasm', 'aot', 'bytecode', 'engine'],
     where,
   );
 
@@ -123,9 +142,28 @@ function resolve(options, where) {
     }
   }
 
+  const jit = resolveJit(options.jit, vm, `${where}.jit`);
+  const wasm = resolveWasm(options.wasm, vm, `${where}.wasm`);
+  const aot = resolveAot(options.aot, vm, `${where}.aot`);
+  // Compiled code belongs to an engine built without the debugger interface.
+  const compiled = [
+    [jit.enabled, '"jit"'],
+    [aot.mode !== 'off', '"aot"'],
+    [wasm.enabled && wasm.compile, '"wasm" (without "compile": false)'],
+  ].find(([on]) => on);
+  if (debuggerOption === true && compiled) {
+    fail(
+      `${where}.debugger: true cannot be combined with ${compiled[1]}: compiled code needs an engine ` +
+        'without the debugger interface. "auto" has the debugger in debug builds, which compile nothing',
+    );
+  }
+
   return {
     vm,
-    aot: resolveAot(options.aot, vm, `${where}.aot`),
+    jit,
+    wasm,
+    aot,
+    engine: resolveEngine(options.engine, `${where}.engine`),
     bytecode: resolveBytecode(options.bytecode, `${where}.bytecode`),
     featureFlags,
     debugger: debuggerOption,
@@ -143,6 +181,145 @@ function resolve(options, where) {
   };
 }
 
+// The value of an environment variable that switches an option, if it is set.
+function fromEnvironment(name) {
+  const value = process.env[name];
+  if (value === undefined || value === '') return undefined;
+  if (value !== '0' && value !== '1') fail(`${name} must be 0 or 1 (got "${value}")`);
+  return value === '1';
+}
+
+// An option that is a switch or, to say more, an object: [on, object].
+function switchOrObject(value, keys, where) {
+  if (value === undefined || typeof value === 'boolean') return [value === true, {}];
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    fail(`${where} must be true, false or an object`);
+  }
+  checkKeys(value, keys, where);
+  return [true, value];
+}
+
+function resolveJit(jit, vm, where) {
+  const [on, given] = switchOrObject(jit, ['baseline'], where);
+  const enabled = fromEnvironment('RNQJS_JIT') ?? on;
+  if (enabled && vm !== 'register') {
+    fail(`${where} needs "vm": "register" (it compiles the register VM's bytecode)`);
+  }
+  return { enabled, baseline: bool(given.baseline, `${where}.baseline`) ?? true };
+}
+
+function resolveWasm(wasm, vm, where) {
+  const [on, given] = switchOrObject(wasm, ['compile', 'simd', 'guardPages', 'modules'], where);
+  const enabled = fromEnvironment('RNQJS_WASM') ?? on;
+  if (enabled && vm !== 'register') fail(`${where} needs "vm": "register"`);
+  const modules = given.modules ?? [];
+  if (!Array.isArray(modules) || modules.some(m => typeof m !== 'string' || !m.endsWith('.wasm'))) {
+    fail(`${where}.modules must be a list of paths of .wasm files`);
+  }
+  return {
+    enabled,
+    compile: bool(given.compile, `${where}.compile`) ?? true,
+    modules,
+    simd: bool(given.simd, `${where}.simd`) ?? true,
+    guardPages: bool(given.guardPages, `${where}.guardPages`) ?? true,
+  };
+}
+
+// Switches of the engine that another option decides, or this package.
+const DECIDED = new Map([
+  ['QJS_REGVM', 'use "vm"'],
+  ['QJS_NAN_BOXING64', '"vm": "register" has it on 64-bit processors'],
+  ['JS_ENABLE_DEBUGGER', 'use "debugger"'],
+  ['JS_DEFAULT_STACK_SIZE', 'use "runtime.stackSize"'],
+  ['QJS_JIT', 'use "jit"'],
+  ['QJS_JIT_AHEAD', 'use "aot"'],
+  ['QJS_AOT', 'use "aot"'],
+  ['QJS_WASM', 'use "wasm"'],
+  ['QJS_WASM_SIMD', 'use "wasm.simd"'],
+  ['QJS_WASM_GUARD', 'use "wasm.guardPages"'],
+  ['QJS_JIT_BUILD_ID', 'the build sets it'],
+  ['QJS_WASM_BUILD_ID', 'the build sets it'],
+  ['QJS_JIT_TPL', 'the build sets it'],
+  ['QJS_JIT_TARGET_X64', 'the build sets it'],
+  ['QJS_JIT_TARGET_ARM64', 'the build sets it'],
+  ['QJS_DISABLE_PARSER', "this package's runtime compiles small functions at every start"],
+]);
+
+// The switches the engine's sources ask about: name -> whether the value counts
+// (true) or only that there is one (false).
+function engineSwitches() {
+  const dir = path.join(__dirname, '..', 'engine', 'quickjs-ng');
+  const found = new Map();
+  const sources = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter(f => /^(quickjs|libregexp|libunicode|dtoa|cutils).*\.(c|h|inc)$/u.test(f) && !f.startsWith('quickjs-libc'))
+    : [];
+  const names = /\b((?:QJS|JS|JIT|JJ|JW|CONFIG|ENABLE|DUMP|FORCE|USE|LOWER)_[A-Z0-9_]+)\b/gu;
+  for (const file of sources) {
+    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    for (const [line, kind] of text.matchAll(/^[ \t]*#[ \t]*(ifdef|ifndef|if|elif)\b.*$/gmu)) {
+      for (const [, name] of line.matchAll(names)) {
+        const asked = kind === 'ifdef' || kind === 'ifndef' || new RegExp(`defined\\s*\\(?\\s*${name}\\b`, 'u').test(line);
+        found.set(name, (found.get(name) ?? false) || !asked);
+      }
+    }
+    // A default the sources give only when nobody else did.
+    for (const [, name] of text.matchAll(/^[ \t]*#[ \t]*ifndef[ \t]+(\w+)[ \t]*\n(?:[ \t]*#[ \t]*(?!define|endif).*\n)*[ \t]*#[ \t]*define[ \t]+\1[ \t]+\S/gmu)) {
+      if (found.has(name)) found.set(name, true);
+    }
+  }
+  return found;
+}
+
+function resolveEngine(engine = {}, where) {
+  if (typeof engine !== 'object' || engine === null || Array.isArray(engine)) {
+    fail(`${where} must be an object`);
+  }
+  checkKeys(engine, ['defines', 'cflags'], where);
+  const { defines = {}, cflags = [] } = engine;
+  if (typeof defines !== 'object' || defines === null || Array.isArray(defines)) {
+    fail(`${where}.defines must be an object`);
+  }
+  const list = [];
+  const known = Object.keys(defines).length ? engineSwitches() : new Map();
+  for (const [name, value] of Object.entries(defines).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const at = `${where}.defines.${name}`;
+    if (DECIDED.has(name)) fail(`${at} cannot be set here: ${DECIDED.get(name)}`);
+    if (!known.has(name)) {
+      const all = [...known.keys()].filter(n => !DECIDED.has(n)).sort();
+      fail(`${at}: the engine has no such switch. It has ${all.join(', ')}`);
+    }
+    if (typeof value === 'boolean') {
+      if (value || known.get(name)) list.push(`${name}=${Number(value)}`);
+    } else if (/^[\w.+-]+$/u.test(String(value)) && ['number', 'string'].includes(typeof value)) {
+      list.push(`${name}=${value}`);
+    } else {
+      fail(`${at} must be true, false, a number or a word`);
+    }
+  }
+  if (!Array.isArray(cflags) || cflags.some(f => typeof f !== 'string' || !/^-[^\s|;"'$`\\]+$/u.test(f))) {
+    fail(`${where}.cflags must be a list of compiler flags, each without spaces or quotes`);
+  }
+  return { defines: list, cflags };
+}
+
+// The options the native build of the engine needs, on one line that a CMake
+// argument can hold (rnqjs_engine_plan in cmake/quickjs-jit.cmake).
+function nativeOptions({ aot, jit, wasm, engine, debugger: debug }) {
+  return [
+    `AOT=${aot.mode}`,
+    `JIT=${jit.enabled}`,
+    `JIT_BASELINE=${jit.baseline}`,
+    `WASM=${wasm.enabled}`,
+    `WASM_COMPILE=${wasm.compile}`,
+    `WASM_SIMD=${wasm.simd}`,
+    `WASM_GUARD=${wasm.guardPages}`,
+    `WASM_MODULES=${wasm.enabled && wasm.modules.length > 0}`,
+    `DEBUGGER=${debug}`,
+    `DEFINES=${engine.defines.join(',')}`,
+    `CFLAGS=${engine.cflags.join(' ')}`,
+  ].join('|');
+}
+
 // How release bytecode is written. Packed is under half the size of its source;
 // plain is about three times as large and starts the app slightly faster.
 function resolveBytecode(bytecode, where) {
@@ -152,26 +329,21 @@ function resolveBytecode(bytecode, where) {
   }
   checkKeys(bytecode, ['packed'], where);
   const packed = bool(bytecode.packed, `${where}.packed`) ?? true;
-  const fromEnv = process.env.RNQJS_BYTECODE_PACKED;
-  if (fromEnv === undefined || fromEnv === '') return { packed };
-  if (fromEnv !== '0' && fromEnv !== '1') {
-    fail(`RNQJS_BYTECODE_PACKED must be 0 or 1 (got "${fromEnv}")`);
-  }
-  return { packed: fromEnv === '1' };
+  return { packed: fromEnvironment('RNQJS_BYTECODE_PACKED') ?? packed };
 }
 
 const AOT_MODES = ['off', 'profile', 'compile'];
 
-function moduleList(value, where) {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.some(v => typeof v !== 'string' || v === '')) {
-    fail(`${where} must be an array of module names or path globs`);
-  }
-  return value;
-}
+// The Android ABIs the engine's compiler has code for. It needs a 64-bit
+// processor; on the others the app runs in the interpreter.
+const JIT_ABIS = ['arm64-v8a', 'x86_64'];
 
-// The "aot" options. main() adds the absolute profile path and unit directory,
-// which depend on where the app's package.json is.
+// Options of the C generator earlier versions had. The engine's compiler decides
+// from what the app does; an app that still sets them keeps building and is told.
+const RETIRED = ['profile', 'include', 'exclude', 'minCalls', 'minLoopIterations', 'budget'];
+
+// The "aot" options. main() adds the absolute paths, which depend on where the
+// app's package.json is.
 function resolveAot(aot, vm, where) {
   aot = aot ?? {};
   if (typeof aot !== 'object' || aot === null || Array.isArray(aot)) {
@@ -179,7 +351,7 @@ function resolveAot(aot, vm, where) {
   }
   checkKeys(
     aot,
-    ['mode', 'profile', 'include', 'exclude', 'minCalls', 'minLoopIterations', 'budget'],
+    ['mode', 'code', 'abis', 'compiler', ...RETIRED],
     where,
   );
   const fromEnv = process.env.RNQJS_AOT;
@@ -194,24 +366,23 @@ function resolveAot(aot, vm, where) {
   if (mode !== 'off' && vm !== 'register') {
     fail(`${where}.mode "${mode}" needs "vm": "register" (AOT compiles the register VM's bytecode)`);
   }
-  const profile = aot.profile ?? 'aot/app.qjsprof';
-  if (typeof profile !== 'string' || profile === '') fail(`${where}.profile must be a path`);
-  // A function is hot, and compiled, when the profile saw it called at least
-  // minCalls times or saw one of its loops run minLoopIterations iterations.
-  const minCalls = count(aot.minCalls, `${where}.minCalls`) ?? 1000;
-  const minLoopIterations = count(aot.minLoopIterations, `${where}.minLoopIterations`) ?? 1000;
-  if (minCalls === 0 && minLoopIterations === 0) {
-    fail(`${where}: minCalls and minLoopIterations cannot both be 0`);
+  if (aot.compiler !== undefined && aot.compiler !== 'jit') {
+    fail(
+      `${where}.compiler: "${aot.compiler}" is gone. The engine's own compiler makes the code now, ` +
+        'inside the app: remove the option, set "mode" to "profile" and see ' +
+        '"Ahead-of-time compilation" in the README',
+    );
   }
-  return {
-    mode,
-    profile,
-    include: moduleList(aot.include, `${where}.include`),
-    exclude: moduleList(aot.exclude, `${where}.exclude`),
-    minCalls,
-    minLoopIterations,
-    budget: count(aot.budget, `${where}.budget`),
-  };
+  const code = aot.code ?? 'aot/jit';
+  if (typeof code !== 'string' || code === '') fail(`${where}.code must be a path`);
+  const abis = aot.abis ?? JIT_ABIS;
+  if (!Array.isArray(abis) || abis.length === 0 || abis.some(a => !JIT_ABIS.includes(a))) {
+    fail(
+      `${where}.abis must be a list of ${JIT_ABIS.map(a => `"${a}"`).join(' and ')} ` +
+        '(the engine has no compiler for other ABIs; the app runs in the interpreter there)',
+    );
+  }
+  return { mode, code, abis, ignored: RETIRED.filter(k => aot[k] !== undefined) };
 }
 
 // The banner a profile build prints wherever the build reports, so a
@@ -220,10 +391,11 @@ function aotProfileBanner() {
   const lines = [
     'react-native-quickjs: AOT PROFILE BUILD -- DO NOT SHIP',
     '',
-    '"aot.mode" is "profile" (package.json, or RNQJS_AOT). This build records',
-    'an AOT profile and runs slower than a normal release build.',
+    '"aot.mode" is "profile" (package.json, or RNQJS_AOT). This build trains the',
+    "engine's compiler, runs slower than a normal release build and loads machine",
+    'code from a file.',
     '',
-    'Use the app, then pull the profile:  npx react-native-quickjs aot pull',
+    'Use the app, then pull the code:  npx react-native-quickjs aot pull',
     'Then set "aot.mode" to "compile" before you commit or release.',
   ];
   const width = Math.max(...lines.map(l => l.length)) + 4;
@@ -358,10 +530,11 @@ function main() {
   config.defines = runtimeDefines(config);
   const appRoot = manifest ? path.dirname(manifest) : path.resolve(start);
   config.appRoot = appRoot;
-  config.aot.profilePath = path.resolve(appRoot, config.aot.profile);
-  // The generated AOT unit: build output, in the cache directory every app
-  // already ignores.
-  config.aot.unitDir = path.join(appRoot, 'node_modules', '.cache', 'react-native-quickjs', 'aot');
+  config.native = nativeOptions(config);
+  config.wasm.modulePaths = config.wasm.modules.map(m => path.resolve(appRoot, m));
+  config.aot.codePath = path.resolve(appRoot, config.aot.code);
+  // Tools built on first use: in the cache directory every app already ignores.
+  config.aot.cacheDir = path.join(appRoot, 'node_modules', '.cache', 'react-native-quickjs', 'aot');
 
   if (format === 'json') {
     process.stdout.write(`${JSON.stringify(config)}\n`);
@@ -372,8 +545,7 @@ function main() {
       `HERMES_COMPAT=${config.hermesCompat ?? ''}`,
       `DEFINES=${config.defines.join(';')}`,
       `AOT=${config.aot.mode}`,
-      `AOT_PROFILE=${config.aot.profilePath}`,
-      `AOT_UNIT_DIR=${config.aot.unitDir}`,
+      `NATIVE=${config.native}`,
     ];
     process.stdout.write(`${lines.join('\n')}\n`);
   } else if (format === 'aot-profile-banner') {
@@ -384,7 +556,7 @@ function main() {
       fail(
         `refusing an AOT profile build: ${refusal}. A profile build is not for ` +
           'shipping; set "aot.mode" to "compile" or "off", or set ' +
-          'RNQJS_AOT_ALLOW_PROFILE=1 if this build is meant to record a profile.',
+          'RNQJS_AOT_ALLOW_PROFILE=1 if this build is meant to train.',
       );
     }
   } else if (format === 'modules') {

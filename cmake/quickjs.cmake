@@ -36,6 +36,22 @@ if(NOT EXISTS "${QUICKJS_DIR}/quickjs.c")
     "Run: git submodule update --init --recursive")
 endif()
 
+# How the engine is built beyond its VM: compiled code, WebAssembly, switches of
+# the sources. An app's options as one line (`native` of scripts/app-config.js),
+# for a host build for example:
+#   -DQJS_REGVM=ON "-DRNQJS_ENGINE_OPTIONS=JIT=true|JIT_BASELINE=true"
+set(RNQJS_ENGINE_OPTIONS "" CACHE STRING "Engine options, KEY=VALUE separated by |")
+set(RNQJS_APP_ROOT "" CACHE PATH "The app, whose package.json has the options")
+include("${CMAKE_CURRENT_LIST_DIR}/quickjs-jit.cmake")
+rnqjs_engine_plan(OPTIONS "${RNQJS_ENGINE_OPTIONS}" APP_ROOT "${RNQJS_APP_ROOT}"
+  OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/rnqjs-aot")
+if((RNQJS_PLAN_COMPILER OR RNQJS_PLAN_AHEAD) AND NOT QJS_REGVM)
+  message(FATAL_ERROR "Compiled code and WebAssembly need QJS_REGVM=ON")
+endif()
+if(NOT RNQJS_PLAN_DEBUGGER)
+  set(QUICKJS_ENABLE_DEBUGGER OFF)
+endif()
+
 add_library(quickjs STATIC
   "${QUICKJS_DIR}/quickjs.c"
   "${QUICKJS_DIR}/libregexp.c"
@@ -47,15 +63,17 @@ target_include_directories(quickjs PUBLIC "${QUICKJS_DIR}")
 target_compile_definitions(quickjs PRIVATE _GNU_SOURCE)
 
 if(QJS_REGVM)
+  option(QJS_REGVM_MOBILE "Accept the register VM in an Android or iOS build" OFF)
   # Production packaging stays on the stack VM for now. Failing here is the
   # point: a register-VM Android or iOS artifact would be unusable if it were
   # shipped by accident, because its bytecode is not loadable by the shipping
   # engine and vice versa.
-  if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  if((ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS") AND NOT QJS_REGVM_MOBILE)
     message(FATAL_ERROR
       "QJS_REGVM=ON is not supported for Android or iOS yet.\n"
       "Production builds are stack-only for now; host builds may set "
-      "QJS_REGVM=ON freely.")
+      "QJS_REGVM=ON freely. To try it anyway set QJS_REGVM_MOBILE=ON "
+      "(for an app: the environment variable RNQJS_REGISTER_VM_MOBILE=1).")
   endif()
   # The register VM's executor is written for clang: it relies on
   # `__attribute__((always_inline))` being honoured across translation-unit
@@ -87,10 +105,7 @@ endif()
 
 # One 64-bit word per value (`QJS_NAN_BOXING64=1`) instead of a 16-byte struct.
 # It changes quickjs.h, so the definition is public. On by default in a 64-bit
-# register-VM build. An AOT unit works only in an engine with the values its
-# generator was built with: the profiling engine, the generator and the engine
-# that links the unit all take the same setting (a unit of the other one is
-# refused when it is bound).
+# register-VM build. Compiled code needs it.
 set(_qjs_nb64 OFF)
 if(QJS_REGVM AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   set(_qjs_nb64 ON)
@@ -98,162 +113,6 @@ endif()
 option(QJS_NAN_BOXING64 "Hold a JavaScript value in one 64-bit word" ${_qjs_nb64})
 if(QJS_NAN_BOXING64)
   target_compile_definitions(quickjs PUBLIC QJS_NAN_BOXING64=1)
-endif()
-
-# Ahead-of-time compilation of the register VM (`QJS_AOT=1`). The generator
-# (`tools/aot/qjsaot`) turns a profiled bundle into one C translation unit,
-# which is linked into the engine and bound lazily by bytecode digest.
-# QJS_AOT_UNIT names that generated unit; with no unit the engine still builds
-# (the table is a weak symbol) and simply runs everything through the
-# interpreter. The unit runs in the shipping executor (the threaded dispatch
-# plus the record call path), whose activation record the generated code is
-# entered against.
-option(QJS_AOT "Build the register VM with an AOT unit" OFF)
-set(QJS_AOT_UNIT "" CACHE FILEPATH "Generated AOT unit (aot_unit.c) to link into quickjs")
-if(QJS_AOT)
-  if(NOT QJS_REGVM)
-    message(FATAL_ERROR "QJS_AOT=ON requires QJS_REGVM=ON")
-  endif()
-  # The debugger option is declared further down this file, so at this point it
-  # may not exist yet and `if(QUICKJS_ENABLE_DEBUGGER)` is false even when it is
-  # on. Reading it from the cache (defaulting to its declared default of ON)
-  # makes the refusal fire on the configuration that actually breaks.
-  set(_qjs_dbg "${QUICKJS_ENABLE_DEBUGGER}")
-  if(NOT DEFINED _qjs_dbg OR _qjs_dbg STREQUAL "")
-    set(_qjs_dbg ON)
-  endif()
-  if(_qjs_dbg)
-    message(FATAL_ERROR "QJS_AOT=ON cannot be combined with QUICKJS_ENABLE_DEBUGGER=ON: the parser emits a debugger trap per statement when a debugger is attached, which changes the register bytecode and its digest, so a unit built with the debugger on binds against a different program than the one that runs. AOT is release-only. Configure with -DQUICKJS_ENABLE_DEBUGGER=OFF.")
-  endif()
-  target_compile_definitions(quickjs PUBLIC QJS_AOT=1)
-  if(APPLE AND NOT QJS_AOT_UNIT)
-    # With no unit the engine's weak references to the unit's symbols stay undefined, which Apple's linker accepts only when told to.
-    target_link_options(quickjs INTERFACE "LINKER:-undefined,dynamic_lookup")
-  endif()
-  if(QJS_AOT_UNIT)
-    if(NOT EXISTS "${QJS_AOT_UNIT}")
-      message(FATAL_ERROR "QJS_AOT_UNIT does not exist: ${QJS_AOT_UNIT}")
-    endif()
-    target_sources(quickjs PRIVATE "${QJS_AOT_UNIT}")
-    # No lifetime markers in the unit: with them, clang joins the exits of a
-    # region in shared blocks and keeps every value an exit reads alive through
-    # the region's loops (see tools/aot/ccsplit).
-    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
-      set_source_files_properties("${QJS_AOT_UNIT}" PROPERTIES
-        COMPILE_OPTIONS "-Xclang;-disable-lifetime-markers")
-    endif()
-    # The unit includes quickjs-aot-layout.h, which qjsaot writes next to it.
-    get_filename_component(QJS_AOT_UNIT_DIR "${QJS_AOT_UNIT}" DIRECTORY)
-    target_include_directories(quickjs PRIVATE "${QJS_AOT_UNIT_DIR}")
-
-    # The engine refers to the unit's `qjs_aot_table` WEAKLY, so that a build
-    # with no unit still links. A weak undefined reference does not pull its
-    # archive member out of a static library, and the unit is one member of
-    # libquickjs.a: the linker leaves it out, the weak reference stays null, and
-    # the binary silently runs the interpreter with the unit compiled but never
-    # bound. Nothing warns and the exit status is 0.
-    #
-    # Naming the symbol undefined on the link line forces the member in. It is
-    # set only when a unit is actually configured, because an unresolved `-u`
-    # is a hard link error -- which is the right way for the no-unit case to
-    # stay correct rather than to become a warning nobody reads.
-    # The flag differs per toolchain, and the Apple and MSVC forms are not
-    # optional: iOS and Android are product targets. `-u` takes the symbol name
-    # as the linker sees it, which carries a leading underscore on Mach-O.
-    if(MSVC)
-      set(_qjs_aot_force_unit "/INCLUDE:qjs_aot_table")
-    elseif(APPLE)
-      set(_qjs_aot_force_unit "-Wl,-u,_qjs_aot_table")
-    else()
-      set(_qjs_aot_force_unit "-Wl,-u,qjs_aot_table")
-    endif()
-    set_property(TARGET quickjs APPEND PROPERTY
-      INTERFACE_LINK_OPTIONS "${_qjs_aot_force_unit}")
-  endif()
-endif()
-
-# The AOT profiler (`QJS_AOT_PROFILE=1`). It records per-function op counts,
-# loop trip counts, per-register type sets, property-site shapes and call
-# targets, and dumps them at teardown to the file named by `QJS_AOT_PROFILE_OUT`.
-# The hooks live in the shipping executor (the threaded dispatch plus the record
-# call path) and are gated by that file being named, so with no
-# `QJS_AOT_PROFILE_OUT` the interpreter runs unchanged.
-option(QJS_AOT_PROFILE "Build the register VM with the AOT profiler" OFF)
-if(QJS_AOT_PROFILE)
-  if(NOT QJS_REGVM)
-    message(FATAL_ERROR "QJS_AOT_PROFILE=ON requires QJS_REGVM=ON")
-  endif()
-  target_compile_definitions(quickjs PUBLIC QJS_AOT_PROFILE=1)
-endif()
-
-# ThinLTO across the engine and the AOT unit (`QJS_AOT_LTO=ON`), off by default.
-#
-# The generated unit calls the engine's runtime stubs on every slow path, IC
-# miss and generic operation. Compiled as separate objects those calls are
-# opaque, so a stub is never inlined and never specialised for the call site
-# that reaches it. ThinLTO puts the engine and the unit in one module at link
-# time: `qjs_aot_step` and `qjs_aot_set_reg_p` disappear into their callers
-# entirely, and the unit's calls to engine helpers drop by about two thirds.
-# Measured on the four kit kernels, that is 6.1% fewer instructions and 5.3%
-# fewer cycles in geomean, with no kernel slower (see .local/specs/PGO-LTO.md).
-#
-# RECOMMENDED for release builds and CI. It needs clang and lld; GCC's LTO is
-# a different beast and is refused rather than silently ignored.
-#
-# The two flags this tree depends on for correct measurements are added to the
-# LINK command as well as the compile command. LTO defers code generation to
-# the link, so a flag given only at compile time never reaches the backend --
-# a link without -mbranches-within-32B-boundaries produces a binary that runs
-# 2.2% slower on the same instruction count, which is exactly the JCC erratum
-# this tree pins that flag to prevent.
-option(QJS_AOT_LTO "Build the engine and the AOT unit with ThinLTO" OFF)
-if(QJS_AOT_LTO)
-  # check_c_compiler_flag() is also used further down for the non-LTO case; the
-  # module has to be included before the first use, and this option comes first.
-  include(CheckCCompilerFlag)
-  if(NOT QJS_AOT)
-    message(FATAL_ERROR
-      "QJS_AOT_LTO=ON requires QJS_AOT=ON: ThinLTO is here to let the generated "
-      "unit and the engine see each other, which needs a unit to link.")
-  endif()
-  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR
-      "QJS_AOT_LTO=ON requires clang (found ${CMAKE_C_COMPILER_ID}).")
-  endif()
-  if(NOT CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
-    message(FATAL_ERROR
-      "QJS_AOT_LTO=ON requires clang 13 or newer (found "
-      "${CMAKE_C_COMPILER_VERSION}).")
-  endif()
-
-  # The engine and the unit are both bitcode until the link.
-  set_target_properties(quickjs PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
-  target_compile_options(quickjs PRIVATE -flto=thin)
-
-  # An archive of bitcode needs the plugin at link time and, for a static
-  # library, "thin" archives so the linker can see the members.
-  set_property(TARGET quickjs APPEND PROPERTY
-    INTERFACE_LINK_OPTIONS -flto=thin -fuse-ld=lld)
-
-  # The measurement flags, repeated where LTO's code generation actually runs.
-  # -ffp-contract=off is not decoration: it is what keeps floating-point
-  # results identical between the LTO and non-LTO builds.
-  set_property(TARGET quickjs APPEND PROPERTY
-    INTERFACE_LINK_OPTIONS -ffp-contract=off)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$"
-     AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
-    check_c_compiler_flag(-mbranches-within-32B-boundaries QJS_HAVE_JCC_ALIGN)
-    if(QJS_HAVE_JCC_ALIGN)
-      set_property(TARGET quickjs APPEND PROPERTY
-        INTERFACE_LINK_OPTIONS -mbranches-within-32B-boundaries)
-    else()
-      message(FATAL_ERROR
-        "QJS_AOT_LTO=ON needs -mbranches-within-32B-boundaries on x86: without "
-        "it on the link command the JCC erratum costs up to 2% cycles at an "
-        "identical instruction count, and the measurements this option exists "
-        "to serve are meaningless.")
-    endif()
-  endif()
 endif()
 
 # Lazy JSON parsing was removed (engine patch 0600): JSON.parse is always
@@ -282,6 +141,9 @@ if(QUICKJS_ENABLE_DEBUGGER)
 else()
   target_compile_definitions(quickjs PUBLIC JS_ENABLE_DEBUGGER=0)
 endif()
+
+# "aot", "jit", "wasm" and "engine" of the app's options.
+rnqjs_engine_apply(quickjs)
 
 # The GC stress mode (engine/patches/0619), for test configures only: forced
 # young collections at allocations, between jobs and at interrupt polls, with an

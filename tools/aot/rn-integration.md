@@ -1,142 +1,158 @@
-# AOT unit: React Native integration
+# Compiled code in React Native apps
 
-The register-VM AOT unit is plain, ahead-of-time C. There is no runtime code
-generation: the engine never `mmap`s executable memory and
-`quickjs-aot-rt.h` includes only `quickjs.h`. That makes the unit
-App-Store-safe and usable on iOS, where JIT is not allowed.
+The engine has one compiler. It runs inside the app and learns from the live
+program. What it makes is used in two ways, which work alone or together:
 
-## 1. Profile in a dev build
+- `"aot"`: an app is trained once, its code is saved and linked into the release
+  build. Nothing is compiled on the user's device, so this works on iOS too.
+- `"jit"`: the release build has the compiler and compiles hot functions while
+  the app runs (Android and desktop). With `"aot"` as well, the app starts with
+  the saved code, and the compiler adds what that does not cover.
 
-Build the engine with the profiler on and run the app (or a representative
-benchmark) on device or simulator:
+WebAssembly (`"wasm"`) uses the compiler's back end for modules, when they are
+loaded or while the app is built.
 
-```
-clang ... -DQJS_REGVM=1 -DQJS_AOT_PROFILE=1 -no-pie ...
-QJS_AOT_PROFILE_OUT=app.qjsprof  ./MyApp
-```
+## Ahead of time
 
-`QJS_AOT_PROFILE` is a compile-time flag, not a runtime switch: a build without
-it contains no profiling code, and a build with it and no `QJS_AOT_PROFILE_OUT`
-skips every hook at run time. Add it to the dev build that records the profile
-and drop it for shipping; the shipping `.text` is byte-identical with the flag
-off.
-
-`QJS_AOT_PROFILE_OUT` makes the profiler dump every function's 128-bit
-bytecode digest, dynamic op count, loop trip counts, per-register and
-per-instruction type sets with numeric ranges, PIC shapes, call sites, coverage,
-branch bias and sampled self time at teardown. Merge several runs with
-`tools/aot/profmerge.py`; a merged profile is a superset of what the selector
-needs.
-
-Two conditions keep a profile's digests identical to what ships:
-
-- **the shipped bytecode.** The app loads its release bundle as qjsc bytecode
-  (`qjsc bundle.js bundle.bc` from Metro `--dev false`, minified, `__DEV__`
-  false), and the profiled run and the generator read that same `bundle.bc`.
-  A development bundle is different code and its digests match nothing; so is
-  source the app compiles on the device (eval, `new Function`, a bundle loaded
-  as text), which the runtime compiles with the fast mode and no unit binds.
-- **no debugger attached while the code loads.** The parser emits a trap per
-  statement only when a debugger is attached at parse time, and those traps
-  change the register bytecode. The profiler marks such a function `dbg=1` on
-  its `F` line, so it is visible rather than silent.
-
-Either engine build works: the facts are counts, types, shapes and targets, not
-timings. A release build is preferred for a long session, because the app runs
-at full speed and the developer exercises more of it.
-
-The generator reports the **bound fraction** at build time -- of the profile's
-function records, how many the built bundle still has by digest. A low number
-means the profile is stale or foreign (a changed bundle, another engine, another
-build configuration), which would otherwise be silent.
-
-Commit `app.qjsprof` next to the bundle. It is data, not code, and it is only
-a hint: the unit is correct for any input, and a function the profile never
-saw simply runs in the interpreter.
-
-## 2. Generate and build the unit
-
-Add a build step (this is what `cmake/quickjs.cmake` does when
-`-DQJS_AOT_UNIT=<path>` is set):
-
-```
-qjsaot --out aot_unit.c --profile app.qjsprof --budget 1000000 bundle.bc
-clang -c aot_unit.c -o aot_unit.o        # host or target triple
+```json
+"react-native-quickjs": {
+  "vm": "register",
+  "aot": { "mode": "compile" }
+}
 ```
 
-`bundle.bc` is the qjsc output the app ships (`qjsaot --from-source
-bundle.js` compiles a source bundle itself instead, optimised as qjsc does). Link
-`aot_unit.o` into the same binary as the engine. The unit exports
-only `qjs_aot_table`, `qjs_aot_count` and `qjs_aot_abi`; the engine binds each
-function by digest when its bytecode is loaded. `QJS_AOT_ABI` must match the
-engine, or the whole unit is ignored at init.
+| Option | Meaning | Default |
+|---|---|---|
+| `aot.mode` | `"off"`, `"profile"` (train), `"compile"` (link the saved code) | `"off"` |
+| `aot.code` | Where the code is saved, relative to the app | `"aot/jit"` |
+| `aot.abis` | The Android ABIs that get code. A build for one of them without code stops; other ABIs run in the interpreter | `["arm64-v8a", "x86_64"]` |
 
-CMake:
+Apps that still set `profile`, `include`, `exclude`, `minCalls`,
+`minLoopIterations` or `budget`, which steered the C generator of earlier
+versions, keep building, and the build says that they can go.
+
+The compiler learns from the live program: which functions a call reaches, what
+shapes objects have, what a captured variable holds. So the code is made in the
+app, on the kind of processor it is for, and the build machine only links it.
+
+### Making the code
+
+1. **Train.** Set `"aot.mode"` to `"profile"`, build and run a release build, use
+   the app, and run `npx react-native-quickjs aot pull` while it runs. The app
+   compiles what proved hot, which holds its JavaScript thread for up to a few
+   seconds, and goes on. The code is in `aot/jit/<target>` and can be used.
+2. **Try** (optional, better code). Close the app, start it, use it as before,
+   and pull again. This start ran the way a shipped app does, with the code of
+   step 1 and without the compiler. It wrote down which assumptions of the code
+   failed and what ran often without code.
+3. **Train again.** Close, start, use, pull. The compiler now knows what the
+   trial found.
+
+`aot pull` always does the next of these, and says what comes after it.
+`--fresh` forgets what trials found. `aot status` lists the saved code and
+whether this engine takes it. `--android` pulls from a device through adb,
+`--ios` from the simulator.
+
+Commit the directory. `app.code` is machine code: whoever can change the file can
+put code into the app, so treat it like a source file, not like a cache.
+
+A profile build must not ship. It holds the compiler, and a trial loads machine
+code from a file.
+
+### What a release build does with it
+
+The native build turns the code into one assembler file (the engine's
+`jit/unit.mjs`), assembles it and links it (`cmake/quickjs-jit.cmake`). Code is
+in the text section, signed and loaded like all other code. The engine is built
+with `QJS_JIT_AHEAD`, unless `"jit"` or compiled `"wasm"` ask for the compiler: it
+uses the unit and never makes executable memory.
+
+A build stops, and says what to do, when
+
+- there is no code for the platform or ABI being built;
+- the code was made with another version of the engine or other `"engine.defines"`,
+  or with `"wasm"` switched the other way. The number compared is a hash of the
+  engine's sources and definitions (`QJS_JIT_BUILD_ID`), so **every engine change
+  needs a new training**;
+- the files are for another processor, incomplete, or not from one training;
+- none of the code belongs to the bundle;
+- the C compiler has no `preserve_none` calls (clang before 19; on Android, NDK
+  before r28).
+
+The bundle step also compares the code with the bundle and reports it, in a line
+like this:
 
 ```
-cmake -DQJS_REGVM=ON -DQJS_AOT=ON -DQJS_AOT_UNIT=$PWD/aot_unit.c ...
+AOT linux-x64: 181 compiled parts, 53 regular expressions, 848 KB; 170 of 180 functions (93% of the code) belong to this bundle, 4 to scripts outside of it
 ```
 
-### ThinLTO: recommended for release builds and CI
+A function whose bytecode changed since the training loses its code and is
+interpreted; the others keep theirs. That is what the engine checks at run time,
+and `tools/aot/codefit` makes the same comparison with the engine's own
+functions. It needs clang on the build machine and is left out without. What it
+cannot tell is whether an assumption of the code still holds, for example that a
+method is the one it was. The engine checks those when the app runs, and drops
+code whose assumptions fail.
 
-Add `-DQJS_AOT_LTO=ON` to put the engine and the unit in one module at link
-time:
+If the engine refuses the unit at run time, the app works in the interpreter and
+a line on the error output (Android: logcat, tag `ReactNativeQuickJS`) says so.
+`QJS_JIT_STATS=1` prints how many compiled parts were put in place.
 
-```
-cmake -DQJS_REGVM=ON -DQJS_AOT=ON -DQJS_AOT_LTO=ON \
-      -DQJS_AOT_UNIT=$PWD/aot_unit.c ...
-```
+### Android and iOS
 
-The unit calls an engine runtime stub on every slow path, inline-cache miss and
-generic operation. Compiled as separate objects those calls are opaque, so no
-stub is ever inlined or specialised for the site that reaches it. With ThinLTO
-the engine's stubs inline into generated code: `qjs_aot_step` and
-`qjs_aot_set_reg_p` disappear entirely, and the unit's calls into the engine
-drop by about two thirds. Measured on four benchmark kernels that is 6.1% fewer
-instructions and 5.3% fewer cycles in geomean, with no kernel slower.
+The register VM is refused in Android and iOS builds by default, whatever
+compiles for it. `RNQJS_REGISTER_VM_MOBILE=1` in the environment of the Gradle or
+`pod install` run lifts that, and is needed for everything in this section.
 
-It needs clang and lld; the option refuses any other compiler rather than
-silently ignoring LTO. Compile time is roughly unchanged -- the unit lowers to
-bitcode faster and the link does the rest -- and the peak memory of a single
-compile drops, which matters when several units build in parallel.
+**Android.** Each ABI needs its own training: `arm64-v8a` on a device, `x86_64`
+in an emulator on an x86-64 machine. The app keeps its sessions in
+`/sdcard/Android/data/<app>/files/react-native-quickjs/aot`, which adb can reach
+although a release build is not debuggable. `armeabi-v7a` and `x86` have no
+compiler and are interpreted.
 
-Two flags are added to the **link** command by the option, not just the compile
-command:
+**iOS.** An app on a device cannot make executable memory, so it cannot train
+there. The simulator of a Mac with Apple silicon can: its processes run on the
+Mac, on the same kind of processor, with the same data layout, and load the same
+bundle as a device. So a profile build runs in the simulator, `aot pull --ios`
+saves its code as `ios-arm64`, and the release build for the device links that. A
+profile build for a device stops with a message. What the simulator does not
+show is the app's use of hardware it lacks; flows that need it stay interpreted.
+The engine compares its data layout with the code's at every start, so code that
+does not fit a device after all is refused there, not run.
 
-- `-mbranches-within-32B-boundaries`, the JCC erratum workaround. LTO generates
-  code at link time, so a flag given only at compile time never reaches the
-  backend. A link without it executes 4.4% *fewer* instructions and runs 2.2%
-  *slower*.
-- `-ffp-contract=off`, so floating-point results are identical to the
-  non-LTO build.
+The unit is a source file of the app target, made by a script phase
+(`react_native_quickjs_add_aot_unit`). With `use_frameworks!` in its dynamic form
+the engine is a library of its own and does not see it; use static frameworks.
 
-The measurement harness audits a built binary for the first of these and fails
-rather than report a number taken from a link that lost it.
+### Tests
 
-## 3. Selection and budget
+- `node --test scripts/aot/__tests__/*.test.js`: options, refusals, `aot pull`.
+- `node tests/aot-jit/run.mjs <work-dir>`: the whole way on this machine, with
+  the engine: train, try, train again, link, run; also a changed bundle and a
+  unit the engine refuses.
+- `node tests/aot-jit/options.mjs <work-dir>`: builds the app with each kind of
+  `"jit"`, `"wasm"` and `"engine"` options and checks results and what was compiled.
 
-`qjsaot --profile` ranks functions by profiled ops, takes the prefix covering
-`--hot-cover` (default 0.95) of the ops, drops startup-only entries below
-`--min-ops` (default 1000), closes over compiled callees, and drops the lowest
-ops/byte until the emitted body fits `--budget` bytes. `--all` disables
-selection. The generator prints the selected count, op coverage and emitted
-bytes so the build can log them.
+## WebAssembly
 
-## 4. Shipping safety
+`"wasm": true` adds the `WebAssembly` object. How a module runs depends on the
+build:
 
-- The unit is keyed by the function's 128-bit register-VM bytecode digest. A
-  bundle change gives the function a new digest, it finds no table entry, and
-  it runs in the interpreter — no stale code can run. `tools/aot/stale-test.sh`
-  exercises this.
-- A different bundle with the same engine is fine. An engine ABI change
-  disables the whole unit at init.
-- At teardown, `QJS_AOT_STATS=1` prints `unit=1 table=N bound=B enter=E`: a
-  low `bound/table` ratio in the field means the committed profile or bundle
-  drifted from the shipped unit.
+| Build | Modules |
+|---|---|
+| Release on Android and desktop | compiled when they are loaded |
+| `"wasm": {"compile": false}`, debug builds, iOS | interpreted |
+| any, for the files in `"wasm.modules"` | compiled while the app is built, with clang on the build machine |
+
+The app loads its `.wasm` files as it always does; the engine finds the code of a
+module by its contents. Accesses outside a memory are found by the processor
+(`"guardPages"`), which takes a handler for SIGSEGV and SIGBUS. It passes on every
+fault that is not its own; `docs/docs/developer-guide/wasm-signals.md` in the
+engine says what an app with a crash reporter should know. With
+`"guardPages": false` the code compares instead and installs no handler.
 
 ## Known limitations
 
-- **Recursion depth through try/catch/finally.** A function that contains a `try` block and runs as the generic (uncompiled) body inside a unit recurses to about a third of the interpreter's depth (measured at the same 1 MB stack limit: interpreter 1754 levels, unit 622, about 1685 bytes per level against 598). Each level of such a body costs a `JS_CallInternal` C frame with its `alloca`'d register frame, which the interpreter avoids for JS-to-JS calls by pushing the frame inside its own dispatch loop. Plain recursion is not affected (88% of the interpreter's depth). Exceeding the limit throws a clean `RangeError`, never a crash (kit case `f27-deep-recursion`). The remedy (building the callee frame in the engine's frame arena instead of with `alloca`) is recorded in the regression list and is not done yet.
-- **Stack traces of inlined frames.** `error.stack` captured inside compiled code lists only the frames the unit materialises; a callee the unit inlined has no frame of its own, so its line is missing (kit kernel `inl9`: the `inner`/`outer` lines are absent from the compiled output, present in the interpreter's). Results and exceptions are unaffected; only the text of `stack` differs.
+- No compiler for 32-bit processors and Windows: those builds run in the
+  interpreter and have no `WebAssembly`.
 - **Bytecode for execution is a trusted artifact.** The loader validates the container (checksum, lengths, atoms, entry counts, the types and indices it stores: module body, closure constants, module indices) but not the semantics of the instruction stream (variable and argument indices, stack depth, jump targets), as in upstream QuickJS. Load only bytecode produced by your own build of `qjsc`/`JS_WriteObject`; a checksum-valid but hand-mutated container can still fault at run time. The register format validates operand ranges at load; the stack format does not.
-- **Compiling very large units.** A unit generated with `--all` for a large program (box2d: 69 MB of C; test262: 106 MB) needs more than 8 GB of compiler memory (about 10 GB even at `-O0`) and tens of minutes. Use the profile-guided build (`AOT_PROFILE`) for such programs; the full-coverage form needs a machine with more than 12 GB free.

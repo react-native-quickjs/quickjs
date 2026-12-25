@@ -23,6 +23,9 @@ set(RNQJS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 include("${REACT_NATIVE_DIR}/ReactAndroid/cmake-utils/folly-flags.cmake")
 add_compile_options(${folly_FLAGS})
 
+# Compiled code and WebAssembly ("aot", "jit", "wasm" and "engine" in the app's
+# options) come from build.gradle as RNQJS_ENGINE_OPTIONS and RNQJS_APP_ROOT; see
+# cmake/quickjs-jit.cmake. An ABI without a compiler runs in the interpreter.
 include("${RNQJS_ROOT}/cmake/quickjs.cmake")
 
 # Before any module subdirectory is configured: each module's CMakeLists probes
@@ -94,6 +97,9 @@ endif()
 
 add_library(quickjsinstancejni SHARED ${RNQJS_QUICKJSINSTANCE_SOURCES})
 
+target_sources(quickjsinstancejni PRIVATE ${RNQJS_PLAN_HOST_SOURCES})
+target_compile_definitions(quickjsinstancejni PRIVATE ${RNQJS_PLAN_HOST_DEFINES})
+
 if(RNQJS_BYTECODE_LAZY)
   target_compile_definitions(quickjsinstancejni PRIVATE RNQJS_BYTECODE_LAZY=1)
 else()
@@ -152,13 +158,19 @@ endif()
 # The two sources are compiled here rather than through modules/cdp's own
 # CMakeLists because that file also declares a host test target. Two files is
 # less machinery than teaching it to be cross-compiled.
-if(CMAKE_BUILD_TYPE MATCHES Debug)
+if(CMAKE_BUILD_TYPE MATCHES Debug AND QUICKJS_ENABLE_DEBUGGER)
   set(RNQJS_CDP_DEFAULT ON)
 else()
   set(RNQJS_CDP_DEFAULT OFF)
 endif()
 option(RNQJS_ENABLE_CDP "Compile in the Chrome DevTools Protocol backend"
        ${RNQJS_CDP_DEFAULT})
+
+if(RNQJS_ENABLE_CDP AND NOT QUICKJS_ENABLE_DEBUGGER)
+  message(FATAL_ERROR
+    "react-native-quickjs: the debugger cannot be combined with \"aot\", \"jit\" or "
+    "compiled \"wasm\": that engine has no debugger interface.")
+endif()
 
 if(RNQJS_ENABLE_CDP)
   set(CDP_DIR "${RNQJS_ROOT}/modules/cdp")

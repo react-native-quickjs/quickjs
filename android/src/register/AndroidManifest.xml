@@ -1,0 +1,5 @@
+<!-- The manifest of register VM builds (see build.gradle). A value of that VM is one 64-bit word that keeps 48 bits of a heap address, so the
+     system must not put tags into the top byte of an address, as it does from Android 11 on. The engine refuses to start otherwise. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:allowNativeHeapPointerTagging="false" />
+</manifest>

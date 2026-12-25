@@ -32,6 +32,11 @@ apply plugin: "kotlin-android"
 android {
   namespace "com.reactnativequickjs.quickjs"
 
+  // The register VM needs heap addresses without tags: its manifest says so for the app.
+  if (quickjsAppConfig().vm == 'register') {
+    sourceSets.main.manifest.srcFile "src/register/AndroidManifest.xml"
+  }
+
   ndkVersion getExtOrDefault("ndkVersion")
   compileSdkVersion getExtOrDefault("compileSdkVersion")
 
@@ -59,7 +64,14 @@ android {
         def appConfig = quickjsAppConfig()
         if (appConfig.vm == 'register') {
           arguments "-DQJS_REGVM=ON"
+          // Android builds refuse the register VM unless they are asked to try
+          // it (cmake/quickjs.cmake).
+          if (System.getenv('RNQJS_REGISTER_VM_MOBILE') == '1') {
+            arguments "-DQJS_REGVM_MOBILE=ON"
+          }
         }
+        arguments "-DRNQJS_ENGINE_OPTIONS=${appConfig.native}",
+                  "-DRNQJS_APP_ROOT=${appConfig.appRoot}"
         if (!appConfig.defines.isEmpty()) {
           arguments "-DRNQJS_APP_DEFINES=${appConfig.defines.join(';')}"
         }
@@ -271,7 +283,8 @@ gradle.projectsEvaluated {
           include "**/${variantDir}/index.android.bundle"
         }.each { bundle ->
           process.exec {
-            commandLine(*node, compiler.absolutePath, bundle.absolutePath)
+            commandLine(*node, compiler.absolutePath, bundle.absolutePath,
+                '--abis', reactNativeArchitectures().join(','))
             workingDir app.rootDir
           }
         }

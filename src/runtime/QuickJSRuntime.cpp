@@ -367,6 +367,15 @@ QuickJSRuntime::QuickJSRuntime(QuickJSRuntimeConfig config)
   if (runtime_ == nullptr) {
     throw jsi::JSINativeException("QuickJSRuntime: JS_NewRuntime failed");
   }
+#if defined(RNQJS_JIT) && !(defined(RNQJS_AOT_CODE) && RNQJS_AOT_CODE)
+  // The engine has its compiler. With "jit" it compiles JavaScript, also what
+  // the code linked into the app does not cover. Without, the compiler is there
+  // for WebAssembly, and JavaScript runs with the linked code alone.
+  JS_SetJITMode(runtime_, RNQJS_JIT ? JS_JIT_FULL : JS_JIT_AHEAD);
+#endif
+  if (config_.onEngineCreated) {
+    config_.onEngineCreated(runtime_);
+  }
 
   if (config_.memoryLimit > 0) {
     JS_SetMemoryLimit(runtime_, config_.memoryLimit);

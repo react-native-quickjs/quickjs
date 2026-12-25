@@ -8,7 +8,10 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
+
+struct JSRuntime;
 
 namespace qjs {
 
@@ -98,6 +101,10 @@ struct QuickJSRuntimeConfig {
   /// collection still waits for a safepoint. Sits below deferredGCLimit. 0
   /// derives it from the slack.
   size_t gcPressureBytes{0};
+
+  /// Called with the engine's new runtime before it has a context, for what
+  /// the engine has to be told before it sees any program.
+  std::function<void(JSRuntime *)> onEngineCreated;
 };
 
 }  // namespace qjs

@@ -11,11 +11,42 @@ consumer_roots = [Pathname.new(Pod::Config.instance.installation_root.to_s)]
 app_config_json = `node "#{File.join(__dir__, "scripts", "app-config.js")}" "#{consumer_roots[0]}"`
 raise "[ReactNativeQuickJS] invalid \"react-native-quickjs\" options in package.json" unless $?.success?
 app_config = JSON.parse(app_config_json)
-if app_config["vm"] == "register"
+register_vm = app_config["vm"] == "register"
+if register_vm && ENV["RNQJS_REGISTER_VM_MOBILE"] != "1"
   # The same refusal cmake/quickjs.cmake makes for Android: production mobile
   # builds are stack-VM only for now.
-  raise "[ReactNativeQuickJS] \"vm\": \"register\" is not supported on iOS yet"
+  raise "[ReactNativeQuickJS] \"vm\": \"register\" is not supported on iOS yet " \
+        "(RNQJS_REGISTER_VM_MOBILE=1 tries it anyway)"
 end
+
+# Compiled code and WebAssembly. An iOS app cannot map executable memory, so the
+# engine's compiler ("jit") is not for iOS, and WebAssembly modules are
+# interpreted unless they were compiled with the app ("wasm.modules"). Ahead of
+# time, the compiler runs in the simulator of an arm64 Mac ("aot.mode":
+# "profile"), and the code it leaves behind is linked into the app ("compile",
+# react_native_quickjs_add_aot_unit), in every configuration but Debug.
+aot = app_config["aot"]
+aot_jit = register_vm && aot["mode"] != "off"
+aot_profile = aot_jit && aot["mode"] == "profile"
+wasm = app_config["wasm"]["enabled"]
+engine_options = app_config["engine"]
+Pod::UI.puts "[ReactNativeQuickJS] \"jit\" has no effect on iOS" if app_config["jit"]["enabled"]
+code_defines = []
+if aot_jit || wasm
+  engine_id = `node "#{File.join(__dir__, "scripts", "aot", "jit.js")}" engine-id --project "#{consumer_roots[0]}"`.strip
+  raise "[ReactNativeQuickJS] this engine has no compiled code or WebAssembly" unless $?.success?
+  code_defines = ["QJS_AOT=1", "QJS_JIT=1", "QJS_JIT_BUILD_ID=\\\"#{engine_id}\\\"", "QJS_WASM_BUILD_ID=\\\"#{engine_id}\\\""]
+  if wasm
+    simd = app_config["wasm"]["simd"] ? 1 : 0
+    code_defines += ["QJS_WASM=1", "QJS_WASM_SIMD=#{simd}", "QJS_WASM_GUARD=0"]
+  end
+end
+release_defines = code_defines.dup
+release_defines << "QJS_JIT_AHEAD=1" if (aot_jit || wasm) && !aot_profile
+release_defines << (aot_profile ? "RNQJS_AOT_CODE=1" : "RNQJS_AOT_UNIT=1") if aot_jit
+debug_defines = wasm ? code_defines + ["QJS_JIT_AHEAD=1"] : []
+debugger_off = app_config["debugger"] == false
+vm_defines = register_vm ? ["QJS_REGVM=1", "QJS_NAN_BOXING64=1"] : []
 
 # The engine compiled here is engine/quickjs-ng: the submodule, our fork of quickjs-ng (branch develop, see engine/README.md). The npm
 # package ships the files of it the build needs (package.json "files").
@@ -42,7 +73,7 @@ Pod::Spec.new do |s|
 
   # Only the engine's library sources are named: the submodule also holds programs with a main() (qjs.c, qjsc.c, run-test262.c, the
   # tests), which must not be compiled into the pod. The header globs are harmless: a header is compiled only where it is included.
-  s.source_files = [
+  sources = [
     "apple/*.{h,mm}",
     "src/**/*.{h,cpp}",
     # The Chrome DevTools Protocol backend. quickjs-cdp.c needs only
@@ -59,6 +90,17 @@ Pod::Spec.new do |s|
     "engine/quickjs-ng/libunicode.c",
     "engine/quickjs-ng/dtoa.c",
   ]
+  if aot_jit || wasm
+    # What it takes to run compiled code; the rest is the compiler, which only
+    # the build that trains has.
+    sources += ["engine/quickjs-ng/jit/*.h"]
+    sources += (aot_profile ? %w[*] : %w[mem ins regexp]).map { |part| "engine/quickjs-ng/quickjs-jit-#{part}.c" }
+  end
+  if wasm
+    parts = %w[parse build code] + (aot_profile ? %w[opt] : [])
+    sources += parts.map { |part| "engine/quickjs-ng/quickjs-wasm-#{part}.c" }
+  end
+  s.source_files = sources
 
   # Consumers only ever need the C factory entry point.
   s.public_header_files = "apple/RCTQuickJSInstanceFactory.h"
@@ -80,11 +122,17 @@ Pod::Spec.new do |s|
   #
   # Plain React Native never loads JSI dynamically and does not need this; there
   # it retains two symbols nothing asks for.
-  s.user_target_xcconfig = {
-    "OTHER_LDFLAGS" => "$(inherited) " \
-      "-Wl,-u,__ZN8facebook3jsi13MutableBufferD2Ev " \
-      "-Wl,-u,__ZTIN8facebook3jsi13MutableBufferE"
-  }
+  linker_flags = "$(inherited) " \
+    "-Wl,-u,__ZN8facebook3jsi13MutableBufferD2Ev " \
+    "-Wl,-u,__ZTIN8facebook3jsi13MutableBufferE"
+  if aot_jit || wasm
+    # The engine refers weakly to what a compiled unit defines; the linker wants
+    # to be told that a name may stay undefined.
+    units = File.read(File.join(quickjs_dir, "quickjs.c"))
+      .scan(/\b(qjs_aot_\w+)(?:\[\]|\([^;{]*\))?\s*__attribute__\(\(weak\)\)/).flatten.uniq
+    linker_flags += (units + ["qjs_jit_unit", "qjs_wasm_unit"]).map { |name| " -Wl,-U,_#{name}" }.join
+  end
+  s.user_target_xcconfig = { "OTHER_LDFLAGS" => linker_flags }
 
   s.pod_target_xcconfig = {
     "DEFINES_MODULE" => "YES",
@@ -118,13 +166,25 @@ Pod::Spec.new do |s|
     #
     # RNQJS_ENABLE_CDP is absent on purpose: undefined means no DevTools
     # backend, and react_native_quickjs_post_install defines it for debug only.
+    #
+    # An AOT build has no debugger interface: code compiled ahead of time
+    # belongs to an engine built without it.
     "GCC_PREPROCESSOR_DEFINITIONS" =>
-      (["$(inherited) _GNU_SOURCE=1 JS_ENABLE_DEBUGGER=1"] + app_config["defines"]).join(" "),
+      (["$(inherited) _GNU_SOURCE=1 JS_ENABLE_DEBUGGER=#{aot_jit || debugger_off ? 0 : 1}"] +
+        vm_defines + release_defines + engine_options["defines"] + app_config["defines"]).join(" "),
     "USE_HEADERMAP" => "YES",
-  }
+  }.merge(
+    aot_jit ? {
+      "GCC_PREPROCESSOR_DEFINITIONS[config=Debug]" =>
+        (["$(inherited) _GNU_SOURCE=1 JS_ENABLE_DEBUGGER=#{debugger_off ? 0 : 1}"] +
+          vm_defines + debug_defines + engine_options["defines"] + app_config["defines"]).join(" "),
+    } : {}
+  )
 
   # quickjs builds warning-clean upstream, but not under React Native's flags.
-  s.compiler_flags = "-Wno-unused-parameter -Wno-unused-variable -Wno-sign-compare -Wno-implicit-fallthrough"
+  # "engine.cflags" reach the rest of the pod as well: CocoaPods has one set of flags.
+  s.compiler_flags = (%w[-Wno-unused-parameter -Wno-unused-variable -Wno-sign-compare -Wno-implicit-fallthrough] +
+    engine_options["cflags"]).join(" ")
 
   # The Hermes compatibility shim, opt-in.
   #

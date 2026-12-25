@@ -67,17 +67,10 @@ string(REGEX MATCH "DEBUGGER=([a-z]+)" _ "${_rnqjs_app_config}")
 set(RNQJS_APP_DEBUGGER "${CMAKE_MATCH_1}")
 string(REGEX MATCH "\nAOT=([a-z]+)" _ "${_rnqjs_app_config}")
 set(RNQJS_APP_AOT "${CMAKE_MATCH_1}")
-string(REGEX MATCH "AOT_UNIT_DIR=([^\n]*)" _ "${_rnqjs_app_config}")
-set(RNQJS_AOT_UNIT_DIR "${CMAKE_MATCH_1}")
+string(REGEX MATCH "NATIVE=([^\n]*)" _ "${_rnqjs_app_config}")
+set(RNQJS_ENGINE_OPTIONS "${CMAKE_MATCH_1}")
 
-# Ahead-of-time compilation ("aot" in the app's options), release builds only:
-# "profile" builds the engine with its profiler, "compile" links the unit the
-# bundle step generated (desktop/bundle.js) into the engine.
-if(NOT RNQJS_APP_AOT STREQUAL "off" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-  message(STATUS "react-native-quickjs: \"aot.mode\" is \"${RNQJS_APP_AOT}\"; debug builds run without AOT")
-  set(RNQJS_APP_AOT "off")
-endif()
-if(RNQJS_APP_AOT STREQUAL "profile")
+if(RNQJS_APP_AOT STREQUAL "profile" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   execute_process(
     COMMAND "${RNQJS_NODE}" "${RNQJS_ROOT}/scripts/app-config.js"
             "${_rnqjs_app_root}" --format aot-profile-banner
@@ -89,27 +82,19 @@ if(RNQJS_APP_AOT STREQUAL "profile")
   # Indented lines are printed as they are; CMake rewraps the others.
   string(REPLACE "\n" "\n  " _rnqjs_aot_banner "  ${_rnqjs_aot_banner}")
   message(WARNING "\n${_rnqjs_aot_banner}")
-elseif(RNQJS_APP_AOT STREQUAL "compile")
-  set(RNQJS_AOT_UNIT "${RNQJS_AOT_UNIT_DIR}/aot_unit.c")
-  if(NOT EXISTS "${RNQJS_AOT_UNIT}")
-    message(FATAL_ERROR
-      "react-native-quickjs: \"aot.mode\" is \"compile\" but no AOT unit was generated "
-      "(${RNQJS_AOT_UNIT}). The release bundle step generates it: build with "
-      "`run-desktop --release`.")
-  endif()
-  if(RNQJS_APP_DEBUGGER STREQUAL "true")
-    message(FATAL_ERROR
-      "react-native-quickjs: \"aot.mode\": \"compile\" cannot be combined with "
-      "\"debugger\": true; AOT builds have no debugger interface.")
-  endif()
-  # The unit may change without the options changing (a new bundle or profile).
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RNQJS_AOT_UNIT}")
 endif()
-# The generator builds the engine layout with the debugger interface off; an
-# AOT engine is built the same way or refuses the unit.
-if(RNQJS_APP_AOT STREQUAL "compile")
-  set(RNQJS_DEBUGGER_INTERFACE 0)
-else()
+
+# Compiled code, WebAssembly and the engine's switches ("aot", "jit", "wasm" and
+# "engine"). The register VM's engine may be compiled with a clang that is not
+# this build's compiler; the plan looks at that one.
+if(RNQJS_APP_VM STREQUAL "register" AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT WIN32)
+  find_program(RNQJS_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17)
+endif()
+include("${RNQJS_ROOT}/cmake/quickjs-jit.cmake")
+rnqjs_engine_plan(OPTIONS "${RNQJS_ENGINE_OPTIONS}" APP_ROOT "${_rnqjs_app_root}"
+  OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/rnqjs-aot")
+set(RNQJS_DEBUGGER_INTERFACE 0)
+if(RNQJS_PLAN_DEBUGGER)
   set(RNQJS_DEBUGGER_INTERFACE 1)
 endif()
 
@@ -133,7 +118,6 @@ if(RNQJS_APP_VM STREQUAL "register")
       message(FATAL_ERROR
         "\"vm\": \"register\" needs clang (found ${CMAKE_C_COMPILER_ID})")
     endif()
-    find_program(RNQJS_CLANG NAMES clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17)
     if(NOT RNQJS_CLANG)
       message(FATAL_ERROR
         "\"vm\": \"register\" needs clang, and none was found (the build's C "
@@ -146,8 +130,7 @@ if(RNQJS_APP_VM STREQUAL "register")
   endif()
   target_compile_definitions(rnqjs_engine PUBLIC QJS_REGVM=1)
   # One 64-bit word per value. It changes quickjs.h, so everything that
-  # includes it takes the definition, and the AOT generator is built with it
-  # too (scripts/aot/build.js).
+  # includes it takes the definition.
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_compile_definitions(rnqjs_engine PUBLIC QJS_NAN_BOXING64=1)
   endif()
@@ -155,24 +138,7 @@ endif()
 # The debugger interface is compiled in as on Android and iOS; it costs nothing
 # until a debugger attaches.
 target_compile_definitions(rnqjs_engine PUBLIC JS_ENABLE_DEBUGGER=${RNQJS_DEBUGGER_INTERFACE})
-if(RNQJS_APP_AOT STREQUAL "profile")
-  target_compile_definitions(rnqjs_engine PUBLIC QJS_AOT_PROFILE=1)
-elseif(RNQJS_APP_AOT STREQUAL "compile")
-  target_compile_definitions(rnqjs_engine PUBLIC QJS_AOT=1)
-  target_sources(rnqjs_engine PRIVATE "${RNQJS_AOT_UNIT}")
-  target_include_directories(rnqjs_engine PRIVATE "${RNQJS_AOT_UNIT_DIR}")
-  # Floating-point results equal the interpreter's: no fused multiply-add.
-  set_source_files_properties("${RNQJS_AOT_UNIT}" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-w")
-  # The unit calls the engine's stubs with clang's preserve_most convention,
-  # keeping live values in registers such as r10 across the call. In a shared
-  # library those calls go through the PLT, and a lazily bound PLT entry runs
-  # the dynamic linker's resolver on its first call, which preserves only the
-  # argument registers. Binding every symbol at load time leaves the PLT entry
-  # a jump that touches r11 alone, which preserve_most allows.
-  if(NOT APPLE AND NOT WIN32)
-    target_link_options(rnqjs_engine PRIVATE "LINKER:-z,now")
-  endif()
-endif()
+rnqjs_engine_apply(rnqjs_engine)
 target_compile_definitions(rnqjs_engine
   PRIVATE _GNU_SOURCE BUILDING_QJS_SHARED
           NAPI_EXPERIMENTAL NODE_API_EXPERIMENTAL_NOGC_ENV_OPT_OUT USE_HOST_OBJECT
@@ -245,13 +211,12 @@ if(RNQJS_APP_VM STREQUAL "register")
     set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS QJS_NAN_BOXING64=1)
   endif()
 endif()
-if(RNQJS_APP_AOT STREQUAL "profile")
-  set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_SOURCES
-    "${RNQJS_ROOT}/src/runtime/QuickJSAotProfile.cpp")
+if(RNQJS_PLAN_HOST_SOURCES)
+  set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_SOURCES ${RNQJS_PLAN_HOST_SOURCES})
+endif()
+if(RNQJS_PLAN_DEFINES OR RNQJS_PLAN_HOST_DEFINES)
   set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS
-    QJS_AOT_PROFILE=1 RNQJS_AOT_PROFILE=1)
-elseif(RNQJS_APP_AOT STREQUAL "compile")
-  set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEFINITIONS QJS_AOT=1)
+    ${RNQJS_PLAN_DEFINES} ${RNQJS_PLAN_HOST_DEFINES})
 endif()
 set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEPS rnqjs_engine)
 
@@ -259,7 +224,7 @@ set_property(GLOBAL APPEND PROPERTY RN_GPUI_JS_ENGINE_DEPS rnqjs_engine)
 # React Native DevTools, in debug builds (the app's "debugger" option forces it
 # either way), as on Android and iOS. The protocol core is C and needs only the
 # engine, so it is built into the engine library; the React side joins the glue.
-if(RNQJS_APP_AOT STREQUAL "compile")
+if(NOT RNQJS_DEBUGGER_INTERFACE)
   set(RNQJS_ENABLE_CDP OFF)
 elseif(RNQJS_APP_DEBUGGER STREQUAL "true")
   set(RNQJS_ENABLE_CDP ON)

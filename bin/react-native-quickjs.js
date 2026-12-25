@@ -25,7 +25,7 @@ react-native-quickjs
   install   configure this app to run on QuickJS
   revert    configure it back to Hermes
   doctor    report which parts are configured
-  aot pull  save the AOT profile of a running profile build
+  aot       save what a running profile build recorded (aot pull), show it (aot status)
 
   --project <path>   act on this app instead of the current directory
   --dry-run          show what would change, write nothing

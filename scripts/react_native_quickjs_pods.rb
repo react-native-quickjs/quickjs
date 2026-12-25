@@ -160,6 +160,16 @@ end
 def react_native_quickjs_post_install(installer)
   react_native_quickjs_add_bytecode_phase(installer)
   react_native_quickjs_add_module_registry(installer)
+  react_native_quickjs_add_aot_unit(installer)
+
+  # quickjs.h describes values as the VM has them: every pod that includes it
+  # (the QuickJS modules) has to see the same.
+  if react_native_quickjs_app_config["vm"] == "register"
+    react_native_quickjs_append_all(
+      installer, "GCC_PREPROCESSOR_DEFINITIONS",
+      (["QJS_REGVM=1", "QJS_NAN_BOXING64=1"] + react_native_quickjs_app_config["engine"]["defines"]).join(" ")
+    )
+  end
 
   react_native_quickjs_append_all(
     installer, "GCC_PREPROCESSOR_DEFINITIONS", "USE_QUICKJS=1"
@@ -392,6 +402,61 @@ def react_native_quickjs_add_module_registry(installer)
       Pod::UI.puts(
         "[ReactNativeQuickJS] module registry -> #{module_dirs.map { |d| File.basename(d) }.join(', ')}".green
       )
+    end
+    project.save
+  end
+end
+
+# The code compiled ahead of time ("aot": {"mode": "compile"} and
+# "wasm": {"modules": [...]}), as an assembler file of the app target. It is not part of the engine's
+# pod because the engine refers to it weakly, and the linker leaves such a file
+# in a static library unused. A script phase makes the file from what `aot pull`
+# saved. An app that wants no such code keeps the phase, which then writes an
+# empty file.
+AOT_UNIT_PHASE = "[ReactNativeQuickJS] AOT unit"
+
+def react_native_quickjs_add_aot_unit(installer)
+  config = react_native_quickjs_app_config
+  wasm = config["wasm"]
+  wanted = config["aot"]["mode"] != "off" || (wasm["enabled"] && !wasm["modules"].empty?)
+  node_binary = ENV["NODE_BINARY"] || "node"
+
+  installer.aggregate_targets.map(&:user_project).uniq(&:path).compact.each do |project|
+    project.native_targets.each do |target|
+      next unless target.product_type == "com.apple.product-type.application"
+
+      phase = target.build_phases.find do |p|
+        p.respond_to?(:display_name) && p.display_name == AOT_UNIT_PHASE
+      end
+      next if phase.nil? && !wanted
+
+      phase ||= target.new_shell_script_build_phase(AOT_UNIT_PHASE)
+      # The saved code changes without the project changing; the script itself
+      # does nothing when it is up to date.
+      phase.always_out_of_date = "1"
+      phase.output_paths = ["$(SRCROOT)/build/generated/QuickJSAotUnit.S"]
+      phase.shell_script = <<~SH
+        set -e
+        [ -f "$SRCROOT/.xcode.env" ] && . "$SRCROOT/.xcode.env"
+        [ -f "$SRCROOT/.xcode.env.local" ] && . "$SRCROOT/.xcode.env.local"
+        : "${NODE_BINARY:=#{node_binary}}"
+        TOOL="$("$NODE_BINARY" --print "require.resolve('@react-native-quickjs/quickjs/scripts/aot/jit.js', {paths: ['$SRCROOT']})")"
+        "$NODE_BINARY" "$TOOL" xcode --project "$SRCROOT" --out "$SRCROOT/build/generated/QuickJSAotUnit.S"
+      SH
+
+      compile = target.build_phases.find do |p|
+        p.respond_to?(:display_name) && p.display_name == "Sources"
+      end
+      target.build_phases.delete(phase)
+      index = compile ? target.build_phases.index(compile) : nil
+      target.build_phases.insert(index, phase) if index
+
+      rel = "build/generated/QuickJSAotUnit.S"
+      ref = project.main_group.files.find { |f| f.path == rel }
+      ref ||= project.main_group.new_file(rel)
+      unless target.source_build_phase.files_references.include?(ref)
+        target.source_build_phase.add_file_reference(ref)
+      end
     end
     project.save
   end
