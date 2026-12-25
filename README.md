@@ -330,6 +330,7 @@ they are hot. `RNQJS_JIT=0|1` overrides the option.
 | `wasm.compile` | Compile modules when they are loaded. `false`, debug builds and iOS interpret them. | `true` |
 | `wasm.modules` | `.wasm` files of the app to compile while it is built, for every platform including iOS | `[]` |
 | `wasm.simd` | 128-bit vectors | `true` |
+| `wasm.gc` | Structs, arrays and casts of the garbage-collection proposal: 21 KB more code | `false` |
 | `wasm.guardPages` | Let the processor find accesses outside a memory: faster, takes a signal handler (not on iOS) | `true` |
 
 `"wasm": {"modules": [...]}` switches WebAssembly on as well. `RNQJS_WASM=0|1`

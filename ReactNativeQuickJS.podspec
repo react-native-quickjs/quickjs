@@ -38,7 +38,8 @@ if aot_jit || wasm
   code_defines = ["QJS_AOT=1", "QJS_JIT=1", "QJS_JIT_BUILD_ID=\\\"#{engine_id}\\\"", "QJS_WASM_BUILD_ID=\\\"#{engine_id}\\\""]
   if wasm
     simd = app_config["wasm"]["simd"] ? 1 : 0
-    code_defines += ["QJS_WASM=1", "QJS_WASM_SIMD=#{simd}", "QJS_WASM_GUARD=0"]
+    gc = app_config["wasm"]["gc"] ? 1 : 0
+    code_defines += ["QJS_WASM=1", "QJS_WASM_SIMD=#{simd}", "QJS_WASM_GC=#{gc}", "QJS_WASM_GUARD=0"]
   end
 end
 release_defines = code_defines.dup

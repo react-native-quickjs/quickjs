@@ -109,9 +109,9 @@ test('options of the C generator are listed, not refused', () => {
 test('"jit" and "wasm"', () => {
   const has = (list, ...items) => items.forEach(i => assert.ok(list.includes(i), `${i} in ${list}`));
   has(native({}), 'JIT=false', 'WASM=false', 'WASM_MODULES=false');
-  has(native({ jit: true, wasm: true }), 'JIT=true', 'JIT_BASELINE=true', 'WASM=true', 'WASM_COMPILE=true', 'WASM_SIMD=true', 'WASM_GUARD=true');
-  has(native({ jit: { baseline: false }, wasm: { compile: false, simd: false, guardPages: false, modules: ['a.wasm'] } }),
-    'JIT=true', 'JIT_BASELINE=false', 'WASM=true', 'WASM_COMPILE=false', 'WASM_SIMD=false', 'WASM_GUARD=false', 'WASM_MODULES=true');
+  has(native({ jit: true, wasm: true }), 'JIT=true', 'JIT_BASELINE=true', 'WASM=true', 'WASM_COMPILE=true', 'WASM_SIMD=true', 'WASM_GC=false', 'WASM_GUARD=true');
+  has(native({ jit: { baseline: false }, wasm: { compile: false, simd: false, gc: true, guardPages: false, modules: ['a.wasm'] } }),
+    'JIT=true', 'JIT_BASELINE=false', 'WASM=true', 'WASM_COMPILE=false', 'WASM_SIMD=false', 'WASM_GC=true', 'WASM_GUARD=false', 'WASM_MODULES=true');
   has(native({ jit: true, wasm: true }, { RNQJS_JIT: '0', RNQJS_WASM: '0' }), 'JIT=false', 'WASM=false');
   has(native({}, { RNQJS_JIT: '1', RNQJS_WASM: '1' }), 'JIT=true', 'WASM=true');
   assert.match(refused({}, { RNQJS_JIT: 'yes' }), /RNQJS_JIT must be 0 or 1/u);

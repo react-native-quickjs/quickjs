@@ -25,6 +25,8 @@
 //                                        interpret them, as debug builds and iOS
 //                                        do; default true
 //       "simd": true | false,            128-bit vectors, default true
+//       "gc": true | false,              structs, arrays and casts of the garbage-
+//                                        collection proposal, default false
 //       "guardPages": true | false,      let the processor find accesses outside
 //                                        a memory; default true, not on iOS
 //       "modules": [path...]             .wasm files of the app to compile while
@@ -209,7 +211,7 @@ function resolveJit(jit, vm, where) {
 }
 
 function resolveWasm(wasm, vm, where) {
-  const [on, given] = switchOrObject(wasm, ['compile', 'simd', 'guardPages', 'modules'], where);
+  const [on, given] = switchOrObject(wasm, ['compile', 'simd', 'gc', 'guardPages', 'modules'], where);
   const enabled = fromEnvironment('RNQJS_WASM') ?? on;
   if (enabled && vm !== 'register') fail(`${where} needs "vm": "register"`);
   const modules = given.modules ?? [];
@@ -221,6 +223,7 @@ function resolveWasm(wasm, vm, where) {
     compile: bool(given.compile, `${where}.compile`) ?? true,
     modules,
     simd: bool(given.simd, `${where}.simd`) ?? true,
+    gc: bool(given.gc, `${where}.gc`) ?? false,
     guardPages: bool(given.guardPages, `${where}.guardPages`) ?? true,
   };
 }
@@ -236,6 +239,7 @@ const DECIDED = new Map([
   ['QJS_AOT', 'use "aot"'],
   ['QJS_WASM', 'use "wasm"'],
   ['QJS_WASM_SIMD', 'use "wasm.simd"'],
+  ['QJS_WASM_GC', 'use "wasm.gc"'],
   ['QJS_WASM_GUARD', 'use "wasm.guardPages"'],
   ['QJS_JIT_BUILD_ID', 'the build sets it'],
   ['QJS_WASM_BUILD_ID', 'the build sets it'],
@@ -312,6 +316,7 @@ function nativeOptions({ aot, jit, wasm, engine, debugger: debug }) {
     `WASM=${wasm.enabled}`,
     `WASM_COMPILE=${wasm.compile}`,
     `WASM_SIMD=${wasm.simd}`,
+    `WASM_GC=${wasm.gc}`,
     `WASM_GUARD=${wasm.guardPages}`,
     `WASM_MODULES=${wasm.enabled && wasm.modules.length > 0}`,
     `DEBUGGER=${debug}`,

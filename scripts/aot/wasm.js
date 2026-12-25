@@ -37,6 +37,7 @@ function wasmCompiler(config, target, log) {
   const guard = Number(hasGuardPages(config, target));
   const defines = [
     ...ENGINE_DEFINES, ...config.engine.defines, 'QJS_WASM=1', `QJS_WASM_SIMD=${Number(config.wasm.simd)}`,
+    `QJS_WASM_GC=${Number(config.wasm.gc)}`,
     `QJS_WASM_GUARD=${guard}`, `QJS_JIT_TARGET_${cpu.toUpperCase()}=1`,
   ];
   const key = sha256(engineId(config) + defines.join(' ')).slice(0, 16);
