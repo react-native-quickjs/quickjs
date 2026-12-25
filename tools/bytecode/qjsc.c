@@ -19,7 +19,7 @@
  * because bytecode is only loadable by the exact engine build that produced
  * it.
  *
- *   usage: qjsc [--no-checksum] [--strip-source] [--no-pack] [--fast-compile] [--aot-input] <input.js> <output.bc>
+ *   usage: qjsc [--no-checksum] [--strip-source] [--no-pack] [--fast-compile] <input.js> <output.bc>
  *
  * `--strip-source` drops the embedded source text of every function: 3.30 MB
  * -> 1.16 MB on a 990 KB production Metro bundle, and the same saving in
@@ -115,7 +115,6 @@ int main(int argc, char **argv) {
   bool strip_source = false;
   bool pack = true;
   int compile_flag = JS_EVAL_FLAG_OPTIMIZE;
-  int extra_flags = 0;
   int argi = 1;
   while (argi < argc && argv[argi][0] == '-') {
     if (strcmp(argv[argi], "--no-checksum") == 0) {
@@ -126,8 +125,6 @@ int main(int argc, char **argv) {
       pack = false;
     } else if (strcmp(argv[argi], "--fast-compile") == 0) {
       compile_flag = JS_EVAL_FLAG_FAST_COMPILE;
-    } else if (strcmp(argv[argi], "--aot-input") == 0) {
-      extra_flags |= JS_EVAL_FLAG_AOT_INPUT;
     } else {
       fprintf(stderr, "unknown option %s\n", argv[argi]);
       return 2;
@@ -166,7 +163,7 @@ int main(int argc, char **argv) {
    * written bytecode is what ships, and what an AOT unit binds to. */
   JSValue compiled = JS_Eval(
       ctx, (const char *)src, src_len, in_path,
-      JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY | compile_flag | extra_flags);
+      JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY | compile_flag);
   free(src);
 
   if (JS_IsException(compiled)) {

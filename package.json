@@ -51,7 +51,6 @@
     "engine/quickjs-ng/libunicode.c",
     "engine/quickjs-ng/libunicode.h",
     "engine/quickjs-ng/list.h",
-    "engine/quickjs-ng/quickjs-aot-gen.h",
     "engine/quickjs-ng/quickjs-aot-rt.h",
     "engine/quickjs-ng/quickjs-atom.h",
     "engine/quickjs-ng/quickjs-c-atomics.h",
