@@ -47,6 +47,8 @@ app, on the kind of processor it is for, and the build machine only links it.
    failed and what ran often without code.
 3. **Train again.** Close, start, use, pull. The compiler now knows what the
    trial found.
+4. **Once more** 2 and 3. Code is left at the first assumption that fails, so what
+   lies behind it shows in the second trial. A third finds next to nothing.
 
 `aot pull` always does the next of these, and says what comes after it.
 `--fresh` forgets what trials found. `aot status` lists the saved code and

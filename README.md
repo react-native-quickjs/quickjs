@@ -298,7 +298,8 @@ without code, and any function that has changed since, runs in the interpreter.
    code belongs to the bundle, and stops when the code is of another engine
    version: update the package, then train again.
 
-Start the app and pull twice more for better code.
+Start the app and pull four times more for the best code: `aot pull` says what comes
+next.
 [tools/aot/rn-integration.md](tools/aot/rn-integration.md) has the details, also
 for Android and iOS.
 

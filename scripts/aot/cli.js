@@ -110,6 +110,9 @@ function fetch(store, from, to) {
   if (!store.get(from, to)) throw new Error(`cannot read ${from} in ${store.describe()}`);
 }
 
+// A trial notes where code is left. What comes after such a place is seen by the next one, in code that no longer leaves there; a third finds next to nothing.
+const TRIALS = 2;
+
 function pullCode(stores, options, config) {
   const { codePath } = config.aot;
   const chosen = chooseSession(stores, {
@@ -172,9 +175,10 @@ function pullCode(stores, options, config) {
     console.log(
       `saved ${shown}: ${describeCode(saved)}.\n` +
         'Commit the directory, then set "aot.mode" to "compile" for release builds.' +
-        (trials === 0
-          ? '\n\nBetter code: close the app, start it again and use it as before. That start tries this\n' +
-            'code the way a shipped app runs it. Then run aot pull, and once more after another start.'
+        (trials < TRIALS
+          ? `\n\n${trials === 0 ? 'Better code' : 'Once more, for what lay behind the places the first trial found'}: close the app, start\n` +
+            'it again and use it as before. That start tries this code the way a shipped app runs it.\n' +
+            'Then run aot pull, and once more after another start.'
           : ''),
     );
     try {

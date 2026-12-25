@@ -343,7 +343,11 @@ test('pull goes from training to trial to training', needsEngine, async () => {
   // The code of before is still usable while the next training is to come.
   assert.equal(jit.checkCode(path.join(dir, 'aot', 'jit'), 'linux-x64').trials, 0);
 
-  await withApp(base, { ...session, stage: 'train' }, () => assert.equal(pull(dir, [], env).status, 0));
+  await withApp(base, { ...session, stage: 'train' }, () => {
+    const run = pull(dir, [], env);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Once more, for what lay behind/u);
+  });
   assert.equal(jit.checkCode(path.join(dir, 'aot', 'jit'), 'linux-x64').trials, 1);
 
   const status = spawnSync(process.execPath, [CLI, 'aot', 'status', '--project', dir], { encoding: 'utf8', env: cleanEnv() });
