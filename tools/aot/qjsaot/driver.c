@@ -11188,6 +11188,8 @@ int qjsaot_driver_main(int argc, char **argv) {
             f,
             "%sJSValue aot_rx_%s(JSContext *, JSRegRun *, JSObject *, JSValue, JSValue *, const ENx *);\n",
             e_split_on() ? "__attribute__((visibility(\"hidden\"))) " : "static ", hex);
+      /* A plain call names the entry only behind `Q2_CALLED_`: a class constructor has an entry too, and only a construct may take it. */
+      if (qjs_aot_has_native_entry(i) && !funcs[i].class_ctor) fprintf(f, "#define Q2_CALLED_%s 1\n", hex);
       if (qjs_aot_has_native_entry(i))
         fprintf(
             f,

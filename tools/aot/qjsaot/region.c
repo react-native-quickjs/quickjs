@@ -4162,6 +4162,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
             int h2_ = qjs_aot_bundle_call_record(I->g, qpc, &nt2_, &unk2_, &bi2_, &th2_, cl2_, sizeof(cl2_));
             return rg_fail(c, "pc %d: .%s: the callee is not resolved and the profile saw compiled functions called here (record %d nt=%d unknown=%d builtin=%d)", call->pc, method, h2_, nt2_, unk2_, bi2_); }
   }
+  for (t = 0; t < nt; t++) if (tg[t]->class_ctor) return rg_fail(c, "pc %d: .%s: a class constructor called without new", call->pc, method);
   if (nt <= 0) return rg_native_call(c, ii, method, call, resvar, exit_pc);   /* M5: a generic call out of line (region_fn_native.inc) */
   cid = !thru && !sup && nt >= 1 && rg_cid_site(c, I, (int)(call - I->q.insns), method);
   if (cid) {
@@ -4567,7 +4568,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
               int cs_ = qjs_aot_cs_site(c->hex, call->pc, hx_);
               if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "          E_CS_NOTE(%d);\n", cs_);
               rg_sk_release_text(c, rk_, &rt_);
-              fprintf(o, "#ifdef Q2_NATIVE_%s\n#ifdef RG_RETSLOT_%s\n        { %s JSValue rsv_ = qjs_aot_stack_shell(skb_%d, sizeof skb_%d, 8u);\n%s          JSValue r_ = %s ? aot_nr_%s(ctx, f, (JSObject *)(%s), %s, av_, %d, &rsv_) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
+              fprintf(o, "#ifdef Q2_CALLED_%s\n#ifdef RG_RETSLOT_%s\n        { %s JSValue rsv_ = qjs_aot_stack_shell(skb_%d, sizeof skb_%d, 8u);\n%s          JSValue r_ = %s ? aot_nr_%s(ctx, f, (JSObject *)(%s), %s, av_, %d, &rsv_) : JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#else\n",
                       hx_, hx_, rt_.p ? rt_.p : "", rk_, rk_, csln_,
                       "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
               fprintf(o, "        { JSValue r_ = aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d);\n#endif\n#else\n", hx_, J->co, J->self, J->nargs);
@@ -4576,7 +4577,7 @@ static int rg_call(RCtx *c, int ii, const char *method_in, const Q2Insn *call, c
               char csln_[48] = "";
               int cs_ = qjs_aot_cs_site(c->hex, call->pc, hx_);
               if (cs_ >= 0) snprintf(csln_, sizeof(csln_), "        E_CS_NOTE(%d);\n", cs_);
-              fprintf(o, "#ifdef Q2_NATIVE_%s\n        { %sJSValue r_ = E_SEL(%s, aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d), JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_));\n#else\n",
+              fprintf(o, "#ifdef Q2_CALLED_%s\n        { %sJSValue r_ = E_SEL(%s, aot_n_%s(ctx, f, (JSObject *)(%s), %s, av_, %d), JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_));\n#else\n",
                       hx_, csln_, getenv("QJS_AOT_REGION_NODIRECTCALL") ? "0" : "1", hx_, J->co, J->self, J->nargs, J->co, J->self, J->nargs);
             }
             fprintf(o, "        { JSValue r_ = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, %s), %s, %d, av_);\n#endif\n", J->co, J->self, J->nargs);

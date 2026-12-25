@@ -2413,9 +2413,9 @@ static void emit_one_direct_call(
     snprintf(recv, sizeof(recv), "AOT_REG(fr, %d)", th);
   else
     snprintf(recv, sizeof(recv), "JS_UNDEFINED");
-  /* Guarded by `Q2_NATIVE_`: a call site names the callee's native entry only when
-     the unit defines one; the macro is set for every function that has one. */
-  fprintf(f, "#ifdef Q2_NATIVE_%s\n", hex);
+  /* Guarded by `Q2_CALLED_`: a call site names the callee's native entry only when
+     the unit defines one; the macro is set for every function that has one and is not a class constructor. */
+  fprintf(f, "#ifdef Q2_CALLED_%s\n", hex);
   fprintf(
       f,
       "    if (__builtin_expect(%sAOT_REG(fr, %d), "
@@ -10339,7 +10339,7 @@ static int emit_inl_nested_call(
       else snprintf(winp, sizeof(winp), "&AOT_REG(fr, %d)", w + Q2_RS);
       na = na0 - 1;
     }
-    fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
+    fprintf(f, "#ifdef Q2_CALLED_%s\n", callee[k]);
     ib[0] = 0;
     if (!thru && cmc >= 0 && cmc < E_MC_MAX && g_e_mono_id != 0) {
       if (nb == 1 && g_e_mono_st[cmc] == 0) {
@@ -13724,7 +13724,7 @@ static int emit_copy_ext_call(
       continue;
     fprintf(
         f,
-        "#ifdef Q2_NATIVE_%s\n"
+        "#ifdef Q2_CALLED_%s\n"
         "      if (q2_call_entry_u(ctx, cw_[0], (const void *)aot_f_%s, 0u))\n"
         "        _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(cw_[0]), cw_[1], &cw_[2], %d);\n"
         "      else\n"
@@ -13819,7 +13819,7 @@ static int emit_copy_real_call(
     if (kind[k] != 1 || !qjs_aot_unit_has(callee[k]) || !qjs_aot_native_capable(callee[k]) || in->win_n < qjs_aot_unit_argc(callee[k])) continue;
     fprintf(
         f,
-        "#ifdef Q2_NATIVE_%s\n"
+        "#ifdef Q2_CALLED_%s\n"
         "      if (q2_call_entry_u(ctx, cw_[0], (const void *)aot_f_%s, 0u)) {\n",
         callee[k], callee[k]);
     if (qjs_aot_inline_has(callee[k]))
@@ -14093,7 +14093,7 @@ static int emit_typed_call(
       e_reg_box(a0, sizeof(a0), fn, t, cur, in->win_reg);
       if (na == 2) e_reg_box(a1, sizeof(a1), fn, t, cur, in->win_reg + 1);
       fprintf(f,
-              "#ifdef Q2_NATIVE_%s\n"
+              "#ifdef Q2_CALLED_%s\n"
               "    { JSValue _o, a_[2] = { %s, %s }; int _r;\n"
               "      E_CAP(f, %d);\n"
               "      _r = %s(ctx, f, %d, %s, %s, a_, %d, %s&_o);\n"
@@ -14203,7 +14203,7 @@ static int emit_typed_call(
       e_reg_box(ta, sizeof(ta), fn, t, cur, in->win_reg);
       e_reg_box(aa, sizeof(aa), fn, t, cur, in->win_reg + 1);
       fprintf(f,
-              "#ifdef Q2_NATIVE_%s\n"
+              "#ifdef Q2_CALLED_%s\n"
               "    { JSValue _o, sa_[%d];\n"
               "      if (q2_is_fn_apply(%s) && q2_call_entry_u(ctx, %s, (const void *)aot_f_%s, 0u) && qjs_aot_apply_fill(ctx, %s, sa_, %d)) {\n"
               "        int k_;\n"
@@ -14355,7 +14355,7 @@ static int emit_typed_call(
       }
     }
     snprintf(argp, sizeof(argp), pad_to ? "pa_" : "&AOT_REG(fr, %d)", w);
-    fprintf(f, "#ifdef Q2_NATIVE_%s\n", callee[k]);
+    fprintf(f, "#ifdef Q2_CALLED_%s\n", callee[k]);
     /* Negative control: "noident" tests only that the callee is an object, so a
        replaced function runs the compiled callee's body. */
     if (getenv("QJS_AOT_INL_CONTROL") != NULL &&
@@ -17866,7 +17866,7 @@ static int e_fl_getter_arm(
     for (q = 0; q < ng; q++) {
       if (!qjs_aot_unit_has(gh[q]) || !qjs_aot_native_capable(gh[q])) continue;
       fprintf(f,
-              "#ifdef Q2_NATIVE_%s\n"
+              "#ifdef Q2_CALLED_%s\n"
               "            if (!_r && q2_call_entry_u(ctx, JS_MKPTR(JS_TAG_OBJECT, g_), (const void *)aot_f_%s, 0u)) {\n",
               gh[q], gh[q]);
       if (qjs_aot_inline_has(gh[q]) && qjs_aot_inline_leaf(gh[q]))
@@ -21177,7 +21177,7 @@ run_done:
       fprintf(f, "    { JSValue _o, sa_[%d]; int w_ = 0;\n", amin > 0 ? amin : 1);
       for (q = 0; q < dn; q++)
         fprintf(f,
-                "#ifdef Q2_NATIVE_%s\n"
+                "#ifdef Q2_CALLED_%s\n"
                 "      if (!w_ && q2_call_entry_u(ctx, spa_%d[0], (const void *)aot_f_%s, 0u)) w_ = %d;\n"
                 "#endif\n",
                 xh[dk[q]], i2, xh[dk[q]], q + 1);
@@ -21193,7 +21193,7 @@ run_done:
               ap->next - 1);
       for (q = 0; q < dn; q++)
         fprintf(f,
-                "#ifdef Q2_NATIVE_%s\n"
+                "#ifdef Q2_CALLED_%s\n"
                 "        case %d: _o = aot_n_%s(ctx, f, (JSObject *)JS_VALUE_GET_PTR(spa_%d[0]), spa_%d[1], sa_, %d); break;\n"
                 "#endif\n",
                 xh[dk[q]], q + 1, xh[dk[q]], i2, i2, amin);
@@ -24291,7 +24291,7 @@ static int e_emit_spec_body_pass_inner(FILE *f, const Q2Func *fn, char hex[33]) 
         int ag;
         for (ag = 0; ag < g_e_acb_n; ag++) {
           const char *h_ = g_e_acb_cb[ag];
-          fprintf(out, "#ifdef Q2_NATIVE_%s\nstatic __attribute__((noinline, flatten)) int e_acb_%d_%d(JSContext *ctx, JSRegRun *f, int special, JSValue callee, JSValue arr, JSValue *args, int argc, JSValue *out)\n"
+          fprintf(out, "#ifdef Q2_CALLED_%s\nstatic __attribute__((noinline, flatten)) int e_acb_%d_%d(JSContext *ctx, JSRegRun *f, int special, JSValue callee, JSValue arr, JSValue *args, int argc, JSValue *out)\n"
                        "{ return %s_i(ctx, f, special, callee, arr, args, argc, aot_n_%s, (const void *)aot_f_%s, out); }\n#endif\n",
                   h_, g_e_mono_id, ag, g_e_acb_tmpl[ag], h_, h_);
         }
