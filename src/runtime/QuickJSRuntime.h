@@ -445,7 +445,8 @@ class QuickJSRuntime : public jsi::Runtime {
 
   jsi::Value evaluateSource(
       const uint8_t *source, size_t size, const std::string &sourceURL);
-  jsi::Value evaluateBytecode(const uint8_t *payload, size_t size);
+  jsi::Value evaluateBytecode(
+      std::shared_ptr<const void> owner, const uint8_t *payload, size_t size);
 
   // toJSValue borrows, so the array holds no references and needs no cleanup:
   // the jsi::Values the caller owns outlive the call.

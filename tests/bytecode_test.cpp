@@ -366,12 +366,13 @@ TEST(Bytecode, PrepareJavaScriptAcceptsBytecode) {
       runtime->global().getProperty(*runtime, "answer").getNumber(), 42.0);
 }
 
-TEST(Bytecode, RuntimeUsesCopiedLazyBodiesForRetainedFunctions) {
+TEST(Bytecode, RuntimeKeepsTheBufferOfFunctionsNotCalledYet) {
   auto runtime = qjs::makeQuickJSRuntime();
-  auto bytes = compileToBytecode(
-      "globalThis.answerFunction = () => ({value: 40}).value + 2;");
-  runtime->evaluateJavaScript(
-      std::make_shared<VectorBuffer>(std::move(bytes)), "lazy-runtime.bc");
+  auto buffer = std::make_shared<VectorBuffer>(compileToBytecode(
+      "globalThis.answerFunction = () => ({value: 40}).value + 2;"));
+  std::weak_ptr<VectorBuffer> alive = buffer;
+  runtime->evaluateJavaScript(std::move(buffer), "lazy-runtime.bc");
+  EXPECT_FALSE(alive.expired());
   auto function = runtime->global().getProperty(*runtime, "answerFunction");
   EXPECT_EQ(
       function.asObject(*runtime)
@@ -379,6 +380,21 @@ TEST(Bytecode, RuntimeUsesCopiedLazyBodiesForRetainedFunctions) {
           .call(*runtime)
           .getNumber(),
       42.0);
+  function = jsi::Value::undefined();
+  runtime.reset();
+  EXPECT_TRUE(alive.expired());
+}
+
+TEST(Bytecode, RuntimeReleasesTheBufferOfBytecodeItRefuses) {
+  auto runtime = qjs::makeQuickJSRuntime();
+  auto bytes = compileToBytecode("globalThis.never = 1;");
+  bytes[qjs::kBytecodeHeaderSize] ^= 1; // another version
+  auto buffer = std::make_shared<VectorBuffer>(std::move(bytes));
+  std::weak_ptr<VectorBuffer> alive = buffer;
+  EXPECT_THROW(
+      runtime->evaluateJavaScript(std::move(buffer), "refused.bc"),
+      jsi::JSIException);
+  EXPECT_TRUE(alive.expired());
 }
 
 TEST(Bytecode, LazyFunctionSerializesBeforeCall) {

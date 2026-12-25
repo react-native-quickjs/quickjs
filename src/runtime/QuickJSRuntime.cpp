@@ -1175,7 +1175,7 @@ jsi::Value QuickJSRuntime::evaluateSource(
 }
 
 jsi::Value QuickJSRuntime::evaluateBytecode(
-    const uint8_t *payload, size_t size) {
+    std::shared_ptr<const void> owner, const uint8_t *payload, size_t size) {
 #ifndef RNQJS_BYTECODE_LAZY
 #define RNQJS_BYTECODE_LAZY 1
 #endif
@@ -1183,7 +1183,15 @@ jsi::Value QuickJSRuntime::evaluateBytecode(
 #if RNQJS_BYTECODE_LAZY
   readFlags |= JS_READ_OBJ_LAZY;
 #endif
-  JSValue function = JS_ReadObject(context_, payload, size, readFlags);
+  // The engine reads the bytes where they are, a function when it is first
+  // called: of a mapped bundle only the pages the app uses are read. It keeps
+  // the owner until no function is left to read.
+  JSValue function = JS_ReadObjectOwned(
+      context_, payload, size, readFlags,
+      [](JSRuntime *, void *opaque, const uint8_t *) {
+        delete static_cast<std::shared_ptr<const void> *>(opaque);
+      },
+      new std::shared_ptr<const void>(std::move(owner)));
   if (JS_IsException(function)) {
     // The engine's reason, quoted, with what to do about it: bytecode loads
     // only into the engine build that wrote it (the reader then reports an
@@ -1221,7 +1229,7 @@ jsi::Value QuickJSRuntime::evaluateJavaScript(
   jsi::Value result;
   if (isBytecodeContainer(data, size)) {
     result = evaluateBytecode(
-        data + kBytecodeHeaderSize, size - kBytecodeHeaderSize);
+        buffer, data + kBytecodeHeaderSize, size - kBytecodeHeaderSize);
   } else {
     throwIfHermesBytecode(data, size, sourceURL);
     const std::string url = effectiveSourceURL(data, size, sourceURL);
@@ -1299,7 +1307,7 @@ jsi::Value QuickJSRuntime::evaluatePreparedJavaScript(
       runtime_, config_.startupGCBracketBytes, startupGCBracketUsed_);
 
   jsi::Value result = evaluateBytecode(
-      prepared->bytecode().data(), prepared->bytecode().size());
+      prepared, prepared->bytecode().data(), prepared->bytecode().size());
   rebaselineHeap();
   return result;
 }
