@@ -1168,10 +1168,16 @@ class QuickJSPreparedJavaScript final : public jsi::PreparedJavaScript {
 jsi::Value QuickJSRuntime::evaluateSource(
     const uint8_t *source, size_t size, const std::string &sourceURL) {
   // JS_Eval wants a NUL-terminated buffer, which jsi::Buffer does not promise.
-  const std::string owned(reinterpret_cast<const char *>(source), size);
-  return createValue(JS_Eval(
-      context_, owned.c_str(), owned.size(), sourceURL.c_str(),
-      JS_EVAL_TYPE_GLOBAL));
+  // The engine keeps this copy as the text of the functions.
+  auto *owned =
+      new std::string(reinterpret_cast<const char *>(source), size);
+  return createValue(JS_EvalOwned(
+      context_, owned->c_str(), owned->size(), sourceURL.c_str(),
+      JS_EVAL_TYPE_GLOBAL,
+      [](JSRuntime *, void *opaque, const uint8_t *) {
+        delete static_cast<std::string *>(opaque);
+      },
+      owned));
 }
 
 jsi::Value QuickJSRuntime::evaluateBytecode(
