@@ -10,7 +10,7 @@ check is not covered by a test.
 
 Needs node, the engine's other objects (libregexp.o libunicode.o dtoa.o and
 qjs-run.o built the way tests/differential/README.md builds qjs-run) in
---objs, and tools/aot/ccsplit as the compiler. One mutant takes one compile of
+--objs, and clang (or CC). One mutant takes one compile of
 quickjs.c.
 """
 import argparse, os, shutil, subprocess, sys
@@ -51,7 +51,7 @@ def main():
     os.makedirs(args.scratch, exist_ok=True)
     src = open(os.path.join(SRC, 'quickjs.c')).read()
     want = {f: node_out(f) for f in FILES}
-    cc = os.path.join(ROOT, 'tools', 'aot', 'ccsplit')
+    cc = os.environ.get('CC', 'clang')
     survivors = []
     for name, (old, new) in MUTANTS.items():
         if args.only and name != args.only:

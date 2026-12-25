@@ -1,7 +1,7 @@
 #!/bin/bash
 # diff.sh SEED WORK : one differential round. Modes: stack interpreter, register interpreter, the GC stress builds of both
-# (when built: tools/fuzz/build-refs.sh; each with and without QJS_GC_STRESS_POLL), AOT (profile = train.js), AOT with an
-# empty profile, AOT with a wrong profile (another seed's program). Exit 0 = all outputs equal.
+# (when built: tools/fuzz/build-refs.sh; each with and without QJS_GC_STRESS_POLL), the register VM with its compiler
+# (jit-rel), compiling on a thread of its own as an app does and at once. Exit 0 = all outputs equal.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CK=${CK:-$ROOT/.local/scratch/ck}
 seed=$1; W=$2/s$seed; mkdir -p "$W"
@@ -10,7 +10,6 @@ for v in stack-rel reg-rel; do  # the two reference interpreters: Release CMake 
 done
 export TMPDIR=$ROOT/.local/scratch/tmp; mkdir -p "$TMPDIR"
 node $ROOT/tools/fuzz/gen.mjs $seed "$W/g" || exit 9
-node $ROOT/tools/fuzz/gen.mjs $((seed + 1000003)) "$W/w" || exit 9
 run() { # label binary args... : stdout plus the exit class
   local lab=$1; shift
   timeout ${RUN_TIMEOUT:-30} "$@" > "$W/$lab.out" 2> "$W/$lab.err"; local rc=$?
@@ -30,19 +29,10 @@ for v in stack-gcs reg-gcs; do
   run $v "$CK/$v/tests/qjs-run" --optimize-compile "$W/g/run.js"; cmpm $v
   QJS_GC_STRESS_POLL=1 run ${v}p "$CK/$v/tests/qjs-run" --optimize-compile "$W/g/run.js"; cmpm ${v}p
 done
-if [ -z "$NOAOT" ]; then
-  # The AOT arms run the program as m1's qjsc --aot-input bytecode, the build and form their units were generated from.
-  ${M:-$ROOT/.local/m1}/qjsc --aot-input "$W/g/run.js" "$W/run.bc" > /dev/null 2>&1 || { echo "seed $seed: qjsc failed on run.js"; bad=1; }
-  $ROOT/tools/fuzz/aot-build.sh "$W/g/train.js" "$W/aot" > "$W/aot.build" 2>&1 || { echo "seed $seed: aot build: $(cat $W/aot.build | head -1)"; bad=1; }
-  [ -x "$W/aot/run" ] && { run aot "$W/aot/run" "$W/run.bc"; cmpm aot; }
-  echo "" > "$W/empty.js"
-  $ROOT/tools/fuzz/aot-build.sh "$W/empty.js" "$W/aote" > "$W/aote.build" 2>&1
-  [ -x "$W/aote/run" ] && { run aote "$W/aote/run" "$W/run.bc"; cmpm aote; }
-  $ROOT/tools/fuzz/aot-build.sh "$W/w/train.js" "$W/aotw" > "$W/aotw.build" 2>&1
-  [ -x "$W/aotw/run" ] && { run aotw "$W/aotw/run" "$W/run.bc"; cmpm aotw; }
-  # forced misses: every inline-cache site takes its exit path (the exit/gate machinery under stress)
-  EXTRA_CFLAGS="-DQJS_AOT_FORCE_MISS_ENV" $ROOT/tools/fuzz/aot-build.sh "$W/g/train.js" "$W/aotf" > "$W/aotf.build" 2>&1
-  [ -x "$W/aotf/run" ] && { QJS_AOT_FORCE_MISS=1 run aotf "$W/aotf/run" "$W/run.bc"; cmpm aotf; }
+J=$CK/jit-rel/tests/qjs-run
+if [ -x "$J" ]; then
+  run jit "$J" "$W/g/run.js"; cmpm jit
+  QJS_JIT_SYNC=1 QJS_JIT_EXIT_EVERY=${EXIT_EVERY:-101} run jits "$J" "$W/g/run.js"; cmpm jits
 fi
 [ $bad = 0 ] && [ -z "$KEEP" ] && rm -rf "$W"
 exit $bad
