@@ -53,6 +53,7 @@
     "engine/quickjs-ng/quickjs-c-atomics.h",
     "engine/quickjs-ng/quickjs-opcode.h",
     "engine/quickjs-ng/quickjs-regvm-pack.inc",
+    "engine/quickjs-ng/quickjs-skim.inc",
     "engine/quickjs-ng/quickjs-regvm-step.inc",
     "engine/quickjs-ng/quickjs-regvm.h",
     "engine/quickjs-ng/quickjs.c",
