@@ -126,7 +126,7 @@ function readCode(dir) {
     if (!fs.existsSync(file)) refuse(`${file} is missing`);
   }
   const head = fs.readFileSync(code);
-  if (head.length < 88 || head.toString('latin1', 0, 8) !== 'QJSAOTI1') {
+  if (head.length < 88 || head.toString('latin1', 0, 8) !== 'QJSAOTI2') {
     refuse(`${code} holds no compiled code`);
   }
   const u64 = at => Number(head.readBigUInt64LE(at));

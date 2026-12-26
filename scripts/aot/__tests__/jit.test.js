@@ -57,7 +57,7 @@ function writeCode(dir, processor, { fill = 0, pieces = 3 } = {}) {
   const at = 16384;
   const code = Buffer.alloc(at * 2, fill);
   code.fill(0, 0, 88);
-  code.write('QJSAOTI1', 'latin1');
+  code.write('QJSAOTI2', 'latin1');
   code.writeBigUInt64LE(BigInt(at), 24);
   code.writeBigUInt64LE(BigInt(at), 32);
   code.writeBigUInt64LE(BigInt(at), 40);
@@ -416,4 +416,12 @@ test('compile.js takes the compiler of the VM and stops a build whose code has n
   const trained = run({ ...REGISTER, aot: { mode: 'compile' } });
   assert.equal(trained.status, 1);
   assert.match(trained.stderr, /there is no bytecode compiler/u);
+});
+
+test('the engine, its script that makes a unit and the tools ask for one format', needsEngine, () => {
+  const engine = path.join(ROOT, 'engine', 'quickjs-ng');
+  const marks = [JIT, path.join(engine, 'jit', 'unit.mjs'), path.join(engine, 'quickjs-jit-image.inc')].map(
+    file => fs.readFileSync(file, 'utf8').match(/QJSAOTI\d+/u)[0],
+  );
+  assert.deepEqual(marks, [marks[0], marks[0], marks[0]]);
 });
